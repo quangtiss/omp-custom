@@ -2,6 +2,8 @@
 
 Cấu hình [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) của tôi: theme, status line, model, extension, skill — và app desktop native. Mục đích: máy mới, hệ điều hành nào cũng chỉ cần một lệnh là có lại môi trường quen dùng — kể cả khi chưa cài omp. Dùng CLI hay desktop đều được; config dùng chung.
 
+> Agent/contributor: đọc [AGENTS.md](AGENTS.md) trước khi sửa repo này.
+
 ## Cài một lệnh
 
 **macOS / Linux / WSL**
