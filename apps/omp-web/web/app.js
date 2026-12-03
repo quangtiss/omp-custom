@@ -59,6 +59,7 @@
     showRail: true,
     showActivity: true,
     archived: [],
+    collapsedFolders: [],
     drafts: {},
     lastFolder: '',
     sound: true,
@@ -662,8 +663,10 @@
     const q = S.search.trim().toLowerCase();
     const match = (s) => !q || (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q);
     const archived = new Set(S.prefs.archived || []);
+    const collapsed = new Set(S.prefs.collapsedFolders || []);
     const recent = S.sessions.filter((s) => !archived.has(s.path) && match(s));
     const parked = S.sessions.filter((s) => archived.has(s.path) && match(s));
+    const active = activeTab();
 
     const label = (text, action) => {
       const d = document.createElement('div');
@@ -682,14 +685,64 @@
       }
       return d;
     };
-    root.appendChild(label('Recent', true));
+    root.appendChild(label('Folders', true));
     if (!recent.length) {
       const d = document.createElement('div');
       d.className = 'empty-note';
       d.textContent = q ? 'No matches' : 'No sessions yet';
       root.appendChild(d);
     }
-    for (const s of recent) root.appendChild(sessionRow(s, false, archived));
+
+    const groups = new Map();
+    for (const s of recent) {
+      const key = s.cwd || '';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(s);
+    }
+    for (const [cwd, list] of groups) {
+      const isOpen = !!q || !collapsed.has(cwd);
+      let running = 0;
+      for (const s of list) {
+        const ot = S.tabs.find((t) => sameSession(t, s));
+        if (ot && ot.busy) running++;
+      }
+      const head = document.createElement('button');
+      head.className = `folder-group${isOpen ? ' open' : ''}`;
+      head.type = 'button';
+      head.title = cwd || 'Unknown folder';
+      head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      head.appendChild(svgEl('chevron-right'));
+      head.appendChild(svgEl('folder'));
+      const name = document.createElement('span');
+      name.className = 'folder-name';
+      name.textContent = basename(cwd) || 'Unknown folder';
+      head.appendChild(name);
+      const count = document.createElement('span');
+      count.className = 'folder-count';
+      count.textContent = String(list.length);
+      head.appendChild(count);
+      if (running) {
+        const live = document.createElement('span');
+        live.className = 'folder-live';
+        live.textContent = '●';
+        live.title = `${running} replying`;
+        head.appendChild(live);
+      }
+      head.addEventListener('click', () => {
+        if (collapsed.has(cwd)) collapsed.delete(cwd);
+        else collapsed.add(cwd);
+        S.prefs.collapsedFolders = [...collapsed];
+        savePrefs();
+        renderSessions();
+      });
+      root.appendChild(head);
+      if (!isOpen) continue;
+      for (const s of list) {
+        const row = sessionRow(s, false, archived);
+        row.classList.add('nested');
+        root.appendChild(row);
+      }
+    }
 
     if (parked.length) {
       const toggle = document.createElement('button');
@@ -1466,8 +1519,8 @@
         <label class="toggle"><span>Show activity rail</span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
         <label class="toggle"><span>Completion sound</span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
         <div class="field" style="margin-top:12px"><label>Sound volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><span id="setVolVal">${Math.round(p.soundVolume * 100)}%</span></div></div>
-        <div class="row" style="margin-bottom:12px"><button class="btn" id="testSound" type="button">Test sound</button><span class="muted" style="font-size:11px">Play a chime now</span></div>
-        <div class="field"><label>Desktop notifications</label><div class="row"><span class="muted" id="notifyState" style="font-size:11px"></span><button class="btn" id="enableNotify" type="button" style="margin-left:auto">Enable</button></div></div>
+        <div class="row" style="margin-bottom:12px"><button class="btn" id="testSound" type="button">Test sound</button><span class="muted" style="font-size:calc(11px * var(--font-scale))">Play a chime now</span></div>
+        <div class="field"><label>Desktop notifications</label><div class="row"><span class="muted" id="notifyState" style="font-size:calc(11px * var(--font-scale))"></span><button class="btn" id="enableNotify" type="button" style="margin-left:auto">Enable</button></div></div>
         <p class="muted" style="font-size:11px;margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
       footer: `<button class="btn" id="setReset">Reset</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
@@ -1548,7 +1601,7 @@
     openModal({
       title: 'Keyboard shortcuts',
       small: true,
-      body: `<div style="display:grid;gap:8px;font-size:12px">
+      body: `<div style="display:grid;gap:8px;font-size:calc(12px * var(--font-scale))">
         <div class="row"><span class="grow">New chat</span><kbd>Alt N</kbd></div>
         <div class="row"><span class="grow">Close tab</span><kbd>Alt W</kbd></div>
         <div class="row"><span class="grow">Choose model</span><kbd>Alt K</kbd></div>
