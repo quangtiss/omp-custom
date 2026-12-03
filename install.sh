@@ -131,7 +131,7 @@ done
 
 chmod 600 "$AGENT_DIR/config.yml" "$AGENT_DIR/models.yml" 2>/dev/null || true
 
-# 4. CLI updater + install stamp (shared by the CLI and the desktop app).
+# 4. CLI updater + install stamp.
 BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
 if [ -d "$REPO_DIR/bin" ]; then
@@ -151,66 +151,6 @@ cat > "$AGENT_DIR/.omp-custom.json" <<EOF
 {"version":"$VERSION","commit":"$COMMIT","installed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 EOF
 echo "installed: .omp-custom.json (v$VERSION)"
-
-# 4b. Desktop app (optional). Opt out with OMP_CUSTOM_DESKTOP=0.
-if [ "${OMP_CUSTOM_DESKTOP:-1}" != 0 ] && [ "$VERSION" != unknown ]; then
-  OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
-  ARCH="$(uname -m 2>/dev/null || echo unknown)"
-  RELEASE="https://github.com/quangtiss/omp-custom/releases/download/v$VERSION"
-  DESKTOP_URL=""
-  case "$OS_NAME/$ARCH" in
-    Darwin/arm64|Darwin/aarch64) DESKTOP_URL="$RELEASE/omp-fission-macos-arm64.zip" ;;
-    Darwin/x86_64) DESKTOP_URL="$RELEASE/omp-fission-macos-x64.zip" ;;
-    Linux/x86_64) DESKTOP_URL="$RELEASE/omp-fission-linux-x64.tar.gz" ;;
-  esac
-  if [ -n "$DESKTOP_URL" ]; then
-    TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-fission.XXXXXX")"
-    if fetch "$DESKTOP_URL" > "$TMP/pkg" 2>/dev/null; then
-      case "$OS_NAME" in
-        Darwin)
-          ditto -xk "$TMP/pkg" "$TMP" >/dev/null 2>&1 || true
-          if [ -d "$TMP/omp.app" ]; then
-            mkdir -p "$HOME/Applications"
-            rm -rf "$HOME/Applications/omp.app"
-            cp -R "$TMP/omp.app" "$HOME/Applications/"
-            echo "installed: ~/Applications/omp.app (v$VERSION)"
-          else
-            echo "Desktop archive không chứa omp.app — bỏ qua."
-          fi
-          ;;
-        Linux)
-          tar -xzf "$TMP/pkg" -C "$TMP"
-          if [ -f "$TMP/omp-fission" ]; then
-            install -m 755 "$TMP/omp-fission" "$BIN_DIR/omp-fission"
-            ICON_LINE="Icon=omp-fission"
-            if [ -f "$TMP/omp-fission.png" ]; then
-              mkdir -p "$HOME/.local/share/icons"
-              install -m 644 "$TMP/omp-fission.png" "$HOME/.local/share/icons/omp-fission.png"
-              ICON_LINE="Icon=$HOME/.local/share/icons/omp-fission.png"
-            fi
-            mkdir -p "$HOME/.local/share/applications"
-            cat > "$HOME/.local/share/applications/omp-fission.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=omp
-Comment=omp desktop UI
-Exec=$BIN_DIR/omp-fission
-$ICON_LINE
-Terminal=false
-Categories=Development;
-DESKTOP
-            echo "installed: ~/.local/bin/omp-fission (v$VERSION)"
-          else
-            echo "Desktop archive không chứa binary — bỏ qua."
-          fi
-          ;;
-      esac
-    else
-      echo "Chưa có bản desktop v$VERSION cho $OS_NAME/$ARCH — bỏ qua (config vẫn cài xong)."
-    fi
-    rm -rf "$TMP"
-  fi
-fi
 
 if [ -d "$BACKUP_DIR" ]; then
   echo "Bản cũ đã sao lưu tại: $BACKUP_DIR"

@@ -2,8 +2,6 @@
 *.local
 *.bak
 backups/
-apps/omp-fission/target/
-apps/omp-fission/dist/
 dist/
 *.app
 __pycache__/

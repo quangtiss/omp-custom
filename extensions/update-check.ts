@@ -96,7 +96,7 @@ export default function (pi: ExtensionAPI) {
   })
 
   pi.registerCommand("update", {
-    description: "Cập nhật omp-custom (config + desktop)",
+    description: "Cập nhật omp-custom (config + web UI)",
     handler: async (_args: string, ctx: any) => {
       ctx?.ui?.notify?.("Đang cập nhật omp-custom…", "info")
       let result = await pi

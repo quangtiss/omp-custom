@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Update omp-custom: config, extensions/skills, and the desktop app.
+# Update omp-custom: config, extensions/skills, and the web UI source.
 #   omp-custom-update           update now
 #   omp-custom-update --check   report whether a newer version exists
 #   omp-custom-update --quiet   update without the extra chatter

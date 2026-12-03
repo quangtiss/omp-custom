@@ -319,7 +319,13 @@
           break;
         case 'message_start':
           if (v.message && v.message.role === 'assistant') {
+            finishStreaming(this.curA);
             this.curA = this.curT = null;
+          }
+          break;
+        case 'message_end':
+          if (v.message && v.message.role === 'assistant') {
+            finishStreaming(this.curA);
           }
           break;
         case 'message_update': {
@@ -327,24 +333,28 @@
           const idx = e.contentIndex ?? 0;
           const part = (e.partial && e.partial.content && e.partial.content[idx]) || {};
           const kind = part.type || e.type || '';
-          const next = e.content ?? (e.delta != null ? e.delta : null);
+          const content = e.content;
+          const delta = e.delta;
           if (kind === 'thinking' || kind === 'reasoning') {
             const key = `${idx}:thinking`;
             if (!this.curT || this.curT.key !== key) {
               if (this.curT) paintMsg(this.curT);
+              finishStreaming(this.curA);
               this.curA = null;
               this.curT = this.addMsg({ role: 'thinking', text: '', key, open: true });
             }
-            if (next != null) this.curT.text = String(next);
+            if (content != null) this.curT.text = String(content);
+            else if (delta != null) this.curT.text += delta;
             schedulePaint(this.curT);
           } else if (kind === 'text') {
             const key = `${idx}:text`;
             if (!this.curA || this.curA.key !== key) {
               if (this.curT) { this.curT.open = false; paintMsg(this.curT); }
-              this.curA = this.addMsg({ role: 'assistant', text: '', key });
+              this.curA = this.addMsg({ role: 'assistant', text: '', key, streaming: true, _shown: 0 });
             }
-            if (next != null) this.curA.text = String(next);
-            schedulePaint(this.curA);
+            if (content != null) this.curA.text = String(content);
+            else if (delta != null) this.curA.text += delta;
+            scheduleStreamTick();
           } else if (kind === 'thinking_end' && this.curT) {
             this.curT.open = false;
             paintMsg(this.curT);
@@ -394,7 +404,11 @@
             this.unread = true;
             maybeNotify(this);
           }
-          renderAll();
+          renderTabs();
+          renderHeader();
+          renderComposer();
+          renderActivity();
+          renderSessions();
           this.send({ type: 'list' });
           break;
         case 'queue_update':
@@ -462,6 +476,7 @@
     }
 
     closeText() {
+      finishStreaming(this.curA);
       this.curA = null;
       this.curT = null;
       this.curTool = null;
@@ -727,6 +742,10 @@
     ensureStream();
     for (const m of t.msgs) {
       m._el = null;
+      if (m.role === 'assistant' && m.streaming) {
+        m._shown = (m.text || '').length;
+        if (m.streamingDone) m.streaming = false;
+      }
       appendMsgEl(m);
     }
     t.follow(true);
@@ -816,10 +835,18 @@
     return JSON.stringify(x, null, 2);
   }
 
-  function paintMsg(m) {
+  function paintMsg(m, streamTick = false) {
     if (!m._el) return;
     if (m.role === 'assistant') {
       const target = m._el.querySelector('.md');
+      if (m.streaming) {
+        const shown = m._shown == null ? (m.text || '').length : m._shown;
+        target.classList.add('streaming');
+        target.dataset.html = '';
+        target.textContent = (m.text || '').slice(0, shown);
+        return;
+      }
+      target.classList.remove('streaming');
       const next = DOMPurify.sanitize(marked.parse(m.text || ''));
       if (target.dataset.html !== next) {
         target.dataset.html = next;
@@ -846,6 +873,45 @@
       const t = activeTab();
       if (t) t.follow(false);
     });
+  }
+
+  let streamRaf = 0;
+  function scheduleStreamTick() {
+    if (streamRaf) return;
+    streamRaf = requestAnimationFrame(streamTick);
+  }
+
+  function streamTick() {
+    streamRaf = 0;
+    const t = activeTab();
+    if (!t) return;
+    let more = false;
+    for (const m of t.msgs) {
+      if (m.role !== 'assistant' || !m.streaming) continue;
+      const len = (m.text || '').length;
+      if (m._shown == null) m._shown = 0;
+      if (m._shown < len) {
+        const gap = len - m._shown;
+        const step = Math.min(gap, Math.max(1, Math.ceil(gap / 8)));
+        m._shown = Math.min(len, m._shown + step);
+        paintMsg(m, true);
+        more = true;
+      } else if (m.streamingDone) {
+        m.streaming = false;
+        paintMsg(m);
+      }
+    }
+    if (more) {
+      t.follow(false);
+      scheduleStreamTick();
+    }
+  }
+
+  function finishStreaming(m) {
+    if (!m || m.role !== 'assistant') return;
+    m.streamingDone = true;
+    if (!m.text) { m.streaming = false; paintMsg(m); }
+    scheduleStreamTick();
   }
 
   function decorate(root) {
