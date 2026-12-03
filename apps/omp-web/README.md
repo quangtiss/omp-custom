@@ -46,7 +46,8 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 - slash-command palette from omp's advertised commands
 - settings: font size, rail widths, sidebar/activity visibility
 - update check (and update runner) against omp-custom's VERSION
-- browser notifications when a reply finishes in a hidden tab
+- browser notifications when a reply finishes in a hidden/inactive tab
+- completion chime with volume control and a test button in Settings
 - native Be Vietnam Pro / Sono fonts
 
 ## Shortcuts

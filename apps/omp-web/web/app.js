@@ -61,6 +61,8 @@
     archived: [],
     drafts: {},
     lastFolder: '',
+    sound: true,
+    soundVolume: 0.9,
     shortcuts: {},
   };
   const PREFS_KEY = 'omp-web-prefs-v1';
@@ -407,6 +409,7 @@
           break;
         case 'prompt_result':
           this.closeText();
+          playDoneSound();
           this.busy = false;
           this.ready = true;
           this.done = true;
@@ -1110,6 +1113,7 @@
     if (!text) return;
     if (!t.ready) { ghost('omp đang khởi động…'); return; }
     ensureNotifyPermission();
+    primeAudio();
     if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
     t.addMsg({ role: 'user', text });
     t.busy = true;
@@ -1460,6 +1464,10 @@
         <div class="field"><label>Activity rail width</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><span id="setActVal">${p.activityWidth}px</span></div></div>
         <label class="toggle"><span>Show session sidebar</span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
         <label class="toggle"><span>Show activity rail</span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+        <label class="toggle"><span>Completion sound</span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
+        <div class="field" style="margin-top:12px"><label>Sound volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><span id="setVolVal">${Math.round(p.soundVolume * 100)}%</span></div></div>
+        <div class="row" style="margin-bottom:12px"><button class="btn" id="testSound" type="button">Test sound</button><span class="muted" style="font-size:11px">Play a chime now</span></div>
+        <div class="field"><label>Desktop notifications</label><div class="row"><span class="muted" id="notifyState" style="font-size:11px"></span><button class="btn" id="enableNotify" type="button" style="margin-left:auto">Enable</button></div></div>
         <p class="muted" style="font-size:11px;margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
       footer: `<button class="btn" id="setReset">Reset</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
@@ -1469,15 +1477,26 @@
           p.activityWidth = Number($('setAct').value);
           p.showRail = $('setShowRail').checked;
           p.showActivity = $('setShowAct').checked;
+          p.sound = $('setSound').checked;
+          p.soundVolume = Number($('setVol').value);
           $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
           $('setRailVal').textContent = `${p.railWidth}px`;
           $('setActVal').textContent = `${p.activityWidth}px`;
+          $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
           applyPrefs(); savePrefs();
         };
-        ['setFont', 'setRail', 'setAct'].forEach((id) => $(id).addEventListener('input', update));
-        ['setShowRail', 'setShowAct'].forEach((id) => $(id).addEventListener('change', update));
+        ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id).addEventListener('input', update));
+        ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id).addEventListener('change', update));
+        $('testSound').onclick = () => playDoneSound(true);
+        $('enableNotify').onclick = async () => {
+          if (!('Notification' in window)) return;
+          await Notification.requestPermission().catch(() => {});
+          renderNotifyState();
+        };
+        renderNotifyState();
         $('setReset').onclick = () => {
           p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
+          p.sound = true; p.soundVolume = 0.9;
           savePrefs(); applyPrefs(); closeModal(); openSettings();
         };
         $('setDone').onclick = closeModal;
@@ -1631,10 +1650,81 @@
     if (Notification.permission === 'default') Notification.requestPermission().catch(() => {});
   }
 
+  let audioCtx = null;
+  let lastChimeAt = 0;
+
+  function ensureAudio() {
+    if (audioCtx) return audioCtx;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try { audioCtx = new Ctx(); } catch { return null; }
+    return audioCtx;
+  }
+
+  function primeAudio() {
+    const ctx = ensureAudio();
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+  }
+
+  function playDoneSound(force = false) {
+    const vol = Number(S.prefs.soundVolume);
+    if (!force && !S.prefs.sound) return;
+    if (!(vol > 0)) return;
+    const nowMs = performance.now();
+    if (!force && nowMs - lastChimeAt < 350) return;
+    lastChimeAt = nowMs;
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const play = () => {
+      try {
+        const t0 = ctx.currentTime;
+        const master = ctx.createGain();
+        master.gain.value = Math.max(0.05, Math.min(1, vol));
+        master.connect(ctx.destination);
+        const notes = [
+          { f: 880.0, at: 0.00, dur: 0.16, amp: 0.55 },
+          { f: 1174.66, at: 0.15, dur: 0.30, amp: 0.60 },
+        ];
+        for (const n of notes) {
+          const osc = ctx.createOscillator();
+          const env = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(n.f, t0 + n.at);
+          env.gain.setValueAtTime(0.0001, t0 + n.at);
+          env.gain.exponentialRampToValueAtTime(n.amp, t0 + n.at + 0.012);
+          env.gain.exponentialRampToValueAtTime(0.0001, t0 + n.at + n.dur);
+          osc.connect(env);
+          env.connect(master);
+          osc.start(t0 + n.at);
+          osc.stop(t0 + n.at + n.dur + 0.02);
+        }
+      } catch {}
+    };
+    if (ctx.state === 'suspended') ctx.resume().then(play).catch(() => {});
+    else play();
+  }
+
+  function notifyPermission() {
+    return 'Notification' in window ? Notification.permission : 'unsupported';
+  }
+
+  function renderNotifyState() {
+    const el = $('notifyState');
+    if (!el) return;
+    const p = notifyPermission();
+    el.textContent = p === 'granted' ? 'Allowed' : p === 'denied' ? 'Blocked in browser settings' : p === 'unsupported' ? 'Not supported' : 'Not enabled';
+    const b = $('enableNotify');
+    if (b) b.textContent = p === 'granted' ? 'Allowed' : 'Enable';
+  }
+
   function maybeNotify(tab) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-      new Notification('omp', { body: `${tab.title || 'Chat'} — đã trả lời xong`, silent: false });
+      new Notification('omp', {
+        body: `${tab.title || 'Chat'} — đã trả lời xong`,
+        silent: true,
+        tag: `omp-${tab.id}`,
+      });
     } catch {}
   }
 
