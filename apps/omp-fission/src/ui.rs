@@ -3529,5 +3529,9 @@ fission_component! {
     view(m, _state, cx) {
         let copy = |s: &str| cx.bind(CopyText(s.to_string()), reduce!(copy_text));
     } =>
-    SelectionRegion::new(rich_md::render(&m.text, copy))
+    // Each block owns its own selection. A single SelectionRegion spanning the
+    // answer made Fission copy from the union document (a table row could paste
+    // the whole table); independent blocks copy exactly the block the reader
+    // dragged through.
+    rich_md::render(&m.text, copy)
 }
