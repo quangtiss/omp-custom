@@ -1996,9 +1996,6 @@ struct ToggleTool(pub usize);
 struct ToggleActivity(pub usize);
 
 #[fission_action]
-struct CopyMsg(pub usize);
-
-#[fission_action]
 struct CopyText(pub String);
 
 #[fission_action]
@@ -2661,21 +2658,6 @@ fn jump_latest(state: &mut AppState, _: JumpLatest, cx: &mut ReducerContext<AppS
     });
 }
 
-fn copy_msg(state: &mut AppState, action: CopyMsg, ctx: &mut ReducerContext<AppState>) {
-    if let Some(m) = state.tab().msgs.get(action.0) {
-        // Assistant answers are rendered from markdown; copying the raw source
-        // would paste `**`, `#` and table pipes into other apps.
-        let text = if m.kind == Kind::Assistant {
-            crate::ui::markdown_plain(&m.text)
-        } else {
-            m.text.clone()
-        };
-        ctx.effects
-            .clipboard()
-            .write_text(ClipboardWriteTextRequest { text });
-    }
-}
-
 fn copy_text(_state: &mut AppState, action: CopyText, ctx: &mut ReducerContext<AppState>) {
     ctx.effects
         .clipboard()
@@ -2799,18 +2781,6 @@ mod tests {
         assert_eq!(strip_ansi("a\r\nb"), "a\nb");
         assert_eq!(strip_ansi("\x1b]0;title\x07ok"), "ok");
         assert_eq!(strip_ansi("ắ ộ ữ → ✓ 🐴"), "ắ ộ ữ → ✓ 🐴");
-    }
-
-    #[test]
-    fn assistant_copy_is_plain_text() {
-        let text = super::ui::markdown_plain(
-            "# Title\n\n**bold** and `code`\n\n| A | B |\n|---|---|\n| 1 | 2 |",
-        );
-        assert!(text.contains("Title"));
-        assert!(text.contains("bold and code"));
-        assert!(!text.contains('#'));
-        assert!(!text.contains("**"));
-        assert!(!text.contains('|'));
     }
 
     #[test]

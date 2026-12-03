@@ -230,6 +230,11 @@ fn theme() -> Theme {
     ty.heading_size = 20.0;
     ty.heading2_size = 24.0;
     ty.heading1_size = 30.0;
+    // IBM Plex Mono Regular is light at UI sizes; keep the base at 400.
+    ty.font_weight_regular = 400;
+    ty.font_weight_medium = 500;
+    ty.font_weight_semibold = 600;
+    ty.font_weight_bold = 700;
     ty.line_height_normal = 1.5;
     ty.line_height_relaxed = 1.65;
     ty.line_height_snug = 1.35;
@@ -1088,31 +1093,6 @@ fission_component! {
                 .flex_grow(1.0)
                 .width_length(Length::percent(100.0))
                 .id(WidgetId::explicit(&m.id)),
-            // Fission's MarkdownContent exposes no `selectable`, so copy is a button.
-            Button(
-                child: Widget::from(
-                    Icon::svg(fission::icons::material::content::copy_all::regular())
-                        .size(13.0)
-                        .color(c(DIM))
-                        .semantic_label("Copy answer as plain text"),
-                ),
-                variant: ButtonVariant::Ghost,
-                style: Some(hover(ButtonStyleOverride {
-                    replace_component_recipe: true,
-                    background_fill: Some(Fill::Solid(Color::TRANSPARENT)),
-                    text_color: Some(c(DIM)),
-                    border: None,
-                    corner_radius: Some(6.0),
-                    width: Some(24.0),
-                    height: Some(24.0),
-                    padding: Some([0.0; 4]),
-                    font_size: Some(11.0),
-                    shadows: Some(Vec::new()),
-                    ..Default::default()
-                }, hover_bg(), Some(c(TEXT)))),
-                motion: Some(ButtonMotion::HoverPressScale),
-                on_press: cx.bind(CopyMsg(m.index), reduce!(copy_msg)),
-            ),
         ])
     } else if m.kind == 2 {
         ToolCard(
@@ -1409,8 +1389,8 @@ fission_component! {
             text_color: Some(c(TEXT2)),
             border: Some(stroke(c(BORDER))),
             corner_radius: Some(10.0),
-            height: Some(72.0),
-            padding: Some([14.0, 14.0, 14.0, 14.0]),
+            height: Some(88.0),
+            padding: Some([14.0, 14.0, 12.0, 12.0]),
             shadows: Some(Vec::new()),
             ..Default::default()
         }, ca(ACCENT, 0.08), Some(c(TEXT)))),
@@ -1463,12 +1443,12 @@ fission_component! {
         } else {
             Column(gap: 12.0, children: [
                 HStack(spacing: 12.0, children: [
-                    Starter(starters[0].0, starters[0].1.clone(), starters[0].2.clone(), key: 0),
-                    Starter(starters[1].0, starters[1].1.clone(), starters[1].2.clone(), key: 1),
+                    Container(Starter(starters[0].0, starters[0].1.clone(), starters[0].2.clone(), key: 0)).flex_grow(1.0),
+                    Container(Starter(starters[1].0, starters[1].1.clone(), starters[1].2.clone(), key: 1)).flex_grow(1.0),
                 ]),
                 HStack(spacing: 12.0, children: [
-                    Starter(starters[2].0, starters[2].1.clone(), starters[2].2.clone(), key: 2),
-                    Starter(starters[3].0, starters[3].1.clone(), starters[3].2.clone(), key: 3),
+                    Container(Starter(starters[2].0, starters[2].1.clone(), starters[2].2.clone(), key: 2)).flex_grow(1.0),
+                    Container(Starter(starters[3].0, starters[3].1.clone(), starters[3].2.clone(), key: 3)).flex_grow(1.0),
                 ]),
             ])
         })
@@ -1517,6 +1497,19 @@ fission_component! {
             None => Vec::new(),
         };
         let show_palette = query.is_some();
+        // TextInput does not shrink to content when given max_lines, so size
+        // the field from an estimated visual line count and cap it at half
+        // the window; the field scrolls internally past that.
+        let chars_per_line = ((state.transcript_width() - 90.0) / (7.8 * state.settings.font_scale))
+            .max(20.0);
+        let visual_lines: f32 = state
+            .composer
+            .split('\n')
+            .map(|line| ((line.chars().count() as f32) / chars_per_line).ceil().max(1.0))
+            .sum();
+        let line_h = 22.0 * state.settings.font_scale;
+        let input_h = (visual_lines * line_h + 22.0)
+            .clamp(40.0, (cx.view.viewport_size().height * 0.5).max(80.0));
         let phase = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_millis() as f32 / 1000.0)
@@ -1578,7 +1571,7 @@ fission_component! {
         },
         Container(
             Container(
-            HStack(spacing: 6.0, children: [
+            Row(gap: Some(6.0), align_items: fission::op::AlignItems::Center, children: [
                 Container(TextInput(
                     value: state.composer.clone(),
                     placeholder: Some(if busy {
@@ -1587,6 +1580,7 @@ fission_component! {
                         "Ask omp anything…".into()
                     }),
                     multiline: true,
+                    height: Some(input_h),
                     borderless: true,
                     background_fill: Some(Fill::Solid(Color::TRANSPARENT)),
                     semantics_identifier: Some("omp.composer".into()),
@@ -2982,24 +2976,6 @@ mod rich_md {
         copy: F,
     }
 
-    /// Markdown source as plain text, for the whole-message Copy button.
-    pub fn plain(markdown: &str) -> String {
-        let parser = Parser::with_extensions(
-            parser::Options::default(),
-            parser::gfm(parser::GfmOptions::default()),
-        );
-        let mut reader = BasicReader::new(markdown);
-        let (arena, document) = parser.parse(&mut reader);
-        let r = Renderer {
-            arena: &arena,
-            source: markdown,
-            copy: |_: &str| unreachable!(),
-        };
-        let mut out = String::new();
-        r.collect_plain(document, &mut out);
-        out.trim_end().to_string()
-    }
-
     pub fn render<F: Fn(&str) -> ActionEnvelope>(markdown: &str, copy: F) -> Widget {
         let parser = Parser::with_extensions(
             parser::Options::default(),
@@ -3544,11 +3520,6 @@ mod rich_md {
             _ => None,
         }
     }
-}
-
-/// Plain-text form of an assistant markdown answer.
-pub fn markdown_plain(markdown: &str) -> String {
-    rich_md::plain(markdown)
 }
 
 fission_component! {
