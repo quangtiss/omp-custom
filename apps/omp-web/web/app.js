@@ -150,6 +150,8 @@
       this.todo = [];
       this.commands = [];
       this.stick = true;
+      this.scrollTop = 0;
+      this.programmaticScroll = false;
       this.done = false;
       this.unread = false;
       this.curA = null;
@@ -223,16 +225,22 @@
       if (this === activeTab()) {
         ensureStream();
         appendMsgEl(m);
+        updatePending();
         this.follow(false);
       }
       return m;
     }
 
     follow(force) {
-      if (this === activeTab() && (force || this.stick)) {
-        transcript.scrollTop = transcript.scrollHeight;
-        $('jump').classList.add('hidden');
-      }
+      if (this !== activeTab()) return;
+      if (force) this.stick = true;
+      if (!this.stick) { updateJump(); return; }
+      const before = transcript.scrollTop;
+      this.programmaticScroll = true;
+      transcript.scrollTop = transcript.scrollHeight;
+      if (transcript.scrollTop === before) this.programmaticScroll = false;
+      this.scrollTop = transcript.scrollTop;
+      updateJump();
     }
 
     onEvent(v) {
@@ -355,6 +363,7 @@
             if (content != null) this.curA.text = String(content);
             else if (delta != null) this.curA.text += delta;
             scheduleStreamTick();
+            updatePending();
           } else if (kind === 'thinking_end' && this.curT) {
             this.curT.open = false;
             paintMsg(this.curT);
@@ -375,7 +384,7 @@
             done: false,
             failed: false,
           });
-          if (this === activeTab()) { renderActivity(); this.follow(true); }
+          if (this === activeTab()) { renderActivity(); updatePending(); this.follow(false); }
           renderTabs();
           break;
         }
@@ -393,6 +402,7 @@
             paintMsg(this.curTool);
             renderActivity();
             this.curTool = null;
+            updatePending();
           }
           break;
         case 'prompt_result':
@@ -403,12 +413,14 @@
           if (this !== activeTab() || document.hidden) {
             this.unread = true;
             maybeNotify(this);
+            if (!document.hidden && this !== activeTab()) ghost(`«${this.title}» đã trả lời xong`);
           }
           renderTabs();
           renderHeader();
           renderComposer();
           renderActivity();
           renderSessions();
+          updatePending();
           this.send({ type: 'list' });
           break;
         case 'queue_update':
@@ -430,7 +442,7 @@
         case 'update':
           S.update = v;
           renderHeader();
-          ghost(v.available ? `Có bản mới v${v.latest}` : 'Bạn đang dùng bản mới nhất');
+          if (v.available) ghost(`Có bản mới v${v.latest}`);
           if (S.modalKind === 'update') renderUpdateModal();
           break;
         case 'update_result':
@@ -503,6 +515,8 @@
   function activateTab(id) {
     if (S.activeId === id) return;
     S.activeId = id;
+    const t = activeTab();
+    if (t) t.unread = false;
     closeOverlays();
     renderAll();
     setTimeout(() => input.focus(), 0);
@@ -573,7 +587,15 @@
       x.setAttribute('aria-label', 'Close tab');
       x.appendChild(svgEl('x'));
       x.addEventListener('click', (e) => { e.stopPropagation(); closeTab(t.id); });
-      b.append(dot, title, x);
+      b.append(dot, title);
+      if (t.busy) {
+        const live = document.createElement('span');
+        live.className = 'tab-live';
+        live.innerHTML = '<i></i><i></i><i></i>';
+        live.title = 'replying';
+        b.appendChild(live);
+      }
+      b.append(x);
       b.addEventListener('click', () => activateTab(t.id));
       root.appendChild(b);
     }
@@ -585,6 +607,10 @@
     add.appendChild(svgEl('plus'));
     add.addEventListener('click', () => createTab({}));
     root.appendChild(add);
+    const running = S.tabs.filter((t) => t.busy).length;
+    const badge = $('railLive');
+    badge.textContent = running ? `${running} live` : '';
+    badge.classList.toggle('hidden', !running);
   }
 
   function svgEl(name) {
@@ -611,6 +637,8 @@
     $('factModel').title = t.modelId || '';
     $('factCtx').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '—';
     $('factState').textContent = t.busy ? 'running' : t.ready ? 'ready' : t.offline ? 'offline' : 'starting';
+    $('liveStatus').classList.toggle('hidden', !t.busy);
+    $('liveText').textContent = 'replying';
     const pct = t.window ? Math.min(100, Math.round((t.tokens / t.window) * 100)) : 0;
     $('meterFill').style.width = `${pct}%`;
     document.title = t.title && t.title !== 'New chat' ? `${t.title} · omp` : 'omp';
@@ -694,7 +722,9 @@
     title.textContent = s.title || 'Untitled';
     const sub = document.createElement('span');
     sub.className = 'session-sub';
-    sub.textContent = `${s.age || ''}${s.age && s.cwd ? ' · ' : ''}${basename(s.cwd)}`;
+    const replying = !!(openTab && openTab.busy);
+    sub.textContent = `${s.age || ''}${s.age && s.cwd ? ' · ' : ''}${basename(s.cwd)}${replying ? ' · replying' : ''}`;
+    sub.classList.toggle('live', replying);
     body.append(title, sub);
     const more = document.createElement('button');
     more.className = 'session-more';
@@ -748,7 +778,17 @@
       }
       appendMsgEl(m);
     }
-    t.follow(true);
+    if (t.stick) {
+      const before = transcript.scrollTop;
+      t.programmaticScroll = true;
+      transcript.scrollTop = transcript.scrollHeight;
+      if (transcript.scrollTop === before) t.programmaticScroll = false;
+    } else {
+      transcript.scrollTop = t.scrollTop || 0;
+    }
+    t.scrollTop = transcript.scrollTop;
+    updatePending();
+    updateJump();
   }
 
   function appendMsgEl(m) {
@@ -974,6 +1014,7 @@
     $('busyHint').textContent = t.busy ? 'omp đang chạy…' : '';
     $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
     renderQueue();
+    updatePending();
     if (t === activeTab()) updateSlash();
   }
 
@@ -1646,17 +1687,77 @@
     else if (k === '/') { e.preventDefault(); input.value = '/'; const t = activeTab(); if (t) { t.draft = '/'; saveDraft(t); } input.focus(); updateSlash(); }
   });
 
+  function updatePending() {
+    const t = activeTab();
+    let p = document.getElementById('pending');
+    if (!t || !t.busy || !streamEl || !streamEl.isConnected) {
+      if (p) p.remove();
+      return;
+    }
+    const last = t.msgs[t.msgs.length - 1];
+    const waiting = !last || last.role === 'user' || last.role === 'notice' ||
+      (last.role === 'tool' && !!last.done);
+    if (!waiting) {
+      if (p) p.remove();
+      return;
+    }
+    if (!p) {
+      p = document.createElement('div');
+      p.id = 'pending';
+      p.className = 'pending';
+      p.setAttribute('role', 'status');
+      p.setAttribute('aria-live', 'polite');
+      p.innerHTML = '<span class="typing"><i></i><i></i><i></i></span><span>omp đang trả lời…</span>';
+    }
+    streamEl.appendChild(p);
+    if (t.stick) t.follow(false);
+  }
+
+  function updateJump() {
+    const t = activeTab();
+    if (!t) { $('jump').classList.add('hidden'); return; }
+    const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    $('jump').classList.toggle('hidden', near);
+  }
+
   transcript.addEventListener('scroll', () => {
     const t = activeTab();
     if (!t) return;
+    if (t.programmaticScroll) {
+      t.programmaticScroll = false;
+      t.scrollTop = transcript.scrollTop;
+      return;
+    }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-    t.stick = near;
-    $('jump').classList.toggle('hidden', near);
+    const prev = t.scrollTop || 0;
+    if (transcript.scrollTop < prev - 1) t.stick = false;
+    else if (near) t.stick = true;
+    t.scrollTop = transcript.scrollTop;
+    updateJump();
+  }, { passive: true });
+
+  transcript.addEventListener('wheel', (e) => {
+    const t = activeTab();
+    if (!t) return;
+    if (e.deltaY < 0) { t.stick = false; t.programmaticScroll = false; updateJump(); }
+  }, { passive: true });
+
+  transcript.addEventListener('touchstart', () => {
+    const t = activeTab();
+    if (t) { t.stick = false; t.programmaticScroll = false; }
+  }, { passive: true });
+
+  transcript.addEventListener('keydown', (e) => {
+    const t = activeTab();
+    if (!t) return;
+    if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') t.stick = false;
+    if (e.key === 'End') { t.stick = true; t.follow(true); }
+    updateJump();
   });
 
   $('jump').addEventListener('click', () => {
     const t = activeTab();
-    if (t) { t.stick = true; t.follow(true); }
+    if (t) { t.stick = true; t.follow(true); updateJump(); }
   });
 
   /* ── wire buttons ────────────────────────────────────────────── */

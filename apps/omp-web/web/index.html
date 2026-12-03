@@ -12,6 +12,7 @@
   <aside class="rail" id="rail" aria-label="Sessions">
     <div class="rail-head">
       <div class="brand"><span class="brand-mark" data-icon="hex"></span><span class="brand-name">omp</span><span class="brand-tag">web</span></div>
+      <span class="rail-live hidden" id="railLive" aria-live="polite"></span>
       <button class="icon-btn" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" data-icon="panel-left"></button>
     </div>
     <button class="new-btn" id="newBtn" data-icon="plus"><span>New chat</span><kbd>Alt N</kbd></button>
@@ -36,6 +37,7 @@
         </button>
         <span class="sep">/</span>
         <div class="chat-title" id="chatTitle">New chat</div>
+        <span class="live-status hidden" id="liveStatus" aria-live="polite"><span class="typing"><i></i><i></i><i></i></span><span id="liveText">replying</span></span>
         <button class="update-badge hidden" id="updateBadge" type="button" title="Update available"><span data-icon="refresh"></span><span id="updateText">Update</span></button>
       </div>
       <div class="top-right">
