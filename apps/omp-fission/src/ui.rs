@@ -709,8 +709,10 @@ fission_component! {
 }
 
 fission_component! {
-    pub Rail<AppState>
-    view(_r, state, cx) {
+    pub Rail<AppState> {
+        props { width: f32 }
+    }
+    view(r, state, cx) {
         let tokens = &cx.view.env().theme.tokens;
         let groups = state.visible_groups();
         // Exactly one row lights up: the chat on screen. Other live tabs keep
@@ -800,7 +802,7 @@ fission_component! {
             },
         ]),
     )
-    .width_length(Length::points(272.0))
+    .width_length(Length::points(r.width))
     .height_length(Length::percent(100.0))
     .padding_directional([10.0, 10.0, 14.0, 18.0])
     .bg(c(0x1a1a1a))
@@ -1837,8 +1839,10 @@ fission_component! {
 }
 
 fission_component! {
-    pub Activity<AppState>
-    view(_a, state, cx) {
+    pub Activity<AppState> {
+        props { width: f32 }
+    }
+    view(a, state, cx) {
         let tokens = &cx.view.env().theme.tokens;
         let tab = state.tab();
         let ctx = state.context_label();
@@ -1891,7 +1895,7 @@ fission_component! {
             ]),
         ]),
     )
-    .width_length(Length::points(240.0))
+    .width_length(Length::points(a.width))
     .height_length(Length::percent(100.0))
     .padding_directional([16.0, 14.0, 16.0, 22.0])
     .bg(c(0x1a1a1a))
@@ -2214,6 +2218,8 @@ fission_component! {
         let vw = cx.view.viewport_size().width;
         let wide = vw >= 1040.0;
         let narrow = vw < 720.0;
+        state.viewport_w.store(vw.to_bits(), Ordering::Relaxed);
+        let (rail_w, activity_w) = state.column_widths(vw);
         let pad = if vw >= 900.0 { 38.0 } else { 12.0 };
         // Popup placement: menus anchor to the pointer that opened them;
         // keyboard-opened panels (no anchor) fall back to the top-right.
@@ -2290,7 +2296,24 @@ fission_component! {
                     gap: Some(0.0),
                     align_items: fission::op::AlignItems::Stretch,
                     children: [
-                    if show_rail { Rail() } else { EmptyWidget() },
+                    if show_rail { Rail(rail_w) } else { EmptyWidget() },
+                    if show_rail {
+                        Widget::from(GestureDetector {
+                            child: Container::new(Widget::from(Spacer {
+                                flex_grow: 1.0,
+                                ..Default::default()
+                            }))
+                            .width_length(Length::points(12.0))
+                            .height_length(Length::percent(100.0))
+                            .bg(ca(0xffffff, 0.025))
+                            .into(),
+                            semantics_identifier: Some("omp.rail.resize".into()),
+                            on_drag_update: Some(cx.bind(ResizeRail, reduce!(resize_rail))),
+                            ..Default::default()
+                        })
+                    } else {
+                        EmptyWidget()
+                    },
                     Container(
                         Column(children: [
                             Overlay(
@@ -2415,7 +2438,24 @@ fission_component! {
                     )
                     .flex_grow(1.0)
                     .height_length(Length::percent(100.0)),
-                    if wide { Activity() } else { EmptyWidget() },
+                    if wide {
+                        Widget::from(GestureDetector {
+                            child: Container::new(Widget::from(Spacer {
+                                flex_grow: 1.0,
+                                ..Default::default()
+                            }))
+                            .width_length(Length::points(12.0))
+                            .height_length(Length::percent(100.0))
+                            .bg(ca(0xffffff, 0.025))
+                            .into(),
+                            semantics_identifier: Some("omp.activity.resize".into()),
+                            on_drag_update: Some(cx.bind(ResizeActivity, reduce!(resize_activity))),
+                            ..Default::default()
+                        })
+                    } else {
+                        EmptyWidget()
+                    },
+                    if wide { Activity(activity_w) } else { EmptyWidget() },
                 ]),
             )
             .flex_grow(1.0)

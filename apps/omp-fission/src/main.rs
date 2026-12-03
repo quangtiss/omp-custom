@@ -284,6 +284,10 @@ struct Settings {
     font_scale: f32,
     /// Reading column width for transcript and composer.
     transcript_width: f32,
+    /// Left session rail width.
+    rail_width: f32,
+    /// Right activity rail width.
+    activity_width: f32,
     /// Session files parked in the collapsed Archived rail group.
     archived: Vec<String>,
     /// Unsent composer text for sessions whose tab was closed.
@@ -301,6 +305,8 @@ impl Default for Settings {
         Self {
             font_scale: 1.0,
             transcript_width: 845.0,
+            rail_width: 272.0,
+            activity_width: 240.0,
             archived: Vec::new(),
             drafts: BTreeMap::new(),
             last_folder: String::new(),
@@ -1032,6 +1038,8 @@ struct AppState {
     update_checked: Option<Instant>,
     update_busy: bool,
     show_rail: bool,
+    /// Last viewport width, so drag actions can clamp column widths.
+    viewport_w: Arc<AtomicU32>,
     /// The App build measures the transcript here: auto-follow is off while the
     /// reader has scrolled up. Interior mutability because views only get &S.
     follow: Arc<AtomicBool>,
@@ -1103,6 +1111,7 @@ impl Default for AppState {
             update_checked: None,
             update_busy: false,
             show_rail: true,
+            viewport_w: Arc::new(AtomicU32::new(0)),
             follow: Arc::new(AtomicBool::new(true)),
             last_off: Arc::new(AtomicU32::new(0)),
             enter: 0,
@@ -1180,6 +1189,20 @@ impl AppState {
 
     fn transcript_width(&self) -> f32 {
         self.settings.transcript_width
+    }
+
+    /// Keep the three columns from starving the transcript. The activity rail
+    /// only exists at the wide breakpoint.
+    fn column_widths(&self, vw: f32) -> (f32, f32) {
+        let mut rail = self.settings.rail_width.clamp(200.0, 420.0);
+        let mut activity = self.settings.activity_width.clamp(200.0, 380.0);
+        if vw >= 1040.0 {
+            rail = rail.min((vw - activity - MIN_CHAT_WIDTH - HANDLE_WIDTH).max(200.0));
+            activity = activity.min((vw - rail - MIN_CHAT_WIDTH - HANDLE_WIDTH).max(200.0));
+        } else {
+            rail = rail.min((vw - MIN_CHAT_WIDTH - HANDLE_WIDTH).max(200.0));
+        }
+        (rail, activity)
     }
 
     fn dot(&self) -> (Color, bool) {
@@ -1981,6 +2004,12 @@ struct SessionMenu(pub String);
 struct ToggleRail;
 
 #[fission_action]
+struct ResizeRail;
+
+#[fission_action]
+struct ResizeActivity;
+
+#[fission_action]
 struct UseStarter(pub String);
 
 #[fission_action]
@@ -2703,6 +2732,27 @@ fn toggle_activity(state: &mut AppState, action: ToggleActivity, _: &mut Reducer
 fn toggle_rail(state: &mut AppState, _: ToggleRail, _: &mut ReducerContext<AppState>) {
     state.show_rail = !state.show_rail;
     state.panel = None;
+}
+
+const MIN_CHAT_WIDTH: f32 = 460.0;
+const HANDLE_WIDTH: f32 = 12.0;
+
+fn resize_rail(state: &mut AppState, _: ResizeRail, ctx: &mut ReducerContext<AppState>) {
+    let Some((x, _, _, _)) = ctx.input.as_pointer() else { return };
+    let vw = f32::from_bits(state.viewport_w.load(Ordering::Relaxed));
+    let activity = state.settings.activity_width.clamp(200.0, 360.0);
+    let max = (vw - activity - MIN_CHAT_WIDTH - HANDLE_WIDTH).clamp(200.0, 420.0);
+    state.settings.rail_width = x.clamp(200.0, max);
+    state.dirty = true;
+}
+
+fn resize_activity(state: &mut AppState, _: ResizeActivity, ctx: &mut ReducerContext<AppState>) {
+    let Some((x, _, _, _)) = ctx.input.as_pointer() else { return };
+    let vw = f32::from_bits(state.viewport_w.load(Ordering::Relaxed));
+    let rail = state.settings.rail_width.clamp(200.0, 420.0);
+    let max = (vw - rail - MIN_CHAT_WIDTH - HANDLE_WIDTH).clamp(200.0, 380.0);
+    state.settings.activity_width = (vw - x).clamp(200.0, max);
+    state.dirty = true;
 }
 
 fn use_starter(state: &mut AppState, action: UseStarter, _: &mut ReducerContext<AppState>) {
