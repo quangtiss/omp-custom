@@ -1,6 +1,6 @@
 # omp-custom
 
-Cấu hình [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) của tôi: theme, status line, model, extension và skill. Mục đích: máy mới, hệ điều hành nào cũng chỉ cần một lệnh là có lại môi trường quen dùng — kể cả khi chưa cài omp.
+Cấu hình [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) của tôi: theme, status line, model, extension, skill — và app desktop native. Mục đích: máy mới, hệ điều hành nào cũng chỉ cần một lệnh là có lại môi trường quen dùng — kể cả khi chưa cài omp. Dùng CLI hay desktop đều được; config dùng chung.
 
 ## Cài một lệnh
 
@@ -24,7 +24,7 @@ cd omp-custom
 ./install.sh          # Windows: .\install.ps1
 ```
 
-Script tự cài omp từ nguồn chính thức (`https://omp.sh/install` hoặc `install.ps1`) nếu máy chưa có, rồi chép cấu hình, extension, skill vào `${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}`. File cũ được sao lưu vào `<agent-dir>/backups/<timestamp>/` trước khi ghi đè.
+Script tự cài omp từ nguồn chính thức (`https://omp.sh/install` hoặc `install.ps1`) nếu máy chưa có, rồi chép cấu hình, extension, skill vào `${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}`. File cũ được sao lưu vào `<agent-dir>/backups/<timestamp>/` trước khi ghi đè. Nếu có bản desktop cho hệ điều hành (macOS, Windows, Linux x64), script tải luôn app; bỏ qua bằng `OMP_CUSTOM_DESKTOP=0`.
 
 ### Yêu cầu theo hệ điều hành
 
@@ -35,7 +35,23 @@ Script tự cài omp từ nguồn chính thức (`https://omp.sh/install` hoặc
 | WSL | `install.sh` | như Linux |
 | Windows | `install.ps1` (PowerShell 5.1+) | không cần gì thêm; dùng `winget` nếu có để cài `rtk` |
 
+App desktop có sẵn cho macOS (arm64/x64), Windows x64 và Linux x64; nó không phải điều kiện để dùng omp CLI. Máy không có bản build phù hợp vẫn cài config bình thường, chỉ bỏ qua phần app.
+
 `install.sh` từ chối chạy trong Git Bash/MSYS2/Cygwin và chỉ sang `install.ps1`. Không có đường dẫn tuyệt đối hay `~` nào trong cấu hình, nên cùng một bộ file dùng được cho cả ba hệ.
+
+## Cập nhật
+
+Một version chung cho cả repo (`VERSION`). Mỗi lần cài, `install.sh` ghi `~/.omp/agent/.omp-custom.json` để CLI và app biết bản đang dùng.
+
+```sh
+omp-custom-update          # cập nhật config + extension + desktop
+omp-custom-update --check  # chỉ kiểm tra, exit 10 nếu có bản mới
+```
+
+- **CLI**: extension `update-check.ts` kiểm tra tối đa 12 giờ/lần; có bản mới thì báo trong omp kèm gợi ý gõ `/update`. `/update` chạy `omp-custom-update` và nhắc khởi động lại.
+- **Desktop**: app kiểm tra lúc mở và mỗi 6 giờ; có bản mới thì hiện pill “Cập nhật vX” ở top bar, bấm → “Cập nhật ngay” → tự tải, thay app và khởi động lại.
+- Tắt kiểm tra: `OMP_CUSTOM_NO_UPDATE_CHECK=1`.
+- Tải bằng `curl` nên app ad-hoc sign không bị Gatekeeper quarantine; tải bằng trình duyệt/AirDrop có thể bị cảnh báo.
 
 ## Sau khi cài
 
@@ -76,7 +92,12 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `tools/mac/*.swift` | `~/.local/bin/{vn-type,ocr}` | Nguồn 2 CLI, `install.sh` build bằng `swiftc` |
 | `extensions/ponytail/` | `<agent-dir>/extensions/ponytail/` | Ponytail plugin + skill (bản rút gọn) |
 | `themes/dark-github-user-highlight-custom.json` | `<agent-dir>/themes/` | Theme tùy chỉnh |
-| `install.sh` / `install.ps1` | — | Cài omp + toàn bộ cấu hình trên macOS/Linux và Windows |
+| `VERSION` | — | Version chung của repo (config + desktop) |
+| `bin/omp-custom-update` | `~/.local/bin/omp-custom-update` | Lệnh cập nhật (macOS/Linux) |
+| `apps/omp-fission/` | — | Source app desktop Rust + Fission (macOS/Windows/Linux) |
+| `scripts/build-fission.sh` | — | Build `.app` + zip cho macOS |
+| `.github/workflows/desktop.yml` | — | CI build artifact desktop cho 4 target |
+| `install.sh` / `install.ps1` | — | Cài omp + cấu hình + app desktop (tuỳ chọn) trên macOS/Linux/Windows |
 
 Không có trong repo: session, history, credential, database (`agent.db`, `models.db`, ...) và API key thật.
 

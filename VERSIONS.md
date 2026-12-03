@@ -8,6 +8,8 @@
 | CLI-Anything | commit `34f5195` | https://github.com/HKUDS/CLI-Anything | `extensions/cli-anything` (copy asset) |
 | skillspector | 2.12.0 (uv tool, CLI only) | https://github.com/NVIDIA/SkillSpector | ngoài repo; dùng `skillspector scan <path> --no-llm` |
 | desktop-input | nội bộ, build bằng `swiftc` | — | `skills/desktop-input` + `tools/mac/*.swift` → `~/.local/bin/{vn-type,ocr}` (macOS) |
+| omp-fission | 0.1.0 (`VERSION`), fission 0.16 (crates.io) | nội bộ | `apps/omp-fission` → artifact release `omp-fission-{macos-arm64,macos-x64,linux-x64,windows-x64}` |
+| omp-custom-update | theo `VERSION` | nội bộ | `bin/omp-custom-update` → `~/.local/bin/omp-custom-update` |
 
 Quy trình cập nhật:
 
