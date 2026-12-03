@@ -49,48 +49,40 @@ fn any_wrap() -> TextTypography {
 
 /// The app ships one typeface for every platform: IBM Plex Mono.
 fn mono_family() -> &'static str {
-    "IBM Plex Mono"
+    "Sono"
 }
 
-static FONTS: [fission::theme::PackagedFont; 5] = [
+static FONTS: [fission::theme::PackagedFont; 4] = [
     fission::theme::PackagedFont {
-        family: "IBM Plex Mono",
+        family: "Sono",
         weight: 400,
         style: fission::theme::PackagedFontStyle::Normal,
         format: "truetype",
-        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Regular.ttf"),
+        data: include_bytes!("../Resources/Fonts/Sono-400.ttf"),
         axes: &[],
     },
     fission::theme::PackagedFont {
-        family: "IBM Plex Mono",
-        weight: 400,
-        style: fission::theme::PackagedFontStyle::Italic,
-        format: "truetype",
-        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Italic.ttf"),
-        axes: &[],
-    },
-    fission::theme::PackagedFont {
-        family: "IBM Plex Mono",
+        family: "Sono",
         weight: 500,
         style: fission::theme::PackagedFontStyle::Normal,
         format: "truetype",
-        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Medium.ttf"),
+        data: include_bytes!("../Resources/Fonts/Sono-500.ttf"),
         axes: &[],
     },
     fission::theme::PackagedFont {
-        family: "IBM Plex Mono",
-        weight: 500,
-        style: fission::theme::PackagedFontStyle::Italic,
+        family: "Sono",
+        weight: 600,
+        style: fission::theme::PackagedFontStyle::Normal,
         format: "truetype",
-        data: include_bytes!("../Resources/Fonts/IBMPlexMono-MediumItalic.ttf"),
+        data: include_bytes!("../Resources/Fonts/Sono-600.ttf"),
         axes: &[],
     },
     fission::theme::PackagedFont {
-        family: "IBM Plex Mono",
+        family: "Sono",
         weight: 700,
         style: fission::theme::PackagedFontStyle::Normal,
         format: "truetype",
-        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Bold.ttf"),
+        data: include_bytes!("../Resources/Fonts/Sono-700.ttf"),
         axes: &[],
     },
 ];
@@ -217,8 +209,8 @@ fn theme() -> Theme {
         xxxxl: 40.0,
     };
     let mut ty = TypographyTokens::default();
-    ty.font_family_sans = "IBM Plex Mono".into();
-    ty.font_family_mono = "IBM Plex Mono".into();
+    ty.font_family_sans = "Sono".into();
+    ty.font_family_mono = "Sono".into();
     ty.font_size_xs = 12.0;
     ty.font_size_sm = 14.0;
     ty.font_size_base = 16.0;
@@ -1380,7 +1372,7 @@ fission_component! {
                 Text(s.title.clone()).size(13.0).weight(600).color(c(TEXT)).max_lines(1).overflow(TextOverflow::Ellipsis),
                 Spacer(flex_grow: 1.0),
             ]),
-            Text(s.prompt.clone()).size(12.0).color(c(DIM)).max_lines(2),
+            Text(s.prompt.clone()).size(12.0).color(c(DIM)).max_lines(3),
         ]),
         variant: ButtonVariant::Ghost,
         style: Some(hover(ButtonStyleOverride {
@@ -1389,7 +1381,7 @@ fission_component! {
             text_color: Some(c(TEXT2)),
             border: Some(stroke(c(BORDER))),
             corner_radius: Some(10.0),
-            height: Some(88.0),
+            height: Some(104.0),
             padding: Some([14.0, 14.0, 12.0, 12.0]),
             shadows: Some(Vec::new()),
             ..Default::default()

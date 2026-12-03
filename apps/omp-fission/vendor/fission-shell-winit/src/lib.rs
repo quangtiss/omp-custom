@@ -3729,6 +3729,7 @@ fn handle_mouse_button(
 ) {
     if let (Some(ir), Some(layout)) = (&pipeline.prev_ir, &pipeline.last_snapshot) {
         let point = LayoutPoint { x, y };
+        let primary_release = !is_pressed && matches!(&button, PointerButton::Primary);
         let pointer_event = if is_pressed {
             PointerEvent::Down {
                 pointer_id,
@@ -3766,6 +3767,25 @@ fn handle_mouse_button(
         }
         sync_window_cursor(window, runtime);
         invalidations.mark_build();
+
+        // omp-fission: a completed drag selection is copied immediately. The
+        // selection owner already holds anchor/caret; running the platform
+        // Copy command here avoids relying on Cmd+C reaching a read-only
+        // selection that may not own keyboard focus.
+        if primary_release {
+            if let Some(owner) = runtime.runtime_state.interaction.focused {
+                let selected = runtime
+                    .runtime_state
+                    .selectable_text
+                    .get(owner)
+                    .is_some_and(|state| state.anchor != state.caret);
+                if selected {
+                    let modifiers = runtime.editing_convention.primary_shortcut_modifier();
+                    let event = fission_key_down_event(KeyCode::Char('c'), modifiers, None);
+                    let _ = runtime.handle_input(event, ir, layout);
+                }
+            }
+        }
 
         mark_text_trace_handled(pending_text_traces, trace_seq);
         if process_pending_effects(
