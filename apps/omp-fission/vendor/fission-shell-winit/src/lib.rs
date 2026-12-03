@@ -3573,6 +3573,35 @@ fn window_physical_position_to_layout_point(
 }
 
 /// Handle cursor/mouse move — shared by WindowEvent::CursorMoved and TestEvent::MouseMove.
+/// omp-fission: copy the live read-only selection while the user drags, and
+/// again on release. This keeps the clipboard correct even when the
+/// transcript does not own keyboard focus.
+fn copy_current_selection(
+    runtime: &mut Runtime,
+    ir: &fission_ir::CoreIR,
+    layout: &fission_layout::LayoutSnapshot,
+) {
+    let Some(owner) = runtime.runtime_state.interaction.focused else {
+        return;
+    };
+    let selected = runtime
+        .runtime_state
+        .selectable_text
+        .get(owner)
+        .is_some_and(|state| state.anchor != state.caret)
+        || runtime
+            .runtime_state
+            .selectable_text
+            .region_selection(owner)
+            .is_some_and(|selection| !selection.is_collapsed());
+    if !selected {
+        return;
+    }
+    let modifiers = runtime.editing_convention.primary_shortcut_modifier();
+    let event = fission_key_down_event(KeyCode::Char('c'), modifiers, None);
+    let _ = runtime.handle_input(event, ir, layout);
+}
+
 fn handle_cursor_moved(
     x: f32,
     y: f32,
@@ -3606,6 +3635,7 @@ fn handle_cursor_moved(
         if let Err(e) = runtime.handle_input(event, ir, layout) {
             eprintln!("Input handling error: {:?}", e);
         }
+        copy_current_selection(runtime, ir, layout);
         sync_window_cursor(window, runtime);
         invalidations.mark_build();
         if process_pending_effects(
@@ -3768,28 +3798,8 @@ fn handle_mouse_button(
         sync_window_cursor(window, runtime);
         invalidations.mark_build();
 
-        // omp-fission: a completed drag selection is copied immediately. The
-        // selection owner already holds anchor/caret; running the platform
-        // Copy command here avoids relying on Cmd+C reaching a read-only
-        // selection that may not own keyboard focus.
         if primary_release {
-            if let Some(owner) = runtime.runtime_state.interaction.focused {
-                let selected = runtime
-                    .runtime_state
-                    .selectable_text
-                    .get(owner)
-                    .is_some_and(|state| state.anchor != state.caret)
-                    || runtime
-                        .runtime_state
-                        .selectable_text
-                        .region_selection(owner)
-                        .is_some_and(|selection| !selection.is_collapsed());
-                if selected {
-                    let modifiers = runtime.editing_convention.primary_shortcut_modifier();
-                    let event = fission_key_down_event(KeyCode::Char('c'), modifiers, None);
-                    let _ = runtime.handle_input(event, ir, layout);
-                }
-            }
+            copy_current_selection(runtime, ir, layout);
         }
 
         mark_text_trace_handled(pending_text_traces, trace_seq);

@@ -1040,6 +1040,10 @@ struct AppState {
     show_rail: bool,
     /// Last viewport width, so drag actions can clamp column widths.
     viewport_w: Arc<AtomicU32>,
+    /// Last selection fingerprint that triggered a copy toast.
+    copy_fingerprint: Arc<Mutex<Option<(usize, u128, usize, u128, usize)>>>,
+    /// When the "Đã copy" toast should disappear.
+    copy_until: Arc<Mutex<Option<Instant>>>,
     /// The App build measures the transcript here: auto-follow is off while the
     /// reader has scrolled up. Interior mutability because views only get &S.
     follow: Arc<AtomicBool>,
@@ -1112,6 +1116,8 @@ impl Default for AppState {
             update_busy: false,
             show_rail: true,
             viewport_w: Arc::new(AtomicU32::new(0)),
+            copy_fingerprint: Arc::new(Mutex::new(None)),
+            copy_until: Arc::new(Mutex::new(None)),
             follow: Arc::new(AtomicBool::new(true)),
             last_off: Arc::new(AtomicU32::new(0)),
             enter: 0,

@@ -2207,12 +2207,49 @@ fission_component! {
         let rename_path = state.renaming.clone();
         let context_ready = state.context_pct() > 0.0;
         let tools_recent = state.recent_tools();
-        let copied = tab.msgs.iter().enumerate().any(|(i, m)| {
-            m.kind == Kind::Assistant
-                && SelectionRegionController::new(WidgetId::explicit(&format!("omp.sel.{i}")))
-                    .selection(cx.view.runtime())
-                    .is_some_and(|s| !s.is_collapsed())
-        });
+        let copied = {
+            let active = tab.msgs.iter().enumerate().find_map(|(i, m)| {
+                if m.kind != Kind::Assistant {
+                    return None;
+                }
+                let runtime = cx.view.runtime();
+                if let Some(s) = SelectionRegionController::new(WidgetId::explicit(&format!(
+                    "omp.sel.{i}"
+                )))
+                .selection(runtime)
+                .filter(|s| !s.is_collapsed())
+                {
+                    return Some((i, s.base.node_id, s.base.offset.utf8_offset(), s.extent.node_id, s.extent.offset.utf8_offset()));
+                }
+                runtime
+                    .selectable_text
+                    .states
+                    .iter()
+                    .find(|(_, st)| st.anchor != st.caret)
+                    .map(|(id, st)| (i, *id, st.anchor, *id, st.caret))
+            });
+            match active {
+                Some((i, base_id, base_off, extent_id, extent_off)) => {
+                    let fp = (i, base_id.as_u128(), base_off, extent_id.as_u128(), extent_off);
+                    let mut last = state.copy_fingerprint.lock().unwrap();
+                    if *last != Some(fp) {
+                        *last = Some(fp);
+                        *state.copy_until.lock().unwrap() =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(1600));
+                    }
+                    drop(last);
+                    state
+                        .copy_until
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|t| std::time::Instant::now() < t)
+                }
+                None => {
+                    *state.copy_fingerprint.lock().unwrap() = None;
+                    false
+                }
+            }
+        };
         // theme.css breakpoints: 1040px hides the activity rail, 720px stacks
         // the starters.
         let vw = cx.view.viewport_size().width;
