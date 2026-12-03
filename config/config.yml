@@ -15,6 +15,10 @@ modelRoles:
   task: omniroute/qwen-cld/deepseek-v4.1-flash-1017
   smol: omniroute/qwen-cld/deepseek-v4.1-flash-1017
   image: openrouter/google/gemini-3-pro-image
+async:
+  # Job widget/caption authors call an auxiliary model for every job; keep
+  # background shells free of model calls.
+  widgets: false
 task:
   maxConcurrency: 4
   completionProbe: false
