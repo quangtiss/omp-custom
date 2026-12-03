@@ -277,15 +277,6 @@ fn settings_path() -> PathBuf {
 /// Rail pseudo-group for parked sessions; never a real folder path.
 const ARCHIVED: &str = "__archived__";
 
-/// Cycle order for the Settings ▸ Typeface button (""= entry keeps system UI font).
-const FAMILIES: [&str; 5] = [
-    ".AppleSystemUIFont",
-    "SF Mono",
-    "Menlo",
-    "Georgia",
-    "Helvetica Neue",
-];
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -293,8 +284,6 @@ struct Settings {
     font_scale: f32,
     /// Reading column width for transcript and composer.
     transcript_width: f32,
-    /// UI font family.
-    font_family: String,
     /// Session files parked in the collapsed Archived rail group.
     archived: Vec<String>,
     /// Unsent composer text for sessions whose tab was closed.
@@ -310,7 +299,6 @@ impl Default for Settings {
         Self {
             font_scale: 1.0,
             transcript_width: 845.0,
-            font_family: ".AppleSystemUIFont".into(),
             archived: Vec::new(),
             drafts: BTreeMap::new(),
             last_folder: String::new(),
@@ -1958,9 +1946,6 @@ struct ScaleDelta(pub i16);
 struct WidthDelta(pub i16);
 
 #[fission_action]
-struct CycleFont;
-
-#[fission_action]
 struct ToggleArchive(pub String);
 
 #[fission_action]
@@ -2567,15 +2552,6 @@ fn scale_delta(state: &mut AppState, action: ScaleDelta, _: &mut ReducerContext<
 fn width_delta(state: &mut AppState, action: WidthDelta, _: &mut ReducerContext<AppState>) {
     let v = state.settings.transcript_width + action.0 as f32;
     state.settings.transcript_width = v.clamp(600.0, 1400.0);
-    state.dirty = true;
-}
-
-fn cycle_font(state: &mut AppState, _: CycleFont, _: &mut ReducerContext<AppState>) {
-    let cur = FAMILIES.iter().position(|f| *f == state.settings.font_family);
-    state.settings.font_family = match cur {
-        Some(i) => FAMILIES[(i + 1) % FAMILIES.len()].to_string(),
-        None => FAMILIES[0].to_string(),
-    };
     state.dirty = true;
 }
 

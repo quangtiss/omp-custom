@@ -16,3 +16,6 @@ rushdown = "0.18"
 
 [profile.release]
 strip = true
+# Local one-line scroll patch: see vendor/fission-shell-winit/src/lib.rs.
+[patch.crates-io]
+fission-shell-winit = { path = "vendor/fission-shell-winit" }

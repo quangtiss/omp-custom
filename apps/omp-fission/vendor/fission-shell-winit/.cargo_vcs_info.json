@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "aab9c4a393bccb32fc5f46f40331215481992a02"
+  },
+  "path_in_vcs": "crates/shell/fission-shell-winit"
+}

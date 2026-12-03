@@ -1637,8 +1637,6 @@ dependencies = [
 [[package]]
 name = "fission-shell-winit"
 version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24eeee85cda960f1a765f1fdeb60b435fcc40a560b414812127245cfd15c2a10"
 dependencies = [
  "accesskit",
  "accesskit_android",

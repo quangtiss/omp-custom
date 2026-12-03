@@ -47,16 +47,53 @@ fn any_wrap() -> TextTypography {
     }
 }
 
-/// Monospace face per platform (the SF Mono files ship only with macOS).
+/// The app ships one typeface for every platform: IBM Plex Mono.
 fn mono_family() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "SF Mono"
-    } else if cfg!(windows) {
-        "Cascadia Mono"
-    } else {
-        "DejaVu Sans Mono"
-    }
+    "IBM Plex Mono"
 }
+
+static FONTS: [fission::theme::PackagedFont; 5] = [
+    fission::theme::PackagedFont {
+        family: "IBM Plex Mono",
+        weight: 400,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Regular.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "IBM Plex Mono",
+        weight: 400,
+        style: fission::theme::PackagedFontStyle::Italic,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Italic.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "IBM Plex Mono",
+        weight: 500,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Medium.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "IBM Plex Mono",
+        weight: 500,
+        style: fission::theme::PackagedFontStyle::Italic,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/IBMPlexMono-MediumItalic.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "IBM Plex Mono",
+        weight: 700,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/IBMPlexMono-Bold.ttf"),
+        axes: &[],
+    },
+];
 
 /// 1000000 -> "1.0M", 65536 -> "64k"; used for context/output sizes.
 fn fmt_tokens(n: u64) -> String {
@@ -180,8 +217,8 @@ fn theme() -> Theme {
         xxxxl: 40.0,
     };
     let mut ty = TypographyTokens::default();
-    ty.font_family_sans = ".AppleSystemUIFont".into();
-    ty.font_family_mono = "SF Mono".into();
+    ty.font_family_sans = "IBM Plex Mono".into();
+    ty.font_family_mono = "IBM Plex Mono".into();
     ty.font_size_xs = 12.0;
     ty.font_size_sm = 14.0;
     ty.font_size_base = 16.0;
@@ -1935,8 +1972,6 @@ fission_component! {
             with_reducer!(cx.build, WidthDelta(-50), width_delta)
         } else if m.action == 15 {
             with_reducer!(cx.build, WidthDelta(50), width_delta)
-        } else if m.action == 16 {
-            with_reducer!(cx.build, CycleFont, cycle_font)
         } else {
             with_reducer!(cx.build, ClosePanel, close_panel)
         },
@@ -2166,7 +2201,7 @@ fission_component! {
             ((vw - rename_w) / 2.0).max(12.0),
             ((vh - 252.0) / 2.0).max(8.0),
         );
-        let settings_xy = menu_pos(pt, 280.0f32.min(vw - 16.0), 320.0, vw, vh);
+        let settings_xy = menu_pos(pt, 280.0f32.min(vw - 16.0), 286.0, vw, vh);
         // Wheel scrolls update the runtime offset without rebuilding the tree;
         // this runs on every poll tick while streaming, so it sees the latest.
         // A falling offset is the reader's gesture; a lagging offset alone is
@@ -2236,7 +2271,7 @@ fission_component! {
                                     Spacer(flex_grow: 1.0),
                                     Container(
                                         Column(gap: 18.0, children: [
-                                            if tab.msgs.is_empty() {
+                                            if !tab.msgs.iter().any(|m| m.kind != Kind::Notice) {
                                                 EmptyState(narrow)
                                             } else {
                                                 Column(gap: 18.0, children: [
@@ -2804,7 +2839,6 @@ fission_component! {
                                 MenuItem("Font size +".into(), "step 10%".into(), false, 13, String::new(), key: 1),
                                 MenuItem("Narrower".into(), format!("{:.0}px", state.settings.transcript_width), false, 14, String::new(), key: 2),
                                 MenuItem("Wider".into(), "transcript".into(), false, 15, String::new(), key: 3),
-                                MenuItem(state.settings.font_family.clone(), "typeface \u{25b8}".into(), false, 16, String::new(), key: 4),
                                 Container(Text("Aa — con cú mèo bay đêm 0123")
                                     .size(12.5)
                                     .color(c(MUTED))
@@ -2890,14 +2924,12 @@ pub fn run() -> anyhow::Result<()> {
         .with_initial_maximized(true)
         // Windows groups the taskbar button with the embedded .ico identity.
         .with_windows_app_user_model_id("local.omp.fission")
+        .with_fonts(&FONTS)
         .with_env(env)
         // Applied after the shell resets the platform scaler each build, so
         // user font size and typeface win and take effect live.
         .with_sync_env(|s, env| {
             env.text_scaler = TextScaler::Linear(s.settings.font_scale);
-            if s.settings.font_family != env.theme.tokens.typography.font_family_sans {
-                env.theme.tokens.typography.font_family_sans = s.settings.font_family.clone();
-            }
         })
         .with_key_handler(crate::shortcuts)
         .run()
