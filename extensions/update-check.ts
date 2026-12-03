@@ -1,0 +1,125 @@
+// Tells the CLI when the omp-custom repo has a newer version.
+// Installed by install.sh as ~/.omp/agent/extensions/update-check.ts.
+// Disable with OMP_CUSTOM_NO_UPDATE_CHECK=1.
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+const RAW = "https://raw.githubusercontent.com/quangtiss/omp-custom/main"
+const CHECK_EVERY_MS = 12 * 60 * 60 * 1000
+
+function agentDir(): string {
+  return (
+    process.env.OMP_AGENT_DIR ||
+    process.env.PI_CODING_AGENT_DIR ||
+    join(homedir(), ".omp", "agent")
+  )
+}
+
+function newer(a: string, b: string): boolean {
+  const pa = a.replace(/^v/, "").split(/[.+-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0)
+  const pb = b.replace(/^v/, "").split(/[.+-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i] ?? 0
+    const y = pb[i] ?? 0
+    if (x !== y) return x > y
+  }
+  return false
+}
+
+async function installedVersion(): Promise<string | null> {
+  try {
+    const j = JSON.parse(await readFile(join(agentDir(), ".omp-custom.json"), "utf8"))
+    return typeof j.version === "string" ? j.version : null
+  } catch {
+    return null
+  }
+}
+
+async function latestVersion(): Promise<string | null> {
+  try {
+    const res = await fetch(`${RAW}/VERSION`, { signal: AbortSignal.timeout(8000) })
+    if (!res.ok) return null
+    const v = (await res.text()).trim()
+    return v || null
+  } catch {
+    return null
+  }
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.on("session_start", async (_event, ctx: any) => {
+    if (process.env.OMP_CUSTOM_NO_UPDATE_CHECK === "1") return
+    const cacheFile = join(agentDir(), "cache", "omp-custom-update.json")
+    let cache: any = {}
+    try {
+      cache = JSON.parse(await readFile(cacheFile, "utf8"))
+    } catch {}
+
+    const fresh = Date.now() - (cache.checked_at || 0) < CHECK_EVERY_MS
+    if (!fresh) {
+      cache = {
+        checked_at: Date.now(),
+        latest: await latestVersion(),
+        installed: await installedVersion(),
+      }
+      try {
+        await mkdir(join(agentDir(), "cache"), { recursive: true })
+        await writeFile(cacheFile, JSON.stringify(cache))
+      } catch {}
+    }
+
+    if (
+      cache.latest &&
+      cache.installed &&
+      newer(cache.latest, cache.installed) &&
+      cache.notified !== cache.latest
+    ) {
+      cache.notified = cache.latest
+      try {
+        await writeFile(cacheFile, JSON.stringify(cache))
+      } catch {}
+      ctx?.ui?.notify?.(
+        `omp-custom ${cache.latest} có bản cập nhật (đang dùng ${cache.installed}). Gõ /update để cập nhật.`,
+        "info"
+      )
+    }
+  })
+
+  pi.registerCommand("update", {
+    description: "Cập nhật omp-custom (config + desktop)",
+    handler: async (_args: string, ctx: any) => {
+      ctx?.ui?.notify?.("Đang cập nhật omp-custom…", "info")
+      let result = await pi
+        .exec("omp-custom-update", ["--quiet"], { timeout: 180_000 })
+        .catch(() => null)
+      if (!result || result.code !== 0) {
+        const [cmd, args] =
+          process.platform === "win32"
+            ? [
+                "powershell",
+                [
+                  "-NoProfile",
+                  "-Command",
+                  "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+                ],
+              ]
+            : [
+                "sh",
+                [
+                  "-c",
+                  "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh",
+                ],
+              ]
+        result = await pi.exec(cmd as string, args as string[], { timeout: 180_000 }).catch(() => null)
+      }
+      if (result && result.code === 0) {
+        ctx?.ui?.notify?.("Đã cập nhật omp-custom. Khởi động lại omp để áp dụng.", "info")
+      } else {
+        ctx?.ui?.notify?.("Cập nhật thất bại — chạy `omp-custom-update` trong terminal.", "error")
+      }
+    },
+  })
+}
