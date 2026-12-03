@@ -60,12 +60,14 @@
     </div>
     <button class="jump hidden" id="jump" type="button" title="Jump to latest"><span data-icon="arrow-down"></span> Latest</button>
 
-    <div class="composer-wrap">
+    <div class="composer-wrap" id="composerWrap">
+      <div class="attachments" id="attachments" aria-live="polite"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
       <div class="composer" id="composer">
         <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder"><span data-icon="folder"></span></button>
         <textarea id="input" rows="1" placeholder="Ask omp anything…" spellcheck="false" aria-label="Message"></textarea>
-        <button class="composer-btn" id="slashBtn" type="button" title="Slash commands" aria-label="Slash commands"><span data-icon="terminal"></span></button>
+        <button class="composer-btn" id="attachBtn" type="button" title="Attach files (paste or drop too)" aria-label="Attach files"><span data-icon="paperclip"></span></button>
+        <input id="fileInput" type="file" multiple hidden accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.sh">
         <button class="stop hidden" id="stop" type="button" title="Stop" aria-label="Stop"><span data-icon="stop"></span></button>
         <button class="send" id="send" type="button" title="Send" aria-label="Send"><span data-icon="arrow-up"></span></button>
       </div>

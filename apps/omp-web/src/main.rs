@@ -3,6 +3,7 @@
 //! per-run token printed in the launch URL.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use base64::Engine as _;
 use axum::extract::{Path as AxPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -282,15 +283,33 @@ fn handle_command(
             }
         }
         "prompt" => {
-            let Some(text) = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+            let mut text = v["text"].as_str().unwrap_or_default().trim().to_string();
+            let images = v["images"].as_array().cloned().unwrap_or_default();
+            let files = v["files"].as_array().cloned().unwrap_or_default();
+            if text.is_empty() && images.is_empty() && files.is_empty() {
                 return;
-            };
+            }
+            if !files.is_empty() {
+                text.push_str("\n\nAttached files (local paths; inspect them with your tools):");
+                for file in files {
+                    if let Some(path) = file["path"].as_str().filter(|p| !p.is_empty()) {
+                        let name = file["name"].as_str().unwrap_or_default();
+                        text.push_str(&format!("\n- {name}: {path}"));
+                    }
+                }
+            }
+            if text.trim().is_empty() {
+                text = "Please inspect the attached content.".into();
+            }
             let Some(s) = session.as_mut() else {
                 let _ = tx.send(json!({"type": "error", "message": "no session"}));
                 return;
             };
             let busy = s.busy;
             let mut msg = json!({"type": "prompt", "message": text});
+            if !images.is_empty() {
+                msg["images"] = Value::Array(images);
+            }
             if busy {
                 msg["streamingBehavior"] = json!(match v["streamingBehavior"].as_str() {
                     Some("steer") => "steer",
@@ -367,6 +386,30 @@ fn handle_command(
         "clear_context" => {
             if let Some(s) = session.as_mut() {
                 s.rpc(json!({"id": "clear", "type": "clear_context"}));
+            }
+        }
+        "upload" => {
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            let name = v["name"].as_str().unwrap_or("file").to_string();
+            let mime = v["mime"].as_str().unwrap_or("application/octet-stream").to_string();
+            let Some(data) = v["data"].as_str() else {
+                let _ = tx.send(json!({"type": "upload_failed", "id": id, "message": "no data"}));
+                return;
+            };
+            if data.len() > 28_000_000 {
+                let _ = tx.send(json!({"type": "upload_failed", "id": id, "message": "file is larger than 20 MB"}));
+                return;
+            }
+            match save_upload(&id, &name, &mime, data) {
+                Ok(path) => {
+                    let _ = tx.send(json!({
+                        "type": "uploaded", "id": id, "path": path,
+                        "name": name, "mime": mime,
+                    }));
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({"type": "upload_failed", "id": id, "message": e}));
+                }
             }
         }
         "remove_queued" => {
@@ -653,6 +696,37 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(v);
         }
     }
+}
+
+// ── uploaded attachments ──────────────────────────────────────────────
+
+static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(1);
+
+fn save_upload(id: &str, name: &str, _mime: &str, data: &str) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| "invalid base64 upload".to_string())?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("file is larger than 20 MB".into());
+    }
+    let safe: String = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("file")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let safe = if safe.trim_matches('.').is_empty() { "file".to_string() } else { safe };
+    let dir = home().join(".cache/omp-web/uploads");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("upload dir: {e}"))?;
+    let n = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
+    let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("{stamp}-{n}-{safe}"));
+    std::fs::write(&path, bytes).map_err(|e| format!("write upload: {e}"))?;
+    if id.is_empty() {
+        return Ok(path.display().to_string());
+    }
+    Ok(path.display().to_string())
 }
 
 // ── model catalog metadata ────────────────────────────────────────────

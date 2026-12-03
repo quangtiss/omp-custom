@@ -43,8 +43,9 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 - follow/steer queue with typed chips, remove, abort turn
 - provider-grouped model picker with context, price, text/vision and reasoning metadata
 - project folder browser (server-side directory listing)
-- footer slash palette plus a searchable command center covering every command omp advertises
+- settings action center plus composer buttons; no slash-command syntax to memorise
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
+- image paste/drop sent as real omp image content; file attachments uploaded and referenced by path
 - update check (and update runner) against omp-custom's VERSION
 - browser notifications when a reply finishes in a hidden/inactive tab
 - completion chime with volume control and a test button in Settings
@@ -53,7 +54,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 ## Shortcuts
 
 `Alt N` new chat · `Alt W` close tab · `Alt K` models · `Alt O` folder ·
-`Alt R` refresh sessions · `Alt ,` settings · `Alt /` slash commands ·
+`Alt R` refresh sessions · `Alt ,` settings ·
 `Esc` close overlay.
 
 Browser-reserved shortcuts such as Cmd+T cannot be captured by a page, so the

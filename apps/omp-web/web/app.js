@@ -37,6 +37,9 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/>',
     keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h.01M18 14h.01M10 14h4"/>',
     external: '<path d="M14 5h5v5M19 5l-8 8"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    paperclip: '<path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.2 3.2 0 1 1 4.5 4.5L9.5 17.5a1.6 1.6 0 0 1-2.3-2.3L15 7.4"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+    file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
   };
 
   function icon(name, cls = '') {
@@ -84,8 +87,6 @@
     dirs: null,
     folderPath: '',
     helloCwd: '',
-    slashIndex: 0,
-    slashOpen: false,
     modal: null,
     modalKind: null,
     modalOpener: null,
@@ -127,6 +128,7 @@
     mistral: '#ffad66', 'github-copilot': '#c4cddd', apple: '#a8b0c2',
     qwen: '#7fd4c1', ollama: '#c4cddd', factory: '#ff8f70',
   };
+  const COMMAND_GROUPS = { builtin: 'Core', skill: 'Skills', extension: 'Extensions', custom: 'Project', file: 'Files', mcp_prompt: 'MCP prompts' };
   const providerTone = (provider) => PROVIDER_COLORS[String(provider || '').toLowerCase()] || '#8d99ad';
   const fmtPrice = (n) => Number.isFinite(Number(n)) ? `$${Number(n).toFixed(2)}` : '';
   const fmtCtx = (n) => {
@@ -172,6 +174,7 @@
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
       this.todo = [];
       this.commands = [];
+      this.attachments = [];
       this.fast = false;
       this.fastEnabled = false;
       this.slow = false;
@@ -245,6 +248,7 @@
       this.curA = this.curT = this.curTool = null;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
       this.todo = [];
+      this.attachments = [];
       if (this.connected) this.send({ type: 'resume', path });
       renderAll();
     }
@@ -303,6 +307,7 @@
           this.done = false;
           this.unread = false;
           this.todo = [];
+          this.attachments = [];
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.curA = this.curT = this.curTool = null;
           if (this === activeTab()) renderAll();
@@ -369,9 +374,21 @@
           this.done = false;
           renderAll();
           break;
+        case 'uploaded': {
+          const a = this.attachments.find((x) => x.id === v.id);
+          if (a) { a.status = 'ready'; a.path = v.path; a.mime = v.mime || a.mime; }
+          if (this === activeTab()) renderAttachments();
+          break;
+        }
+        case 'upload_failed': {
+          const a = this.attachments.find((x) => x.id === v.id);
+          if (a) { a.status = 'error'; a.error = v.message || 'upload failed'; }
+          if (this === activeTab()) renderAttachments();
+          ghost(v.message || 'Upload thất bại');
+          break;
+        }
         case 'commands':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
-          if (this === activeTab()) updateSlash();
           if (this === activeTab() && S.modalKind === 'settings') renderSettingsCommands();
           break;
         case 'command_output':
@@ -508,7 +525,6 @@
           break;
         case 'available_commands_update':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
-          if (this === activeTab()) updateSlash();
           break;
         case 'models':
           S.models = Array.isArray(v.rows) ? v.rows : [];
@@ -952,6 +968,27 @@
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
       bubble.textContent = m.text || '';
+      if (m.attachments && m.attachments.length) {
+        const strip = document.createElement('div');
+        strip.className = 'bubble-attachments';
+        for (const a of m.attachments) {
+          const item = document.createElement('span');
+          item.className = `bubble-attachment ${a.kind}`;
+          if (a.kind === 'image' && a.preview) {
+            const img = document.createElement('img');
+            img.src = a.preview;
+            img.alt = a.name;
+            item.appendChild(img);
+          } else {
+            item.innerHTML = icon('file');
+          }
+          const label = document.createElement('span');
+          label.textContent = a.name;
+          item.appendChild(label);
+          strip.appendChild(item);
+        }
+        bubble.appendChild(strip);
+      }
       wrap.appendChild(bubble);
       return wrap;
     }
@@ -1167,10 +1204,138 @@
     $('composer').classList.toggle('busy', t.busy);
     $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
     $('busyHint').textContent = t.busy ? 'omp đang chạy…' : '';
-    $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
+    $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline · paste or drop files' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
+    renderAttachments();
     renderQueue();
     updatePending();
-    if (t === activeTab()) updateSlash();
+  }
+
+  const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif)$/i;
+  const MAX_ATTACHMENTS = 8;
+  const MAX_UPLOAD = 20 * 1024 * 1024;
+
+  function readDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error || new Error('read failed'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function prepareImage(file) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const max = 1400;
+      const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close?.();
+      let quality = 0.86;
+      let dataUrl = canvas.toDataURL('image/jpeg', quality);
+      while (dataUrl.length > 800_000 && quality > 0.45) {
+        quality -= 0.1;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+      }
+      return dataUrl;
+    } catch {
+      return readDataUrl(file);
+    }
+  }
+
+  function attachmentSize(n) {
+    return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function removeAttachment(id) {
+    const t = activeTab();
+    if (!t) return;
+    t.attachments = t.attachments.filter((a) => a.id !== id);
+    renderAttachments();
+  }
+
+  async function addFiles(list) {
+    const t = activeTab();
+    if (!t) return;
+    const files = [...list].filter(Boolean);
+    if (!files.length) return;
+    if (t.attachments.length + files.length > MAX_ATTACHMENTS) {
+      ghost(`Tối đa ${MAX_ATTACHMENTS} tệp mỗi lần gửi`);
+      return;
+    }
+    for (const file of files) {
+      if (file.size > MAX_UPLOAD) { ghost(`${file.name}: tệp vượt quá 20 MB`); continue; }
+      const id = `a${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const image = IMAGE_TYPES.test(file.type);
+      const item = {
+        id, name: file.name || 'file', mime: file.type || 'application/octet-stream',
+        size: file.size, kind: image ? 'image' : 'file', status: image ? 'ready' : 'uploading',
+      };
+      t.attachments.push(item);
+      renderAttachments();
+      try {
+        const dataUrl = image ? await prepareImage(file) : await readDataUrl(file);
+        if (image) {
+          item.preview = dataUrl;
+          item.b64 = dataUrl.split(',')[1] || '';
+          item.mime = dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png';
+        } else {
+          if (!t.send({ type: 'upload', id, name: item.name, mime: item.mime, data: dataUrl.split(',')[1] || '' })) {
+            item.status = 'error'; item.error = 'disconnected';
+          }
+        }
+      } catch {
+        item.status = 'error'; item.error = 'read failed';
+      }
+      if (t === activeTab()) renderAttachments();
+    }
+  }
+
+  function renderAttachments() {
+    const root = $('attachments');
+    if (!root) return;
+    const t = activeTab();
+    const items = t?.attachments || [];
+    root.textContent = '';
+    root.classList.toggle('hidden', !items.length);
+    if (!items.length) return;
+    for (const a of items) {
+      const node = document.createElement('div');
+      node.className = `attachment ${a.kind}${a.status === 'error' ? ' error' : ''}`;
+      if (a.kind === 'image' && a.preview) {
+        const img = document.createElement('img');
+        img.src = a.preview;
+        img.alt = a.name;
+        node.appendChild(img);
+      } else {
+        const ic = document.createElement('span');
+        ic.className = 'attachment-icon';
+        ic.innerHTML = icon('file');
+        node.appendChild(ic);
+      }
+      const meta = document.createElement('span');
+      meta.className = 'attachment-meta';
+      const name = document.createElement('span');
+      name.className = 'attachment-name';
+      name.textContent = a.name;
+      name.title = a.name;
+      const sub = document.createElement('span');
+      sub.className = 'attachment-sub';
+      sub.textContent = a.status === 'uploading' ? 'uploading…' : a.status === 'error' ? (a.error || 'upload failed') : attachmentSize(a.size);
+      meta.append(name, sub);
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'attachment-remove';
+      x.title = `Remove ${a.name}`;
+      x.setAttribute('aria-label', `Remove ${a.name}`);
+      x.innerHTML = icon('x');
+      x.addEventListener('click', () => removeAttachment(a.id));
+      node.append(meta, x);
+      root.appendChild(node);
+    }
   }
 
   function renderQueue() {
@@ -1268,14 +1433,24 @@
     const t = activeTab();
     if (!t) return;
     const text = input.value.trim();
-    if (!text) return;
+    const attachments = t.attachments || [];
+    if (!text && !attachments.length) return;
     if (!t.ready) { ghost('omp đang khởi động…'); return; }
+    if (attachments.some((a) => a.status === 'uploading')) { ghost('Đang tải file lên…'); return; }
+    if (attachments.some((a) => a.status === 'error')) { ghost('Có file tải lên lỗi — xoá rồi thử lại'); return; }
     ensureNotifyPermission();
     primeAudio();
-    const payload = { type: 'prompt', text };
+    const images = attachments
+      .filter((a) => a.kind === 'image' && a.b64)
+      .map((a) => ({ type: 'image', data: a.b64, mimeType: a.mime }));
+    const files = attachments
+      .filter((a) => a.kind === 'file' && a.path)
+      .map((a) => ({ path: a.path, name: a.name, mime: a.mime }));
+    const payload = { type: 'prompt', text, images, files };
     if (t.busy) payload.streamingBehavior = S.prefs.queueMode === 'steer' ? 'steer' : 'followUp';
     if (!t.send(payload)) { ghost('Mất kết nối'); return; }
-    t.addMsg({ role: 'user', text });
+    t.addMsg({ role: 'user', text, attachments: attachments.map((a) => ({ ...a, status: 'ready' })) });
+    t.attachments = [];
     t.busy = true;
     t.done = false;
     t.stick = true;
@@ -1668,23 +1843,37 @@
     document.querySelector('.settings-panes')?.scrollTo({ top: 0 });
   }
 
-  function runSlash(name) {
+  function runOmpCommand(name, args = '') {
     closeModal();
-    input.value = `/${name}`;
     const t = activeTab();
-    if (t) { t.draft = input.value; saveDraft(t); }
-    autosize();
-    input.focus();
-    sendPrompt();
+    if (!t) return;
+    if (!t.ready) { ghost('omp đang khởi động…'); return; }
+    const text = `/${name}${args ? ` ${args}` : ''}`;
+    if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
+    t.busy = true;
+    t.done = false;
+    t.stick = true;
+    renderAll();
+    ghost(`Đang chạy ${name}…`);
   }
 
-  function insertSlash(name, hint) {
-    closeModal();
-    input.value = `/${name}${hint ? ' ' : ''}`;
-    const t = activeTab();
-    if (t) { t.draft = input.value; saveDraft(t); }
-    autosize();
-    input.focus();
+  function configureCommand(c) {
+    const hint = c.input?.hint || '';
+    openModal({
+      title: c.name,
+      kind: 'command-config',
+      small: true,
+      body: `<p>${esc(c.description || '')}</p><div class="field"><label for="commandArgs">${esc(hint || 'Arguments')}</label><input id="commandArgs" type="text" placeholder="${esc(hint)}" autocomplete="off"></div><p class="settings-hint">Để trống nếu lệnh không cần tham số.</p>`,
+      footer: '<button class="btn" id="commandCancel">Cancel</button><button class="btn primary" id="commandRun">Run</button>',
+      onMount: () => {
+        const el = $('commandArgs');
+        el.focus();
+        const run = () => { runOmpCommand(c.name, el.value.trim()); };
+        $('commandCancel').onclick = closeModal;
+        $('commandRun').onclick = run;
+        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+      },
+    });
   }
 
   function settingsCommandRows(t) {
@@ -1720,9 +1909,9 @@
       }
       const row = document.createElement('div');
       row.className = 'settings-command';
-      const hint = c.input?.hint ? ` ${c.input.hint}` : '';
-      row.innerHTML = `<div class="settings-command-main"><code>/${esc(c.name)}</code>${hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : ''}<span>${esc(c.description || '')}</span></div><button type="button" class="btn mini">${c.input?.hint ? 'Insert' : 'Run'}</button>`;
-      row.querySelector('button').addEventListener('click', () => c.input?.hint ? insertSlash(c.name, true) : runSlash(c.name));
+      const hint = c.input?.hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
+      row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>${esc(c.name)}</code>${hint}</div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? 'Configure' : 'Run'}</button>`;
+      row.querySelector('button').addEventListener('click', () => c.input?.hint ? configureCommand(c) : runOmpCommand(c.name));
       root.appendChild(row);
     }
   }
@@ -1737,7 +1926,7 @@
         <nav class="settings-nav" role="tablist" aria-label="Settings sections">
           <button type="button" class="settings-nav-item active" data-settings-tab="agent" role="tab" aria-selected="true">Agent</button>
           <button type="button" class="settings-nav-item" data-settings-tab="appearance" role="tab" aria-selected="false">Appearance</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Commands</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Actions</button>
           <button type="button" class="settings-nav-item" data-settings-tab="notifications" role="tab" aria-selected="false">Notifications</button>
           <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" role="tab" aria-selected="false">Shortcuts</button>
         </nav>
@@ -1786,7 +1975,7 @@
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="commands">
-            <div class="settings-command-head"><div><h3 class="settings-title">omp commands</h3><p class="settings-hint">Chạy mọi slash command của omp từ đây, không cần mở CLI.</p></div><button type="button" class="btn mini" id="settingsRefreshCommands">Refresh</button></div>
+            <div class="settings-command-head"><div><h3 class="settings-title">Actions</h3><p class="settings-hint">Mọi năng lực của omp ở đây dưới dạng nút — không cần nhớ lệnh.</p></div><button type="button" class="btn" id="settingsRefreshCommands">Refresh</button></div>
             <div class="settings-search">${icon('search')}<input id="settingsCommandSearch" type="search" placeholder="Search commands and capabilities" autocomplete="off" aria-label="Search commands"></div>
             <div id="settingsCommands" class="settings-commands"></div>
           </section>
@@ -1807,13 +1996,13 @@
               <div><span>New chat</span><kbd>Alt N</kbd></div><div><span>Close tab</span><kbd>Alt W</kbd></div>
               <div><span>Choose model</span><kbd>Alt K</kbd></div><div><span>Choose folder</span><kbd>Alt O</kbd></div>
               <div><span>Refresh sessions</span><kbd>Alt R</kbd></div><div><span>Settings</span><kbd>Alt ,</kbd></div>
-              <div><span>Slash commands</span><kbd>Alt /</kbd></div><div><span>Shortcut help</span><kbd>?</kbd></div>
+              <div><span>Attach files</span><kbd>Paste · Drop</kbd></div><div><span>Shortcut help</span><kbd>?</kbd></div>
             </div>
             <h3 class="settings-title">Dialogs & composer</h3>
             <div class="shortcut-grid">
               <div><span>Confirm delete</span><kbd>Enter</kbd></div><div><span>Cancel dialog</span><kbd>Esc</kbd></div>
               <div><span>Send</span><kbd>Enter</kbd></div><div><span>New line</span><kbd>Shift Enter</kbd></div>
-              <div><span>Pick command</span><kbd>↑ ↓ Enter</kbd></div><div><span>Fill command</span><kbd>Tab</kbd></div>
+              <div><span>New line</span><kbd>Shift Enter</kbd></div><div><span>Close overlay</span><kbd>Esc</kbd></div>
             </div>
             <p class="settings-hint">Cmd+T và Cmd+W do trình duyệt giữ; bản web dùng Alt để không đụng phím hệ thống.</p>
           </section>
@@ -1855,7 +2044,7 @@
         agentToggle('setSlow', 'slow');
         agentToggle('setAutoCompaction', 'auto_compaction');
         agentToggle('setAutoRetry', 'auto_retry');
-        document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runSlash(b.dataset.cmd)));
+        document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runOmpCommand(b.dataset.cmd)));
         $('setClearContext').onclick = () => {
           closeModal();
           openModal({
@@ -1941,7 +2130,6 @@
         <div class="row"><span class="grow">Choose folder</span><kbd>Alt O</kbd></div>
         <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
-        <div class="row"><span class="grow">Slash commands</span><kbd>Alt /</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
       </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">Browser-reserved shortcuts like Cmd+T cannot be captured by a page, so the web build uses Alt.</p>`,
       footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
@@ -1995,98 +2183,8 @@
     closePopover();
     closeMenu();
     closeModal();
-    closeSlash();
   }
 
-  /* ── slash commands ──────────────────────────────────────────── */
-
-  const COMMAND_GROUPS = { builtin: 'Core', skill: 'Skills', extension: 'Extensions', custom: 'Project', file: 'Files', mcp_prompt: 'MCP prompts' };
-  function slashMatches(t, q) {
-    return (t.commands || []).filter((c) => {
-      const hay = [c.name, c.description, ...(c.aliases || [])].join(' ').toLowerCase();
-      return hay.includes(q);
-    });
-  }
-
-  function updateSlash() {
-    const t = activeTab();
-    if (!t) return;
-    const value = input.value;
-    const m = /^\/([^\s]*)$/.exec(value);
-    if (!m) { closeSlash(); return; }
-    if (!t.commands.length) t.send({ type: 'commands' });
-    const q = m[1].toLowerCase();
-    const list = slashMatches(t, q);
-    S.slashOpen = true;
-    S.slashIndex = Math.min(S.slashIndex, Math.max(0, list.length - 1));
-    let palette = document.querySelector('.command-palette');
-    if (!palette) {
-      palette = document.createElement('div');
-      palette.className = 'command-palette';
-      palette.setAttribute('role', 'listbox');
-      palette.setAttribute('aria-label', 'Slash commands');
-      document.querySelector('.composer-wrap').appendChild(palette);
-    }
-    palette.textContent = '';
-    const head = document.createElement('div');
-    head.className = 'command-head';
-    head.innerHTML = `<span>Slash commands</span><span>${list.length}${t.commands.length > list.length ? ` / ${t.commands.length}` : ''}</span>`;
-    palette.appendChild(head);
-    if (!list.length) {
-      const d = document.createElement('div');
-      d.className = 'empty-note';
-      d.textContent = t.commands.length ? 'No commands match' : 'Loading commands…';
-      palette.appendChild(d);
-    }
-    let rendered = 0;
-    let lastGroup = '';
-    list.forEach((c, i) => {
-      const group = COMMAND_GROUPS[c.source] || c.source || 'Commands';
-      if (group !== lastGroup) {
-        lastGroup = group;
-        const h = document.createElement('div');
-        h.className = 'command-group';
-        h.textContent = group;
-        palette.appendChild(h);
-      }
-      const b = document.createElement('button');
-      b.className = 'command-row' + (i === S.slashIndex ? ' active' : '');
-      b.type = 'button';
-      b.setAttribute('role', 'option');
-      b.setAttribute('aria-selected', i === S.slashIndex ? 'true' : 'false');
-      const hint = (c.input && c.input.hint) ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
-      b.innerHTML = `<span class="cmd">/${esc(c.name)}</span>${hint}<span class="desc">${esc(c.description || '')}</span>${i === S.slashIndex ? '<span class="cmd-enter">↵</span>' : ''}`;
-      b.addEventListener('mousedown', (e) => { e.preventDefault(); pickCommand(c); });
-      palette.appendChild(b);
-      rendered++;
-    });
-    if (rendered) {
-      const foot = document.createElement('div');
-      foot.className = 'command-foot';
-      foot.innerHTML = '<span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Tab</kbd> fill</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span>';
-      palette.appendChild(foot);
-    }
-    palette.querySelector('.command-row.active')?.scrollIntoView({ block: 'nearest' });
-  }
-
-  function closeSlash() {
-    S.slashOpen = false;
-    document.querySelector('.command-palette')?.remove();
-  }
-
-  function pickCommand(c, run = true) {
-    const name = typeof c === 'string' ? c : c.name;
-    const needsInput = typeof c === 'object' && !!(c.input && c.input.hint);
-    input.value = `/${name}${needsInput ? ' ' : ''}`;
-    const t = activeTab();
-    if (t) { t.draft = input.value; saveDraft(t); }
-    closeSlash();
-    autosize();
-    input.focus();
-    if (run && !needsInput) {
-      sendPrompt();
-    }
-  }
 
   /* ── notifications ───────────────────────────────────────────── */
 
@@ -2178,22 +2276,10 @@
   input.addEventListener('input', () => {
     const t = activeTab();
     if (t) { t.draft = input.value; saveDraft(t); }
-    S.slashIndex = 0;
-    updateSlash();
     autosize();
   });
 
   input.addEventListener('keydown', (e) => {
-    if (S.slashOpen) {
-      const t = activeTab();
-      const m = /^\/([^\s]*)$/.exec(input.value);
-      const list = m ? slashMatches(t, m[1].toLowerCase()) : [];
-      if (e.key === 'ArrowDown') { e.preventDefault(); S.slashIndex = Math.min(list.length - 1, S.slashIndex + 1); updateSlash(); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); S.slashIndex = Math.max(0, S.slashIndex - 1); updateSlash(); return; }
-      if (e.key === 'Tab' && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex], false); return; }
-      if (e.key === 'Enter' && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex], true); return; }
-      if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return; }
-    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendPrompt();
@@ -2223,7 +2309,6 @@
       if (S.modal) { closeModal(); return; }
       if (S.popover) { closePopover(); return; }
       if (S.menu) { closeMenu(); return; }
-      if (S.slashOpen) closeSlash();
       return;
     }
     if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey) {
@@ -2240,7 +2325,22 @@
     else if (k === 'o') { e.preventDefault(); openFolderModal(); }
     else if (k === 'r') { e.preventDefault(); refreshSessions(); }
     else if (k === ',') { e.preventDefault(); openSettings(); }
-    else if (k === '/') { e.preventDefault(); input.value = '/'; const t = activeTab(); if (t) { t.draft = '/'; saveDraft(t); } input.focus(); updateSlash(); }
+  });
+
+  $('attachBtn').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+  input.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(files);
+  });
+  const dropZone = $('composerWrap');
+  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drop-target'); });
+  dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drop-target'); });
+  dropZone.addEventListener('drop', (e) => {
+    e.preventDefault(); dropZone.classList.remove('drop-target');
+    addFiles(e.dataTransfer?.files || []);
   });
 
   function updatePending() {
@@ -2345,7 +2445,6 @@
   $('updateBadge').addEventListener('click', openUpdateModal);
   $('send').addEventListener('click', sendPrompt);
   $('stop').addEventListener('click', abortTurn);
-  $('slashBtn').addEventListener('click', () => { input.value = '/'; const t = activeTab(); if (t) { t.draft = '/'; saveDraft(t); } input.focus(); updateSlash(); });
   $('search').addEventListener('input', () => { S.search = $('search').value; renderSessions(); });
   $('conn').addEventListener('click', () => { refreshSessions(); ghost('Đang làm mới…'); });
   $('scrim').addEventListener('click', closeModal);
