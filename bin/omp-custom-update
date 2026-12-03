@@ -1,0 +1,69 @@
+#!/usr/bin/env sh
+# Update omp-custom: config, extensions/skills, and the desktop app.
+#   omp-custom-update           update now
+#   omp-custom-update --check   report whether a newer version exists
+#   omp-custom-update --quiet   update without the extra chatter
+set -eu
+
+RAW="https://raw.githubusercontent.com/quangtiss/omp-custom/main"
+AGENT_DIR="${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}"
+STAMP="$AGENT_DIR/.omp-custom.json"
+
+installed_version() {
+  [ -f "$STAMP" ] || return 0
+  sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STAMP" | head -n 1
+}
+
+fetch() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- "$1"
+  else
+    echo "Cần curl hoặc wget." >&2
+    return 1
+  fi
+}
+
+newer() {
+  # newer A B -> true when A is a greater X.Y.Z
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    gsub(/^v/, "", a); gsub(/^v/, "", b);
+    n = split(a, A, "."); m = split(b, B, ".");
+    for (i = 1; i <= 3; i++) {
+      x = (i <= n ? A[i] : 0) + 0; y = (i <= m ? B[i] : 0) + 0;
+      if (x > y) exit 0;
+      if (x < y) exit 1;
+    }
+    exit 1;
+  }'
+}
+
+case "${1:-}" in
+  --check)
+    cur="$(installed_version)"
+    latest="$(fetch "$RAW/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$latest" ] || { echo "Không kiểm tra được bản mới (offline?)." >&2; exit 1; }
+    if [ -z "$cur" ]; then
+      echo "Chưa có stamp cài đặt; bản mới trên main: $latest"
+      exit 0
+    fi
+    if newer "$latest" "$cur"; then
+      echo "Có bản mới: $latest (đang dùng $cur)"
+      echo "Chạy: omp-custom-update"
+      exit 10
+    fi
+    echo "Đã là bản mới nhất: $cur"
+    ;;
+  --quiet|"")
+    fetch "$RAW/install.sh" | sh
+    ;;
+  -h|--help)
+    echo "Dùng: omp-custom-update [--check|--quiet]"
+    ;;
+  *)
+    echo "Tham số không hợp lệ: $1" >&2
+    echo "Dùng: omp-custom-update [--check|--quiet]" >&2
+    exit 2
+    ;;
+esac
