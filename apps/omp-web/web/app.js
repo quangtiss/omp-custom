@@ -1,0 +1,1626 @@
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const app = $('app');
+  const transcript = $('transcript');
+  const emptyRoot = $('empty');
+  const input = $('input');
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const WS_PROTO = location.protocol === 'https:' ? 'wss' : 'ws';
+
+  const ICONS = {
+    hex: '<path d="M12 2.6 20.5 7.3v9.4L12 21.4 3.5 16.7V7.3Z"/><path d="M12 7.2v9.2M4 7.5l8 4.6 8-4.6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+    'panel-left': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+    more: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    folder: '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h7.5A1.5 1.5 0 0 1 19.5 9.5v8A1.5 1.5 0 0 1 18 19H4.5A1.5 1.5 0 0 1 3 17.5Z"/>',
+    'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+    'chevron-right': '<path d="m9 6 6 6-6 6"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
+    'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
+    'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    trash: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+    archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/>',
+    pencil: '<path d="M4 20h4L19 9l-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/>',
+    check: '<path d="m5 12 4.5 4.5L19 7"/>',
+    brain: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-1 5.8A3 3 0 0 0 8 18h1V4Z"/><path d="M15 4a3 3 0 0 1 3 3 3 3 0 0 1 1 5.8A3 3 0 0 1 16 18h-1V4Z"/>',
+    cpu: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2"/>',
+    terminal: '<path d="m5 7 4 4-4 4M11 17h7"/>',
+    message: '<path d="M4 5h16v11H8l-4 3Z"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/>',
+    keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h.01M18 14h.01M10 14h4"/>',
+    external: '<path d="M14 5h5v5M19 5l-8 8"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  };
+
+  function icon(name, cls = '') {
+    const p = ICONS[name] || ICONS.hex;
+    return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+  }
+
+  function setIcons() {
+    for (const el of document.querySelectorAll('[data-icon]')) {
+      if (el.dataset.iconReady) continue;
+      el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
+      el.dataset.iconReady = '1';
+    }
+  }
+
+  const DEFAULTS = {
+    fontScale: 1,
+    railWidth: 272,
+    activityWidth: 260,
+    showRail: true,
+    showActivity: true,
+    archived: [],
+    drafts: {},
+    lastFolder: '',
+    shortcuts: {},
+  };
+  const PREFS_KEY = 'omp-web-prefs-v1';
+
+  const S = {
+    tabs: [],
+    activeId: null,
+    sessions: [],
+    search: '',
+    prefs: loadPrefs(),
+    models: [],
+    modelQuery: '',
+    update: null,
+    updateChecked: false,
+    dirs: null,
+    folderPath: '',
+    helloCwd: '',
+    slashIndex: 0,
+    slashOpen: false,
+    modal: null,
+    modalKind: null,
+    popover: null,
+    menu: null,
+    ghostTimer: 0,
+    archivedOpen: false,
+  };
+
+  function loadPrefs() {
+    try {
+      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(PREFS_KEY)) || {}) };
+    } catch {
+      return { ...DEFAULTS };
+    }
+  }
+
+  function savePrefs() {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch {}
+  }
+
+  function applyPrefs() {
+    const p = S.prefs;
+    document.documentElement.style.setProperty('--font-scale', String(p.fontScale));
+    document.documentElement.style.setProperty('--rail-w', `${p.railWidth}px`);
+    document.documentElement.style.setProperty('--activity-w', `${p.activityWidth}px`);
+    app.classList.toggle('rail-hidden', !p.showRail);
+    app.classList.toggle('activity-hidden', !p.showActivity);
+  }
+
+  const fmt = (n) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+  const basename = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '—';
+
+  function esc(text) {
+    const d = document.createElement('div');
+    d.textContent = String(text ?? '');
+    return d.innerHTML;
+  }
+
+  function ghost(text) {
+    const g = $('ghost');
+    g.textContent = text;
+    g.classList.add('show');
+    clearTimeout(S.ghostTimer);
+    S.ghostTimer = setTimeout(() => g.classList.remove('show'), 1900);
+  }
+
+  /* ── tabs ─────────────────────────────────────────────────────── */
+
+  class ChatTab {
+    constructor(opts = {}) {
+      this.id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      this.cwd = opts.cwd || S.prefs.lastFolder || S.helloCwd || '';
+      this.path = opts.path || null;
+      this.thread = opts.thread || null;
+      this.title = opts.title || 'New chat';
+      this.msgs = [];
+      this.busy = false;
+      this.ready = false;
+      this.offline = false;
+      this.connected = false;
+      this.model = '';
+      this.modelId = '';
+      this.efforts = [];
+      this.effort = '';
+      this.tokens = 0;
+      this.window = 0;
+      this.queue = { steering: [], followUp: [], liveSteered: 0 };
+      this.todo = [];
+      this.commands = [];
+      this.stick = true;
+      this.done = false;
+      this.unread = false;
+      this.curA = null;
+      this.curT = null;
+      this.curTool = null;
+      this.draft = S.prefs.drafts[this.draftKey()] || '';
+      this.streamEl = null;
+      this.closed = false;
+      this.connect();
+    }
+
+    draftKey() { return this.path || this.id; }
+
+    connect() {
+      const url = `${WS_PROTO}://${location.host}/ws?token=${encodeURIComponent(token)}`;
+      let ws;
+      try { ws = new WebSocket(url); } catch { this.offline = true; return; }
+      this.ws = ws;
+      ws.onopen = () => {
+        this.connected = true;
+        if (this.path) this.send({ type: 'resume', path: this.path });
+        else this.send({ type: 'new', cwd: this.cwd });
+        if (!S.updateChecked) { S.updateChecked = true; this.send({ type: 'update_check' }); }
+        renderAll();
+      };
+      ws.onmessage = (e) => {
+        let v;
+        try { v = JSON.parse(e.data); } catch { return; }
+        this.onEvent(v);
+      };
+      ws.onclose = () => {
+        if (this.closed) return;
+        this.connected = false;
+        this.ready = false;
+        this.offline = true;
+        this.busy = false;
+        renderAll();
+      };
+      ws.onerror = () => { this.connected = false; renderConn(); };
+    }
+
+    send(v) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+      this.ws.send(JSON.stringify(v));
+      return true;
+    }
+
+    load(path, cwd, title) {
+      this.path = path;
+      this.cwd = cwd || this.cwd;
+      this.title = title || 'Untitled';
+      this.msgs = [];
+      this.busy = false;
+      this.ready = false;
+      this.done = false;
+      this.unread = false;
+      this.curA = this.curT = this.curTool = null;
+      this.queue = { steering: [], followUp: [], liveSteered: 0 };
+      this.todo = [];
+      if (this.connected) this.send({ type: 'resume', path });
+      renderAll();
+    }
+
+    isUntouched() {
+      return !this.path && !this.busy && !this.msgs.length;
+    }
+
+    addMsg(m) {
+      m._el = null;
+      this.msgs.push(m);
+      if (this === activeTab()) {
+        ensureStream();
+        appendMsgEl(m);
+        this.follow(false);
+      }
+      return m;
+    }
+
+    follow(force) {
+      if (this === activeTab() && (force || this.stick)) {
+        transcript.scrollTop = transcript.scrollHeight;
+        $('jump').classList.add('hidden');
+      }
+    }
+
+    onEvent(v) {
+      switch (v.type) {
+        case 'hello':
+          if (v.cwd) {
+            S.helloCwd = v.cwd;
+            if (!this.cwd) { this.cwd = v.cwd; renderHeader(); }
+          }
+          break;
+        case 'sessions':
+          S.sessions = Array.isArray(v.items) ? v.items : [];
+          for (const t of S.tabs) {
+            const hit = S.sessions.find((s) => s.path === t.path);
+            if (hit && hit.thread) t.thread = hit.thread;
+          }
+          renderSessions();
+          break;
+        case 'session_started':
+          this.msgs = [];
+          this.path = null;
+          this.title = 'New chat';
+          this.busy = false;
+          this.ready = false;
+          this.offline = false;
+          this.done = false;
+          this.unread = false;
+          this.todo = [];
+          this.queue = { steering: [], followUp: [], liveSteered: 0 };
+          this.curA = this.curT = this.curTool = null;
+          if (this === activeTab()) renderAll();
+          else renderTabs();
+          break;
+        case 'history':
+          if (Array.isArray(v.messages)) {
+            this.msgs = v.messages.map((m) => ({ ...m }));
+            this.curA = this.curT = this.curTool = null;
+            if (v.path) this.path = v.path;
+            if (v.title) this.title = v.title;
+            if (this === activeTab()) renderTranscript();
+            renderTabs();
+          }
+          break;
+        case 'session':
+          if (v.path) this.path = v.path;
+          if (v.title) this.title = v.title;
+          if (v.cwd) this.cwd = v.cwd;
+          if (v.model) this.model = v.model;
+          if (v.modelId) this.modelId = v.modelId;
+          if (Array.isArray(v.efforts)) this.efforts = v.efforts;
+          if (v.effort) this.effort = v.effort;
+          this.tokens = Number(v.tokens) || 0;
+          this.window = Number(v.window) || 0;
+          if (Array.isArray(v.todo)) this.todo = v.todo;
+          if (v.queue) {
+            this.queue = {
+              steering: Array.isArray(v.queue.steering) ? v.queue.steering : [],
+              followUp: Array.isArray(v.queue.followUp) ? v.queue.followUp : [],
+              liveSteered: Number(v.queue.liveSteered) || 0,
+            };
+          }
+          if (this.path && !S.sessions.some((s) => s.path === this.path)) this.send({ type: 'list' });
+          if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); }
+          renderTabs();
+          renderSessions();
+          break;
+        case 'ready':
+          this.ready = true;
+          this.offline = false;
+          renderAll();
+          break;
+        case 'prompt_sent':
+          this.busy = true;
+          this.done = false;
+          this.ready = true;
+          renderAll();
+          break;
+        case 'turn_start':
+        case 'agent_start':
+          this.busy = true;
+          this.done = false;
+          renderAll();
+          break;
+        case 'message_start':
+          if (v.message && v.message.role === 'assistant') {
+            this.curA = this.curT = null;
+          }
+          break;
+        case 'message_update': {
+          const e = v.assistantMessageEvent || {};
+          const idx = e.contentIndex ?? 0;
+          const part = (e.partial && e.partial.content && e.partial.content[idx]) || {};
+          const kind = part.type || e.type || '';
+          const next = e.content ?? (e.delta != null ? e.delta : null);
+          if (kind === 'thinking' || kind === 'reasoning') {
+            const key = `${idx}:thinking`;
+            if (!this.curT || this.curT.key !== key) {
+              if (this.curT) paintMsg(this.curT);
+              this.curA = null;
+              this.curT = this.addMsg({ role: 'thinking', text: '', key, open: true });
+            }
+            if (next != null) this.curT.text = String(next);
+            schedulePaint(this.curT);
+          } else if (kind === 'text') {
+            const key = `${idx}:text`;
+            if (!this.curA || this.curA.key !== key) {
+              if (this.curT) { this.curT.open = false; paintMsg(this.curT); }
+              this.curA = this.addMsg({ role: 'assistant', text: '', key });
+            }
+            if (next != null) this.curA.text = String(next);
+            schedulePaint(this.curA);
+          } else if (kind === 'thinking_end' && this.curT) {
+            this.curT.open = false;
+            paintMsg(this.curT);
+            this.curT = null;
+          }
+          break;
+        }
+        case 'tool_execution_start': {
+          this.closeText();
+          const a = v.args || {};
+          const hint = ['command', 'path', 'pattern', 'query', 'description']
+            .map((k) => a[k]).find((x) => typeof x === 'string') || '';
+          this.curTool = this.addMsg({
+            role: 'tool',
+            name: v.toolName || 'tool',
+            hint,
+            detail: '',
+            done: false,
+            failed: false,
+          });
+          if (this === activeTab()) { renderActivity(); this.follow(true); }
+          renderTabs();
+          break;
+        }
+        case 'tool_execution_update':
+          if (this.curTool && v.partialResult != null) {
+            this.curTool.detail = toolText(v.partialResult);
+            schedulePaint(this.curTool);
+          }
+          break;
+        case 'tool_execution_end':
+          if (this.curTool) {
+            this.curTool.done = true;
+            this.curTool.failed = !!v.isError;
+            if (v.result != null && v.result !== '') this.curTool.detail = toolText(v.result);
+            paintMsg(this.curTool);
+            renderActivity();
+            this.curTool = null;
+          }
+          break;
+        case 'prompt_result':
+          this.closeText();
+          this.busy = false;
+          this.ready = true;
+          this.done = true;
+          if (this !== activeTab() || document.hidden) {
+            this.unread = true;
+            maybeNotify(this);
+          }
+          renderAll();
+          this.send({ type: 'list' });
+          break;
+        case 'queue_update':
+          this.queue = {
+            steering: Array.isArray(v.steering) ? v.steering : [],
+            followUp: Array.isArray(v.followUp) ? v.followUp : [],
+            liveSteered: Number(v.liveSteered) || 0,
+          };
+          if (this === activeTab()) renderQueue();
+          break;
+        case 'available_commands_update':
+          this.commands = Array.isArray(v.commands) ? v.commands : [];
+          if (this === activeTab()) updateSlash();
+          break;
+        case 'models':
+          S.models = Array.isArray(v.rows) ? v.rows : [];
+          renderModelList();
+          break;
+        case 'update':
+          S.update = v;
+          renderHeader();
+          ghost(v.available ? `Có bản mới v${v.latest}` : 'Bạn đang dùng bản mới nhất');
+          if (S.modalKind === 'update') renderUpdateModal();
+          break;
+        case 'update_result':
+          closeModal();
+          ghost(v.ok ? 'Cập nhật xong — đang tải lại…' : 'Cập nhật thất bại');
+          if (v.ok) setTimeout(() => location.reload(), 1200);
+          break;
+        case 'dirs':
+          S.dirs = v;
+          renderFolderList();
+          break;
+        case 'renamed':
+          S.sessions = S.sessions.map((s) => s.path === v.path ? { ...s, title: v.title } : s);
+          for (const t of S.tabs) if (t.path === v.path) t.title = v.title;
+          renderSessions();
+          renderTabs();
+          renderHeader();
+          break;
+        case 'trashed':
+          S.sessions = S.sessions.filter((s) => s.path !== v.path);
+          const hit = S.tabs.find((t) => t.path === v.path);
+          if (hit) closeTab(hit.id, true);
+          renderSessions();
+          break;
+        case 'eof':
+          this.offline = true;
+          this.ready = false;
+          this.busy = false;
+          this.closeText();
+          this.addMsg({ role: 'notice', text: 'omp exited — start a new chat.' });
+          renderAll();
+          break;
+        case 'error':
+          this.addMsg({ role: 'notice', text: v.message || 'omp error' });
+          renderAll();
+          break;
+        case 'extension_ui_request':
+          if (v.method === 'notify' && v.message && v.notifyType !== 'info') ghost(v.message);
+          break;
+        default:
+          break;
+      }
+    }
+
+    closeText() {
+      this.curA = null;
+      this.curT = null;
+      this.curTool = null;
+    }
+  }
+
+  function activeTab() {
+    return S.tabs.find((t) => t.id === S.activeId) || null;
+  }
+
+  function createTab(opts = {}) {
+    const existing = opts.path && S.tabs.find((t) =>
+      t.path === opts.path || (opts.thread && t.thread && t.thread === opts.thread));
+    if (existing) { activateTab(existing.id); return existing; }
+    const t = new ChatTab(opts);
+    S.tabs.push(t);
+    if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
+    S.activeId = t.id;
+    renderAll();
+    setTimeout(() => input.focus(), 0);
+    return t;
+  }
+
+  function activateTab(id) {
+    if (S.activeId === id) return;
+    S.activeId = id;
+    closeOverlays();
+    renderAll();
+    setTimeout(() => input.focus(), 0);
+  }
+
+  function closeTab(id, force = false) {
+    const i = S.tabs.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    const t = S.tabs[i];
+    t.closed = true;
+    try { t.ws && t.ws.close(); } catch {}
+    S.tabs.splice(i, 1);
+    if (S.activeId === id) {
+      const next = S.tabs[Math.max(0, i - 1)] || S.tabs[0];
+      S.activeId = next ? next.id : null;
+    }
+    if (!S.tabs.length) createTab({ cwd: S.prefs.lastFolder || S.helloCwd });
+    else renderAll();
+  }
+
+  function openSession(s) {
+    const open = S.tabs.find((t) => t.path === s.path || (s.thread && t.thread && t.thread === s.thread));
+    if (open) { activateTab(open.id); return; }
+    const t = activeTab();
+    if (t && t.isUntouched()) {
+      t.load(s.path, s.cwd, s.title);
+      if (s.thread) t.thread = s.thread;
+      renderAll();
+      return;
+    }
+    createTab({ path: s.path, cwd: s.cwd, title: s.title, thread: s.thread });
+  }
+
+  /* ── rendering ────────────────────────────────────────────────── */
+
+  let streamEl = null;
+
+  function renderAll() {
+    applyPrefs();
+    setIcons();
+    renderTabs();
+    renderHeader();
+    renderSessions();
+    renderTranscript();
+    renderComposer();
+    renderActivity();
+    renderConn();
+  }
+
+  function renderTabs() {
+    const root = $('tabstrip');
+    root.textContent = '';
+    for (const t of S.tabs) {
+      const b = document.createElement('div');
+      b.className = `tab${t.id === S.activeId ? ' active' : ''}${t.busy ? ' running' : ''}${t.done && !t.busy ? ' done' : ''}`;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', t.id === S.activeId ? 'true' : 'false');
+      b.title = `${t.title}${t.cwd ? ' — ' + t.cwd : ''}`;
+      const dot = document.createElement('span');
+      dot.className = 'tab-dot';
+      const title = document.createElement('span');
+      title.className = 'tab-title';
+      title.textContent = t.title + (t.unread ? ' •' : '');
+      const x = document.createElement('button');
+      x.className = 'tab-close';
+      x.type = 'button';
+      x.title = 'Close tab';
+      x.setAttribute('aria-label', 'Close tab');
+      x.appendChild(svgEl('x'));
+      x.addEventListener('click', (e) => { e.stopPropagation(); closeTab(t.id); });
+      b.append(dot, title, x);
+      b.addEventListener('click', () => activateTab(t.id));
+      root.appendChild(b);
+    }
+    const add = document.createElement('button');
+    add.className = 'icon-btn tab-new';
+    add.type = 'button';
+    add.title = 'New chat';
+    add.setAttribute('aria-label', 'New chat');
+    add.appendChild(svgEl('plus'));
+    add.addEventListener('click', () => createTab({}));
+    root.appendChild(add);
+  }
+
+  function svgEl(name) {
+    const span = document.createElement('span');
+    span.innerHTML = icon(name);
+    return span.firstChild;
+  }
+
+  function renderHeader() {
+    const t = activeTab();
+    if (!t) return;
+    $('crumb').textContent = basename(t.cwd) || 'Projects';
+    $('crumb').title = t.cwd || '';
+    $('chatTitle').textContent = t.title || 'New chat';
+    $('modelText').textContent = t.model || 'default model';
+    $('modelBtn').title = t.modelId ? `${t.model} (${t.modelId})` : 'Choose model (Alt K)';
+    $('effortText').textContent = t.effort || 'effort';
+    $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
+    $('updateBadge').classList.toggle('hidden', !(S.update && S.update.available));
+    if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
+    $('factCwd').textContent = basename(t.cwd);
+    $('factCwd').title = t.cwd || '';
+    $('factModel').textContent = t.model || '—';
+    $('factModel').title = t.modelId || '';
+    $('factCtx').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '—';
+    $('factState').textContent = t.busy ? 'running' : t.ready ? 'ready' : t.offline ? 'offline' : 'starting';
+    const pct = t.window ? Math.min(100, Math.round((t.tokens / t.window) * 100)) : 0;
+    $('meterFill').style.width = `${pct}%`;
+    document.title = t.title && t.title !== 'New chat' ? `${t.title} · omp` : 'omp';
+  }
+
+  function sameSession(t, s) {
+    return t.path === s.path || (!!s.thread && !!t.thread && t.thread === s.thread);
+  }
+
+  function renderSessions() {
+    const root = $('sessionList');
+    root.textContent = '';
+    const q = S.search.trim().toLowerCase();
+    const match = (s) => !q || (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q);
+    const archived = new Set(S.prefs.archived || []);
+    const recent = S.sessions.filter((s) => !archived.has(s.path) && match(s));
+    const parked = S.sessions.filter((s) => archived.has(s.path) && match(s));
+
+    const label = (text, action) => {
+      const d = document.createElement('div');
+      d.className = 'rail-label';
+      const s = document.createElement('span');
+      s.textContent = text;
+      d.appendChild(s);
+      if (action) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.title = 'Refresh sessions';
+        b.setAttribute('aria-label', 'Refresh sessions');
+        b.appendChild(svgEl('refresh'));
+        b.addEventListener('click', (e) => { e.stopPropagation(); refreshSessions(); });
+        d.appendChild(b);
+      }
+      return d;
+    };
+    root.appendChild(label('Recent', true));
+    if (!recent.length) {
+      const d = document.createElement('div');
+      d.className = 'empty-note';
+      d.textContent = q ? 'No matches' : 'No sessions yet';
+      root.appendChild(d);
+    }
+    for (const s of recent) root.appendChild(sessionRow(s, false, archived));
+
+    if (parked.length) {
+      const toggle = document.createElement('button');
+      toggle.className = `archived-toggle${S.archivedOpen ? ' open' : ''}`;
+      toggle.type = 'button';
+      toggle.appendChild(svgEl('chevron-right'));
+      const txt = document.createElement('span');
+      txt.textContent = `Archived · ${parked.length}`;
+      toggle.appendChild(txt);
+      toggle.addEventListener('click', () => { S.archivedOpen = !S.archivedOpen; renderSessions(); });
+      root.appendChild(toggle);
+      if (S.archivedOpen) for (const s of parked) root.appendChild(sessionRow(s, true, archived));
+    }
+  }
+
+  function sessionRow(s, isArchived, archived) {
+    const active = activeTab();
+    const b = document.createElement('div');
+    b.className = 'session';
+    b.setAttribute('role', 'button');
+    b.tabIndex = 0;
+    const openTab = S.tabs.find((t) => sameSession(t, s));
+    if (openTab && openTab.id === S.activeId) b.classList.add('active');
+    if (openTab && openTab.busy) b.classList.add('running');
+    if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
+    b.title = s.title || '';
+    const dot = document.createElement('span');
+    dot.className = 'status-dot';
+    const body = document.createElement('span');
+    body.className = 'session-body';
+    const title = document.createElement('span');
+    title.className = 'session-title';
+    title.textContent = s.title || 'Untitled';
+    const sub = document.createElement('span');
+    sub.className = 'session-sub';
+    sub.textContent = `${s.age || ''}${s.age && s.cwd ? ' · ' : ''}${basename(s.cwd)}`;
+    body.append(title, sub);
+    const more = document.createElement('button');
+    more.className = 'session-more';
+    more.type = 'button';
+    more.title = 'Session actions';
+    more.setAttribute('aria-label', 'Session actions');
+    more.appendChild(svgEl('more'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); sessionMenu(s, more, isArchived); });
+    b.append(dot, body, more);
+    const open = () => openSession(s);
+    b.addEventListener('click', open);
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    b.addEventListener('contextmenu', (e) => { e.preventDefault(); sessionMenu(s, b, isArchived); });
+    return b;
+  }
+
+  function ensureStream() {
+    if (!streamEl) {
+      streamEl = document.createElement('div');
+      streamEl.className = 'transcript-inner';
+    }
+    if (!streamEl.isConnected) {
+      emptyEl().hidden = true;
+      transcript.textContent = '';
+      transcript.appendChild(streamEl);
+    }
+    return streamEl;
+  }
+
+  function emptyEl() { return emptyRoot; }
+
+  function renderTranscript() {
+    const t = activeTab();
+    transcript.textContent = '';
+    streamEl = null;
+    if (!t || !t.msgs.length) {
+      const e = emptyEl();
+      e.hidden = false;
+      transcript.appendChild(e);
+      renderStarters();
+      $('jump').classList.add('hidden');
+      return;
+    }
+    emptyEl().hidden = true;
+    ensureStream();
+    for (const m of t.msgs) {
+      m._el = null;
+      appendMsgEl(m);
+    }
+    t.follow(true);
+  }
+
+  function appendMsgEl(m) {
+    const root = ensureStream();
+    const el = makeMsgEl(m);
+    m._el = el;
+    root.appendChild(el);
+    paintMsg(m);
+    return el;
+  }
+
+  function makeMsgEl(m) {
+    if (m.role === 'user') {
+      const wrap = document.createElement('div');
+      wrap.className = 'msg user';
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = m.text || '';
+      wrap.appendChild(bubble);
+      return wrap;
+    }
+    if (m.role === 'assistant') {
+      const wrap = document.createElement('div');
+      wrap.className = 'msg assistant';
+      const avatar = document.createElement('div');
+      avatar.className = 'avatar';
+      avatar.innerHTML = icon('hex');
+      const body = document.createElement('div');
+      body.className = 'body';
+      const md = document.createElement('div');
+      md.className = 'md';
+      body.appendChild(md);
+      wrap.append(avatar, body);
+      return wrap;
+    }
+    if (m.role === 'thinking') {
+      const d = document.createElement('details');
+      d.className = 'thinking';
+      d.open = !!m.open;
+      const s = document.createElement('summary');
+      s.textContent = 'Thinking';
+      const body = document.createElement('div');
+      body.className = 'think-body';
+      body.textContent = m.text || '';
+      d.append(s, body);
+      return d;
+    }
+    if (m.role === 'tool') {
+      const d = document.createElement('details');
+      d.className = 'tool';
+      const s = document.createElement('summary');
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = m.name || 'tool';
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = m.hint || '';
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = m.done ? (m.failed ? 'failed' : 'done') : 'running…';
+      if (m.done) badge.classList.add(m.failed ? 'fail' : 'ok');
+      s.append(name, hint, badge);
+      const pre = document.createElement('pre');
+      pre.className = 'detail';
+      pre.textContent = m.detail || '';
+      d.append(s, pre);
+      return d;
+    }
+    const n = document.createElement('div');
+    n.className = 'notice';
+    n.textContent = m.text || '';
+    return n;
+  }
+
+  function toolText(x) {
+    if (x == null) return '';
+    if (typeof x === 'string') return x;
+    const parts = x.content || x.result || x.partialResult;
+    if (Array.isArray(parts)) {
+      return parts.map((p) => (typeof p === 'string' ? p : p.text || p.thinking || '')).filter(Boolean).join('\n');
+    }
+    if (typeof parts === 'string') return parts;
+    if (typeof x.text === 'string') return x.text;
+    return JSON.stringify(x, null, 2);
+  }
+
+  function paintMsg(m) {
+    if (!m._el) return;
+    if (m.role === 'assistant') {
+      const target = m._el.querySelector('.md');
+      const next = DOMPurify.sanitize(marked.parse(m.text || ''));
+      if (target.dataset.html !== next) {
+        target.dataset.html = next;
+        target.innerHTML = next;
+        decorate(target);
+      }
+    } else if (m.role === 'thinking') {
+      const text = m.text || '';
+      m._el.style.display = text.trim() ? '' : 'none';
+      m._el.querySelector('.think-body').textContent = text;
+    } else if (m.role === 'tool') {
+      const badge = m._el.querySelector('.badge');
+      badge.textContent = m.done ? (m.failed ? 'failed' : 'done') : 'running…';
+      badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
+      m._el.querySelector('.detail').textContent = m.detail || '';
+    }
+  }
+
+  function schedulePaint(m) {
+    if (!m || m._raf) return;
+    m._raf = requestAnimationFrame(() => {
+      m._raf = 0;
+      paintMsg(m);
+      const t = activeTab();
+      if (t) t.follow(false);
+    });
+  }
+
+  function decorate(root) {
+    root.querySelectorAll('a[href]').forEach((a) => {
+      a.target = '_blank';
+      a.rel = 'noreferrer noopener';
+    });
+    root.querySelectorAll('pre').forEach((pre) => {
+      if (pre.querySelector('.copy-code')) return;
+      pre.dataset.code = (pre.querySelector('code') || pre).textContent;
+      const b = document.createElement('button');
+      b.className = 'copy-code';
+      b.type = 'button';
+      b.textContent = 'Copy';
+      b.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try { await navigator.clipboard.writeText(pre.dataset.code || ''); }
+        catch {
+          const ta = document.createElement('textarea');
+          ta.value = pre.dataset.code || '';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        b.textContent = 'Copied';
+        setTimeout(() => { b.textContent = 'Copy'; }, 1200);
+      });
+      pre.appendChild(b);
+    });
+  }
+
+  function renderStarters() {
+    const root = $('starters');
+    if (root.childElementCount) return;
+    const items = [
+      'Tóm tắt dự án này trong 5 dòng',
+      'Kiểm tra lỗi build hiện tại',
+      'Review các thay đổi chưa commit',
+    ];
+    for (const text of items) {
+      const b = document.createElement('button');
+      b.className = 'starter';
+      b.type = 'button';
+      b.textContent = text;
+      b.addEventListener('click', () => { input.value = text; const t = activeTab(); if (t) { t.draft = text; saveDraft(t); } autosize(); input.focus(); });
+      root.appendChild(b);
+    }
+  }
+
+  function renderComposer() {
+    const t = activeTab();
+    if (!t) return;
+    if (input.value !== t.draft) input.value = t.draft || '';
+    autosize();
+    $('composerFolder').title = t.cwd || 'Project folder';
+    $('stop').classList.toggle('hidden', !t.busy);
+    $('send').disabled = !t.ready;
+    $('busyHint').textContent = t.busy ? 'omp đang chạy…' : '';
+    $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
+    renderQueue();
+    if (t === activeTab()) updateSlash();
+  }
+
+  function renderQueue() {
+    const t = activeTab();
+    const root = $('queue');
+    root.textContent = '';
+    if (!t) return;
+    const items = [...(t.queue.steering || []), ...(t.queue.followUp || [])];
+    for (const text of items) {
+      const chip = document.createElement('div');
+      chip.className = 'queue-chip';
+      const s = document.createElement('span');
+      s.textContent = text;
+      s.title = text;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.title = 'Remove queued message';
+      x.setAttribute('aria-label', 'Remove queued message');
+      x.appendChild(svgEl('x'));
+      x.addEventListener('click', () => { t.send({ type: 'remove_queued', message: text }); });
+      chip.append(s, x);
+      root.appendChild(chip);
+    }
+  }
+
+  function renderActivity() {
+    const t = activeTab();
+    if (!t) return;
+    const tools = t.msgs.filter((m) => m.role === 'tool');
+    $('activityCount').textContent = tools.length ? String(tools.length) : '';
+    const root = $('tools');
+    root.textContent = '';
+    if (!tools.length) {
+      const s = document.createElement('span');
+      s.className = 'muted';
+      s.textContent = 'No tools yet.';
+      root.appendChild(s);
+    } else {
+      for (const tool of tools.slice(-8)) {
+        const row = document.createElement('div');
+        row.className = 'tool-row';
+        const n = document.createElement('span');
+        n.className = 'n';
+        n.textContent = tool.name || 'tool';
+        n.title = tool.hint || '';
+        const mark = document.createElement('span');
+        if (!tool.done) { mark.className = 'spin'; }
+        else { mark.className = tool.failed ? 'fail' : 'ok'; mark.textContent = tool.failed ? '✕' : '✓'; }
+        row.append(n, mark);
+        root.appendChild(row);
+      }
+    }
+    $('planSection').classList.toggle('hidden', !(t.todo && t.todo.length));
+    const plan = $('plan');
+    plan.textContent = '';
+    for (const phase of t.todo || []) {
+      const p = document.createElement('div');
+      p.className = 'plan-phase';
+      p.textContent = phase.name || 'Plan';
+      plan.appendChild(p);
+      for (const task of phase.tasks || []) {
+        const d = document.createElement('div');
+        d.className = 'plan-task';
+        if (task.status === 'completed') d.classList.add('done');
+        else if (task.status === 'in_progress' || task.status === 'in-progress') d.classList.add('active');
+        d.textContent = task.content || '';
+        plan.appendChild(d);
+      }
+    }
+  }
+
+  function renderConn() {
+    const t = activeTab();
+    const dot = $('connDot');
+    if (!t) { dot.className = 'dot off'; $('connText').textContent = 'no chat'; return; }
+    if (t.offline || !t.connected) { dot.className = 'dot off'; $('connText').textContent = 'disconnected'; }
+    else if (t.ready) { dot.className = 'dot on'; $('connText').textContent = 'connected'; }
+    else { dot.className = 'dot'; $('connText').textContent = 'starting'; }
+  }
+
+  /* ── actions ──────────────────────────────────────────────────── */
+
+  function refreshSessions() {
+    const t = activeTab() || S.tabs[0];
+    if (t) t.send({ type: 'list' });
+  }
+
+  function sendPrompt() {
+    const t = activeTab();
+    if (!t) return;
+    const text = input.value.trim();
+    if (!text) return;
+    if (!t.ready) { ghost('omp đang khởi động…'); return; }
+    ensureNotifyPermission();
+    if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
+    t.addMsg({ role: 'user', text });
+    t.busy = true;
+    t.done = false;
+    t.stick = true;
+    input.value = '';
+    t.draft = '';
+    saveDraft(t);
+    autosize();
+    renderAll();
+    t.follow(true);
+  }
+
+  function saveDraft(t) {
+    if (!t) return;
+    S.prefs.drafts[t.draftKey()] = t.draft || '';
+    if (t.draft) S.prefs.drafts[t.draftKey()] = t.draft;
+    else delete S.prefs.drafts[t.draftKey()];
+    savePrefs();
+  }
+
+  function autosize() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 180) + 'px';
+  }
+
+  function abortTurn() {
+    const t = activeTab();
+    if (!t) return;
+    t.send({ type: 'abort' });
+    ghost('Đang dừng…');
+  }
+
+  /* ── session menus ───────────────────────────────────────────── */
+
+  function sessionMenu(s, anchor, isArchived) {
+    openMenu(anchor, [
+      { label: 'Rename', icon: 'pencil', action: () => openRename(s) },
+      {
+        label: isArchived ? 'Unarchive' : 'Archive',
+        icon: 'archive',
+        action: () => toggleArchive(s.path),
+      },
+      { sep: true },
+      { label: 'Delete', icon: 'trash', danger: true, action: () => confirmTrash(s) },
+    ]);
+  }
+
+  function toggleArchive(path) {
+    const set = new Set(S.prefs.archived || []);
+    if (set.has(path)) set.delete(path); else set.add(path);
+    S.prefs.archived = [...set];
+    savePrefs();
+    renderSessions();
+  }
+
+  function openRename(s) {
+    openModal({
+      title: 'Rename session',
+      small: true,
+      body: `<div class="field"><label for="renameInput">Title</label><input id="renameInput" type="text" value="${esc(s.title || '')}"></div>`,
+      footer: `<button class="btn" id="renameCancel">Cancel</button><button class="btn primary" id="renameSave">Save</button>`,
+      onMount: () => {
+        const el = $('renameInput');
+        el.focus(); el.select();
+        const save = () => {
+          const title = el.value.trim();
+          if (!title) return;
+          const t = activeTab() || S.tabs[0];
+          if (t) t.send({ type: 'rename', path: s.path, title });
+          closeModal();
+        };
+        $('renameSave').onclick = save;
+        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+        $('renameCancel').onclick = closeModal;
+      },
+    });
+  }
+
+  function confirmTrash(s) {
+    openModal({
+      title: 'Delete session',
+      small: true,
+      body: `<p>Delete <strong>${esc(s.title || 'this session')}</strong>?<br><span class="muted">The file is moved to ~/.Trash.</span></p>`,
+      footer: `<button class="btn" id="trashCancel">Cancel</button><button class="btn danger" id="trashOk">Delete</button>`,
+      onMount: () => {
+        $('trashCancel').onclick = closeModal;
+        $('trashOk').onclick = () => {
+          const t = activeTab() || S.tabs[0];
+          if (t) t.send({ type: 'trash', path: s.path });
+          closeModal();
+        };
+      },
+    });
+  }
+
+  /* ── menus and popovers ──────────────────────────────────────── */
+
+  function closeMenu() {
+    $('menuRoot').textContent = '';
+    S.menu = null;
+    S.popover = null;
+    document.removeEventListener('pointerdown', outsideMenu, true);
+  }
+
+  function openMenu(anchor, items) {
+    closeMenu();
+    closePopover();
+    const root = $('menuRoot');
+    root.textContent = '';
+    const menu = document.createElement('div');
+    menu.className = 'menu';
+    menu.setAttribute('role', 'menu');
+    for (const it of items) {
+      if (it.sep) { const s = document.createElement('div'); s.className = 'menu-sep'; menu.appendChild(s); continue; }
+      const b = document.createElement('button');
+      b.className = 'menu-item' + (it.danger ? ' danger' : '');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.innerHTML = `${icon(it.icon || 'chevron-right')}<span>${esc(it.label)}</span>${it.shortcut ? `<span class="shortcut">${esc(it.shortcut)}</span>` : ''}`;
+      b.addEventListener('click', () => { closeMenu(); it.action(); });
+      menu.appendChild(b);
+    }
+    root.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = `${Math.min(r.left, innerWidth - menu.offsetWidth - 8)}px`;
+    menu.style.top = `${Math.min(r.bottom + 5, innerHeight - menu.offsetHeight - 8)}px`;
+    S.menu = menu;
+    document.addEventListener('pointerdown', outsideMenu, true);
+  }
+
+  function outsideMenu(e) {
+    if (S.menu && !S.menu.contains(e.target)) closeMenu();
+  }
+
+  function closePopover() {
+    if (S.popover) { S.popover.remove(); S.popover = null; }
+  }
+
+  function openPopover(anchor, node, width = 390) {
+    closeMenu();
+    closePopover();
+    node.classList.add('popover');
+    node.style.width = `${width}px`;
+    node.style.left = '0px'; node.style.top = '0px';
+    $('menuRoot').appendChild(node);
+    const r = anchor.getBoundingClientRect();
+    const w = node.offsetWidth;
+    node.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+    node.style.top = `${Math.min(r.bottom + 6, innerHeight - node.offsetHeight - 8)}px`;
+    S.popover = node;
+    setTimeout(() => node.querySelector('input')?.focus(), 0);
+  }
+
+  function openMoreMenu() {
+    openMenu($('moreBtn'), [
+      { label: 'Refresh sessions', icon: 'refresh', shortcut: 'Alt R', action: refreshSessions },
+      { label: 'Settings', icon: 'settings', shortcut: 'Alt ,', action: openSettings },
+      { label: 'Choose folder', icon: 'folder', shortcut: 'Alt O', action: openFolderModal },
+      { sep: true },
+      { label: S.prefs.showRail ? 'Hide sidebar' : 'Show sidebar', icon: 'panel-left', action: toggleRail },
+      { label: S.prefs.showActivity ? 'Hide activity' : 'Show activity', icon: 'panel-right', action: toggleActivity },
+      { label: 'Keyboard shortcuts', icon: 'keyboard', action: openShortcuts },
+      { sep: true },
+      { label: 'Check for updates', icon: 'refresh', action: checkUpdates },
+    ]);
+  }
+
+  function toggleRail() {
+    S.prefs.showRail = !S.prefs.showRail;
+    savePrefs(); applyPrefs(); renderAll();
+  }
+
+  function toggleActivity() {
+    S.prefs.showActivity = !S.prefs.showActivity;
+    savePrefs(); applyPrefs(); renderAll();
+  }
+
+  /* ── model and effort ────────────────────────────────────────── */
+
+  function openModelPicker() {
+    const t = activeTab();
+    if (!t) return;
+    const node = document.createElement('div');
+    node.innerHTML = `<div class="popover-head"><input id="modelSearch" type="search" placeholder="Search models" autocomplete="off"></div><div class="popover-list" id="modelList"></div>`;
+    openPopover($('modelBtn'), node);
+    const search = $('modelSearch');
+    let timer = 0;
+    search.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { S.modelQuery = search.value; t.send({ type: 'models', query: search.value }); }, 160);
+    });
+    S.modelQuery = '';
+    t.send({ type: 'models', query: '' });
+    renderModelList();
+  }
+
+  function renderModelList() {
+    const root = $('modelList');
+    if (!root) return;
+    const rows = S.models || [];
+    root.textContent = '';
+    if (!rows.length) {
+      const d = document.createElement('div');
+      d.className = 'empty-note';
+      d.textContent = 'No models';
+      root.appendChild(d);
+      return;
+    }
+    const t = activeTab();
+    const groups = new Map();
+    for (const r of rows) {
+      const p = r.provider || 'other';
+      if (!groups.has(p)) groups.set(p, []);
+      groups.get(p).push(r);
+    }
+    for (const [provider, list] of groups) {
+      const h = document.createElement('div');
+      h.className = 'popover-group';
+      h.textContent = provider;
+      root.appendChild(h);
+      for (const r of list) {
+        const b = document.createElement('button');
+        const current = (t && t.modelId && r.provider && r.id && t.modelId === `${r.provider}/${r.id}`) || r.current;
+        b.className = 'model-row' + (current ? ' current' : '');
+        b.type = 'button';
+        const n = document.createElement('span');
+        n.className = 'm-name';
+        n.textContent = r.name || r.id || 'model';
+        const id = document.createElement('span');
+        id.className = 'm-id';
+        id.textContent = r.id || '';
+        b.append(n, id);
+        b.addEventListener('click', () => {
+          const tab = activeTab();
+          if (tab) tab.send({ type: 'model', provider: r.provider, modelId: r.id });
+          closePopover();
+          ghost(`Đang dùng ${r.name || r.id}`);
+        });
+        root.appendChild(b);
+      }
+    }
+  }
+
+  function openEffortPicker() {
+    const t = activeTab();
+    if (!t) return;
+    const levels = (t.efforts && t.efforts.length) ? t.efforts : ['off', 'auto', 'low', 'high', 'max'];
+    const node = document.createElement('div');
+    const list = document.createElement('div');
+    list.className = 'levels';
+    for (const level of levels) {
+      const b = document.createElement('button');
+      b.className = 'level-row' + (t.effort === level ? ' current' : '');
+      b.type = 'button';
+      b.innerHTML = `${icon('brain')}<span>${esc(level)}</span>`;
+      b.addEventListener('click', () => {
+        t.send({ type: 'effort', level });
+        closePopover();
+        ghost(`Effort: ${level}`);
+      });
+      list.appendChild(b);
+    }
+    node.appendChild(list);
+    openPopover($('effortBtn'), node, 180);
+  }
+
+  /* ── folder picker ───────────────────────────────────────────── */
+
+  function openFolderModal() {
+    const t = activeTab();
+    const start = (t && t.cwd) || S.prefs.lastFolder || S.helloCwd || '';
+    S.folderPath = start;
+    const body = `<div class="dir-path"><input id="dirInput" type="text" value="${esc(start)}" spellcheck="false"><button class="btn" id="dirGo">Go</button></div><div class="dir-list" id="dirList"><div class="empty-note">Loading…</div></div>`;
+    openModal({
+      title: 'Project folder',
+      body,
+      footer: `<button class="btn" id="folderCancel">Cancel</button><button class="btn primary" id="folderUse">Use this folder</button>`,
+      onMount: () => {
+        const send = (path) => { S.folderPath = path; $('dirInput').value = path; const tab = activeTab() || S.tabs[0]; if (tab) tab.send({ type: 'list_dirs', path }); };
+        $('dirGo').onclick = () => send($('dirInput').value.trim());
+        $('dirInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send($('dirInput').value.trim()); } });
+        $('folderCancel').onclick = closeModal;
+        $('folderUse').onclick = () => {
+          const path = ($('dirInput').value || S.folderPath || '').trim();
+          if (!path) return;
+          closeModal();
+          S.prefs.lastFolder = path; savePrefs();
+          const current = activeTab();
+          if (current && current.isUntouched()) {
+            current.cwd = path;
+            current.path = null;
+            current.title = 'New chat';
+            current.msgs = [];
+            current.ready = false;
+            current.busy = false;
+            current.send({ type: 'new', cwd: path });
+            renderAll();
+          } else {
+            createTab({ cwd: path });
+          }
+        };
+        send(start);
+      },
+    });
+  }
+
+  function renderFolderList() {
+    if (!$('dirList') || !S.dirs) return;
+    $('dirInput').value = S.dirs.path || '';
+    const root = $('dirList');
+    root.textContent = '';
+    if (S.dirs.parent) {
+      const b = document.createElement('button');
+      b.className = 'dir-row parent';
+      b.type = 'button';
+      b.innerHTML = `${icon('arrow-up')}<span>..</span><span class="dir-path-hint">${esc(S.dirs.parent)}</span>`;
+      b.addEventListener('click', () => { const tab = activeTab() || S.tabs[0]; if (tab) tab.send({ type: 'list_dirs', path: S.dirs.parent }); });
+      root.appendChild(b);
+    }
+    const entries = S.dirs.entries || [];
+    if (!entries.length) {
+      const d = document.createElement('div');
+      d.className = 'empty-note';
+      d.textContent = 'No folders';
+      root.appendChild(d);
+    }
+    for (const e of entries) {
+      const b = document.createElement('button');
+      b.className = 'dir-row';
+      b.type = 'button';
+      b.innerHTML = `${icon('folder')}<span>${esc(e.name)}</span><span class="dir-path-hint">${esc(e.path)}</span>`;
+      b.addEventListener('click', () => { const tab = activeTab() || S.tabs[0]; if (tab) tab.send({ type: 'list_dirs', path: e.path }); });
+      root.appendChild(b);
+    }
+    S.folderPath = S.dirs.path;
+  }
+
+  /* ── settings / update / shortcuts ───────────────────────────── */
+
+  function openSettings() {
+    const p = S.prefs;
+    openModal({
+      title: 'Settings',
+      body: `
+        <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><span id="setFontVal">${Math.round(p.fontScale * 100)}%</span></div></div>
+        <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><span id="setRailVal">${p.railWidth}px</span></div></div>
+        <div class="field"><label>Activity rail width</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><span id="setActVal">${p.activityWidth}px</span></div></div>
+        <label class="toggle"><span>Show session sidebar</span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
+        <label class="toggle"><span>Show activity rail</span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+        <p class="muted" style="font-size:11px;margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
+      footer: `<button class="btn" id="setReset">Reset</button><button class="btn primary" id="setDone">Done</button>`,
+      onMount: () => {
+        const update = () => {
+          p.fontScale = Number($('setFont').value);
+          p.railWidth = Number($('setRail').value);
+          p.activityWidth = Number($('setAct').value);
+          p.showRail = $('setShowRail').checked;
+          p.showActivity = $('setShowAct').checked;
+          $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
+          $('setRailVal').textContent = `${p.railWidth}px`;
+          $('setActVal').textContent = `${p.activityWidth}px`;
+          applyPrefs(); savePrefs();
+        };
+        ['setFont', 'setRail', 'setAct'].forEach((id) => $(id).addEventListener('input', update));
+        ['setShowRail', 'setShowAct'].forEach((id) => $(id).addEventListener('change', update));
+        $('setReset').onclick = () => {
+          p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
+          savePrefs(); applyPrefs(); closeModal(); openSettings();
+        };
+        $('setDone').onclick = closeModal;
+      },
+    });
+  }
+
+  function checkUpdates() {
+    const t = activeTab() || S.tabs[0];
+    if (t) t.send({ type: 'update_check' });
+    ghost('Đang kiểm tra cập nhật…');
+  }
+
+  function openUpdateModal() {
+    S.modalKind = 'update';
+    S.update = S.update || null;
+    const u = S.update;
+    openModal({
+      title: 'Update omp-custom',
+      kind: 'update',
+      small: true,
+      body: `<div id="updateBody">${renderUpdateBody()}</div>`,
+      footer: `<button class="btn" id="updateClose">Close</button><button class="btn" id="updateCheck">Check again</button>${u && u.available ? '<button class="btn primary" id="updateRun">Update now</button>' : ''}`,
+      onMount: () => {
+        $('updateClose').onclick = closeModal;
+        $('updateCheck').onclick = () => { checkUpdates(); setTimeout(renderUpdateModal, 600); };
+        if ($('updateRun')) $('updateRun').onclick = () => {
+          if (!confirm('Run the omp-custom updater now?')) return;
+          const t = activeTab() || S.tabs[0];
+          if (t) t.send({ type: 'update_run' });
+          closeModal();
+          ghost('Đang cập nhật…');
+        };
+      },
+    });
+  }
+
+  function renderUpdateBody() {
+    const u = S.update;
+    if (!u) return '<p class="muted">Chưa kiểm tra.</p>';
+    return `<p>Installed: <strong>${esc(u.current || '—')}</strong></p><p>Latest: <strong>${esc(u.latest || '—')}</strong></p><p class="muted">${u.available ? 'Có bản mới.' : 'Bạn đang dùng bản mới nhất.'}</p>`;
+  }
+
+  function renderUpdateModal() {
+    if (S.modalKind === 'update') openUpdateModal();
+  }
+
+  function openShortcuts() {
+    openModal({
+      title: 'Keyboard shortcuts',
+      small: true,
+      body: `<div style="display:grid;gap:8px;font-size:12px">
+        <div class="row"><span class="grow">New chat</span><kbd>Alt N</kbd></div>
+        <div class="row"><span class="grow">Close tab</span><kbd>Alt W</kbd></div>
+        <div class="row"><span class="grow">Choose model</span><kbd>Alt K</kbd></div>
+        <div class="row"><span class="grow">Choose folder</span><kbd>Alt O</kbd></div>
+        <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
+        <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
+        <div class="row"><span class="grow">Slash commands</span><kbd>Alt /</kbd></div>
+        <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
+      </div><p class="muted" style="font-size:11px;margin:12px 0 0">Browser-reserved shortcuts like Cmd+T cannot be captured by a page, so the web build uses Alt.</p>`,
+      footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
+      onMount: () => { $('shortcutsDone').onclick = closeModal; },
+    });
+  }
+
+  /* ── modals ──────────────────────────────────────────────────── */
+
+  function openModal({ title, body, footer = '', small = false, kind, onMount }) {
+    closePopover();
+    closeMenu();
+    S.modal = title;
+    S.modalKind = kind || title;
+    $('scrim').classList.remove('hidden');
+    const root = $('modalRoot');
+    root.innerHTML = `<div class="modal-wrap"><div class="modal${small ? ' small' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" id="modalX" type="button" aria-label="Close">${icon('x')}</button></div>
+      <div class="modal-body">${body}</div>${footer ? `<div class="modal-foot">${footer}</div>` : ''}
+    </div></div>`;
+    $('modalX').onclick = closeModal;
+    $('modalRoot').querySelector('.modal-wrap').addEventListener('pointerdown', (e) => {
+      if (e.target === e.currentTarget) closeModal();
+    });
+    if (onMount) onMount();
+  }
+
+  function closeModal() {
+    $('modalRoot').textContent = '';
+    $('scrim').classList.add('hidden');
+    S.modal = null;
+    S.modalKind = null;
+  }
+
+  function closeOverlays() {
+    closePopover();
+    closeMenu();
+    closeModal();
+    closeSlash();
+  }
+
+  /* ── slash commands ──────────────────────────────────────────── */
+
+  function updateSlash() {
+    const t = activeTab();
+    if (!t) return;
+    const value = input.value;
+    const m = /^\/([^\s]*)$/.exec(value);
+    if (!m) { closeSlash(); return; }
+    const q = m[1].toLowerCase();
+    const list = (t.commands || []).filter((c) => (c.name || '').toLowerCase().includes(q));
+    if (!list.length) { closeSlash(); return; }
+    S.slashOpen = true;
+    S.slashIndex = Math.min(S.slashIndex, list.length - 1);
+    let palette = document.querySelector('.command-palette');
+    if (!palette) {
+      palette = document.createElement('div');
+      palette.className = 'command-palette';
+      palette.setAttribute('role', 'listbox');
+      document.querySelector('.composer-wrap').appendChild(palette);
+    }
+    palette.textContent = '';
+    list.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.className = 'command-row' + (i === S.slashIndex ? ' active' : '');
+      b.type = 'button';
+      b.setAttribute('role', 'option');
+      b.innerHTML = `<span class="cmd">/${esc(c.name)}</span><span class="desc">${esc(c.description || '')}</span>`;
+      b.addEventListener('mousedown', (e) => { e.preventDefault(); pickCommand(c.name); });
+      palette.appendChild(b);
+    });
+  }
+
+  function closeSlash() {
+    S.slashOpen = false;
+    document.querySelector('.command-palette')?.remove();
+  }
+
+  function pickCommand(name) {
+    input.value = `/${name} `;
+    const t = activeTab();
+    if (t) { t.draft = input.value; saveDraft(t); }
+    closeSlash();
+    autosize();
+    input.focus();
+  }
+
+  /* ── notifications ───────────────────────────────────────────── */
+
+  function ensureNotifyPermission() {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  }
+
+  function maybeNotify(tab) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+      new Notification('omp', { body: `${tab.title || 'Chat'} — đã trả lời xong`, silent: false });
+    } catch {}
+  }
+
+  /* ── keyboard and input ──────────────────────────────────────── */
+
+  input.addEventListener('input', () => {
+    const t = activeTab();
+    if (t) { t.draft = input.value; saveDraft(t); }
+    S.slashIndex = 0;
+    updateSlash();
+    autosize();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (S.slashOpen) {
+      const t = activeTab();
+      const m = /^\/([^\s]*)$/.exec(input.value);
+      const list = m ? (t?.commands || []).filter((c) => (c.name || '').toLowerCase().includes(m[1].toLowerCase())) : [];
+      if (e.key === 'ArrowDown') { e.preventDefault(); S.slashIndex = Math.min(list.length - 1, S.slashIndex + 1); updateSlash(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); S.slashIndex = Math.max(0, S.slashIndex - 1); updateSlash(); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex].name); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendPrompt();
+    }
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (S.popover && !S.popover.contains(e.target) && !e.target.closest('#modelBtn, #effortBtn')) closePopover();
+  }, true);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (S.modal) { closeModal(); return; }
+      if (S.popover) { closePopover(); return; }
+      if (S.menu) { closeMenu(); return; }
+      if (S.slashOpen) closeSlash();
+      return;
+    }
+    if (!e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'n') { e.preventDefault(); createTab({}); }
+    else if (k === 'w') { if (activeTab()) { e.preventDefault(); closeTab(activeTab().id); } }
+    else if (k === 'k') { e.preventDefault(); openModelPicker(); }
+    else if (k === 'o') { e.preventDefault(); openFolderModal(); }
+    else if (k === 'r') { e.preventDefault(); refreshSessions(); }
+    else if (k === ',') { e.preventDefault(); openSettings(); }
+    else if (k === '/') { e.preventDefault(); input.value = '/'; const t = activeTab(); if (t) { t.draft = '/'; saveDraft(t); } input.focus(); updateSlash(); }
+  });
+
+  transcript.addEventListener('scroll', () => {
+    const t = activeTab();
+    if (!t) return;
+    const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    t.stick = near;
+    $('jump').classList.toggle('hidden', near);
+  });
+
+  $('jump').addEventListener('click', () => {
+    const t = activeTab();
+    if (t) { t.stick = true; t.follow(true); }
+  });
+
+  /* ── wire buttons ────────────────────────────────────────────── */
+
+  $('newBtn').addEventListener('click', () => createTab({}));
+  $('railToggle').addEventListener('click', toggleRail);
+  $('refreshBtn').addEventListener('click', refreshSessions);
+  $('moreBtn').addEventListener('click', openMoreMenu);
+  $('folderBtn').addEventListener('click', openFolderModal);
+  $('composerFolder').addEventListener('click', openFolderModal);
+  $('modelBtn').addEventListener('click', openModelPicker);
+  $('effortBtn').addEventListener('click', openEffortPicker);
+  $('updateBadge').addEventListener('click', openUpdateModal);
+  $('send').addEventListener('click', sendPrompt);
+  $('stop').addEventListener('click', abortTurn);
+  $('slashBtn').addEventListener('click', () => { input.value = '/'; const t = activeTab(); if (t) { t.draft = '/'; saveDraft(t); } input.focus(); updateSlash(); });
+  $('search').addEventListener('input', () => { S.search = $('search').value; renderSessions(); });
+  $('conn').addEventListener('click', () => { refreshSessions(); ghost('Đang làm mới…'); });
+  $('scrim').addEventListener('click', closeModal);
+
+  /* ── boot ────────────────────────────────────────────────────── */
+
+  setIcons();
+  applyPrefs();
+  renderStarters();
+  if (!token) {
+    openModal({
+      title: 'Missing token',
+      small: true,
+      body: '<p class="muted">Open the URL printed by <code>omp-web</code> (it contains <code>?token=…</code>).</p>',
+      footer: '<button class="btn primary" id="tokenClose">Close</button>',
+      onMount: () => { $('tokenClose').onclick = closeModal; },
+    });
+    $('connDot').className = 'dot off';
+    $('connText').textContent = 'missing token';
+    return;
+  }
+  createTab({ cwd: S.prefs.lastFolder || '' });
+})();

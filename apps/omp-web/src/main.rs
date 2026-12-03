@@ -1,0 +1,1010 @@
+//! Local browser bridge for omp: serves the UI and proxies one omp RPC child
+//! per websocket connection. Bind is loopback-only; every upgrade needs the
+//! per-run token printed in the launch URL.
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::SystemTime;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+#[derive(Clone)]
+struct App {
+    token: Arc<String>,
+    cwd: Arc<String>,
+}
+
+#[derive(Deserialize)]
+struct WsQuery {
+    token: Option<String>,
+}
+
+#[tokio::main]
+async fn main() {
+    let mut port = 8787u16;
+    let mut no_open = false;
+    let mut cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| home().display().to_string());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                if let Some(p) = args.get(i + 1).and_then(|p| p.parse().ok()) {
+                    port = p;
+                }
+                i += 1;
+            }
+            "--no-open" => no_open = true,
+            "--cwd" => {
+                if let Some(p) = args.get(i + 1) {
+                    cwd = p.clone();
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let token = std::env::var("OMP_WEB_TOKEN").unwrap_or_else(|_| make_token());
+    let app = App {
+        token: Arc::new(token.clone()),
+        cwd: Arc::new(cwd),
+    };
+    let router = Router::new()
+        .route("/", get(index))
+        .route("/app.css", get(css))
+        .route("/app.js", get(js))
+        .route("/marked.min.js", get(marked))
+        .route("/purify.min.js", get(purify))
+        .route("/fonts/{name}", get(font))
+        .route("/ws", get(ws_handler))
+        .with_state(app);
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("bind 127.0.0.1:{port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let url = format!("http://127.0.0.1:{port}/?token={token}");
+    println!("OMP_WEB_URL={url}");
+    if !no_open {
+        open_browser(&url);
+    }
+    if let Err(e) = axum::serve(listener, router).await {
+        eprintln!("server: {e}");
+    }
+}
+
+async fn index() -> Html<&'static str> {
+    Html(include_str!("../web/index.html"))
+}
+
+async fn css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../web/app.css"),
+    )
+        .into_response()
+}
+
+async fn js() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("../web/app.js"),
+    )
+        .into_response()
+}
+
+async fn marked() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("../web/marked.min.js"),
+    )
+        .into_response()
+}
+
+async fn purify() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("../web/purify.min.js"),
+    )
+        .into_response()
+}
+
+async fn font(AxPath(name): AxPath<String>) -> Response {
+    let data: &'static [u8] = match name.as_str() {
+        "BeVietnamPro-Regular.ttf" => include_bytes!("../web/fonts/BeVietnamPro-Regular.ttf"),
+        "BeVietnamPro-Medium.ttf" => include_bytes!("../web/fonts/BeVietnamPro-Medium.ttf"),
+        "BeVietnamPro-SemiBold.ttf" => include_bytes!("../web/fonts/BeVietnamPro-SemiBold.ttf"),
+        "BeVietnamPro-Bold.ttf" => include_bytes!("../web/fonts/BeVietnamPro-Bold.ttf"),
+        "Sono-400.ttf" => include_bytes!("../web/fonts/Sono-400.ttf"),
+        "Sono-500.ttf" => include_bytes!("../web/fonts/Sono-500.ttf"),
+        "Sono-600.ttf" => include_bytes!("../web/fonts/Sono-600.ttf"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "font/ttf")], data).into_response()
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(app): State<App>,
+    Query(q): Query<WsQuery>,
+) -> Response {
+    if q.token.as_deref() != Some(app.token.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_socket(socket, app))
+}
+
+async fn handle_socket(socket: WebSocket, app: App) {
+    let (mut sender, mut receiver) = socket.split();
+    let (tx, mut rx) = unbounded_channel::<Value>();
+    let mut session: Option<Session> = None;
+
+    send_sessions(&tx);
+    let _ = tx.send(json!({"type": "hello", "cwd": app.cwd.as_str()}));
+
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                let Some(mut v) = event else { break };
+                if v["__session_event"] == true {
+                    let sid = v["__sid"].as_u64();
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.remove("__session_event");
+                        obj.remove("__sid");
+                    }
+                    if let Some(s) = session.as_mut() {
+                        if sid == Some(s.id) {
+                            process_child_event(s, v, &tx);
+                        }
+                    }
+                    continue;
+                }
+                if sender.send(Message::Text(v.to_string().into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        handle_command(text.as_str(), &app, &mut session, &tx);
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    drop(session);
+}
+
+fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &UnboundedSender<Value>) {
+    let Ok(v) = serde_json::from_str::<Value>(cmd) else {
+        let _ = tx.send(json!({"type": "error", "message": "bad json"}));
+        return;
+    };
+    match v["type"].as_str().unwrap_or_default() {
+        "new" => {
+            *session = None;
+            let cwd = v["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&app.cwd);
+            match spawn_session(cwd, None, None, tx.clone()) {
+                Ok(s) => {
+                    let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd}));
+                    *session = Some(s);
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({"type": "error", "message": e}));
+                }
+            }
+        }
+        "resume" => {
+            let Some(path) = v["path"].as_str().filter(|p| !p.is_empty()) else {
+                return;
+            };
+            if !inside_sessions(path) {
+                let _ = tx.send(json!({"type": "error", "message": "session path outside store"}));
+                return;
+            }
+            let p = PathBuf::from(path);
+            let cwd = session_cwd(&p);
+            let title = session_title(&p).unwrap_or_else(|| "Untitled".into());
+            let history = history_messages(&p);
+            let _ = tx.send(json!({
+                "type": "history",
+                "messages": history,
+                "path": path,
+                "title": title,
+            }));
+            *session = None;
+            match spawn_session(&cwd, Some(path), None, tx.clone()) {
+                Ok(mut s) => {
+                    s.path = Some(path.into());
+                    s.title = title.clone();
+                    let _ = tx.send(json!({
+                        "type": "session",
+                        "path": path,
+                        "title": title,
+                        "cwd": cwd,
+                    }));
+                    *session = Some(s);
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({"type": "error", "message": e}));
+                }
+            }
+        }
+        "prompt" => {
+            let Some(text) = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+                return;
+            };
+            let Some(s) = session.as_mut() else {
+                let _ = tx.send(json!({"type": "error", "message": "no session"}));
+                return;
+            };
+            let busy = s.busy;
+            let mut msg = json!({"type": "prompt", "message": text});
+            if busy {
+                msg["streamingBehavior"] = json!("followUp");
+            }
+            s.rpc(msg);
+            s.busy = true;
+            let _ = tx.send(json!({"type": "prompt_sent"}));
+        }
+        "abort" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({"type": "abort"}));
+            }
+        }
+        "list" => send_sessions(tx),
+        "state" => {
+            if let Some(s) = session.as_mut() {
+                s.request_state();
+            }
+        }
+        "models" => {
+            let Some(s) = session.as_mut() else { return };
+            let query = v["query"].as_str().unwrap_or_default();
+            s.rpc(json!({
+                "id": "model-picker",
+                "type": "get_model_picker",
+                "query": query,
+                "limit": 500,
+            }));
+        }
+        "model" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({
+                    "type": "set_model",
+                    "provider": v["provider"].as_str().unwrap_or_default(),
+                    "modelId": v["modelId"].as_str().unwrap_or_default(),
+                }));
+                s.request_state();
+            }
+        }
+        "effort" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({
+                    "type": "set_thinking_level",
+                    "level": v["level"].as_str().unwrap_or_default(),
+                }));
+                s.request_state();
+            }
+        }
+        "remove_queued" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({
+                    "type": "remove_queued_message",
+                    "message": v["message"].as_str().unwrap_or_default(),
+                    "queue": "followUp",
+                }));
+            }
+        }
+        "list_dirs" => list_dirs(v["path"].as_str().unwrap_or_default(), tx),
+        "rename" => {
+            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
+            let title = v["title"].as_str().unwrap_or_default().trim();
+            if title.is_empty() {
+                return;
+            }
+            match rename_session(Path::new(path), title) {
+                Ok(()) => {
+                    let _ = tx.send(json!({"type": "renamed", "path": path, "title": title}));
+                    send_sessions(tx);
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({"type": "error", "message": format!("rename: {e}")}));
+                }
+            }
+        }
+        "trash" => {
+            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
+            match trash_session(Path::new(path)) {
+                Ok(()) => {
+                    let _ = tx.send(json!({"type": "trashed", "path": path}));
+                    send_sessions(tx);
+                }
+                Err(e) => {
+                    let _ = tx.send(json!({"type": "error", "message": format!("trash: {e}")}));
+                }
+            }
+        }
+        "update_check" => check_update(tx),
+        "update_run" => run_update(tx),
+        _ => {}
+    }
+}
+
+fn send_sessions(tx: &UnboundedSender<Value>) {
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let items = scan_sessions();
+        let _ = tx.send(json!({"type": "sessions", "items": items}));
+    });
+}
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+struct Session {
+    id: u64,
+    child: Option<Child>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    cwd: String,
+    path: Option<String>,
+    title: String,
+    busy: bool,
+}
+
+impl Session {
+    fn rpc(&self, v: Value) {
+        let mut g = self.stdin.lock().unwrap();
+        if let Some(stdin) = g.as_mut() {
+            let _ = writeln!(stdin, "{v}");
+            let _ = stdin.flush();
+        }
+    }
+
+    fn request_state(&self) {
+        self.rpc(json!({"id": "state", "type": "get_state"}));
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.stdin.lock().unwrap().take();
+    }
+}
+
+fn spawn_session(
+    cwd: &str,
+    resume: Option<&str>,
+    model: Option<&str>,
+    tx: UnboundedSender<Value>,
+) -> Result<Session, String> {
+    let bin = omp_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--mode").arg("rpc");
+    if let Some(p) = resume {
+        cmd.arg("--resume").arg(p);
+    }
+    if let Some(m) = model.filter(|m| !m.is_empty()) {
+        cmd.arg("--model").arg(m);
+    }
+    cmd.env("PWD", if cwd.is_empty() { "/" } else { cwd })
+        .current_dir(if cwd.is_empty() { "/" } else { cwd })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn {bin}: {e}"))?;
+    let Some(out) = child.stdout.take() else {
+        return Err("omp stdout unavailable".into());
+    };
+    let handle = child.stdin.take();
+    let stdin = Arc::new(Mutex::new(handle));
+    let tx2 = tx.clone();
+    let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("__session_event".into(), json!(true));
+                obj.insert("__sid".into(), json!(id));
+            }
+            if tx2.send(v).is_err() {
+                break;
+            }
+        }
+        let _ = tx2.send(json!({"type": "__eof", "__session_event": true, "__sid": id}));
+    });
+    let session = Session {
+        id,
+        child: Some(child),
+        stdin,
+        cwd: if cwd.is_empty() { "/".into() } else { cwd.to_string() },
+        path: resume.map(str::to_string),
+        title: String::new(),
+        busy: false,
+    };
+    Ok(session)
+}
+
+// ── event pump ────────────────────────────────────────────────────────
+// Kept as a separate function so the socket loop only dispatches events.
+fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Value>) {
+    if v["type"] == "__eof" {
+        let _ = tx.send(json!({"type": "eof"}));
+        return;
+    }
+    match v["type"].as_str().unwrap_or_default() {
+        "ready" | "session_ready" => {
+            let _ = tx.send(v.clone());
+            session.request_state();
+        }
+        "response" if v["command"] == "get_state" => {
+            let d = &v["data"];
+            if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
+                session.path = Some(p.to_string());
+                if let Some(t) = session_title(Path::new(p)).filter(|t| !t.trim().is_empty()) {
+                    session.title = t;
+                }
+            }
+            let model = d["model"]["name"].as_str().unwrap_or_default();
+            let model_id = match (
+                d["model"]["provider"].as_str().filter(|s| !s.is_empty()),
+                d["model"]["id"].as_str().filter(|s| !s.is_empty()),
+            ) {
+                (Some(p), Some(id)) => format!("{p}/{id}"),
+                (None, Some(id)) => id.to_string(),
+                _ => String::new(),
+            };
+            let mut out = json!({
+                "type": "session",
+                "path": session.path,
+                "title": if session.title.is_empty() { "New chat" } else { &session.title },
+                "cwd": session.cwd,
+                "model": model,
+                "modelId": model_id,
+                "tokens": d["contextUsage"]["tokens"].as_i64().unwrap_or(0),
+                "window": d["contextUsage"]["contextWindow"].as_i64().unwrap_or(0),
+                "effort": d["thinkingLevel"].as_str().unwrap_or_default(),
+            });
+            if let Some(levels) = d["thinkingLevels"].as_array() {
+                out["efforts"] = json!(levels);
+            }
+            if let Some(todo) = d.get("todoPhases") {
+                out["todo"] = todo.clone();
+            }
+            if let Some(q) = d.get("queuedMessages") {
+                out["queue"] = q.clone();
+            }
+            let _ = tx.send(out);
+        }
+        "response" if v["command"] == "get_model_picker" => {
+            let rows = v["data"]["rows"].clone();
+            let total = v["data"]["total"].clone();
+            let _ = tx.send(json!({"type": "models", "rows": rows, "total": total}));
+        }
+        "tool_execution_end" => {
+            let _ = tx.send(v.clone());
+            session.request_state();
+        }
+        "prompt_result" => {
+            session.busy = false;
+            let _ = tx.send(v.clone());
+            session.request_state();
+        }
+        "response" => {}
+        _ => {
+            let _ = tx.send(v);
+        }
+    }
+}
+
+// ── sessions on disk ──────────────────────────────────────────────────
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+}
+
+fn sessions_root() -> PathBuf {
+    home().join(".omp/agent/sessions")
+}
+
+fn inside_sessions(path: &str) -> bool {
+    let root = sessions_root();
+    Path::new(path).starts_with(&root)
+}
+
+fn read_record(path: &Path, kind: &str) -> Option<Value> {
+    let file = std::fs::File::open(path).ok()?;
+    for line in BufReader::new(file).lines().take(120).map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"] == kind {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn has_messages(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    BufReader::new(file)
+        .lines()
+        .take(120)
+        .map_while(Result::ok)
+        .any(|l| l.contains("\"type\":\"message\""))
+}
+
+fn session_cwd(path: &Path) -> String {
+    read_record(path, "session")
+        .and_then(|v| v["cwd"].as_str().map(str::to_string))
+        .unwrap_or_else(|| home().display().to_string())
+}
+
+fn session_title(path: &Path) -> Option<String> {
+    read_record(path, "title").and_then(|v| v["title"].as_str().map(str::to_string))
+}
+
+fn session_thread(path: &Path) -> String {
+    read_record(path, "session")
+        .and_then(|v| {
+            v["providerPromptCacheKey"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| v["id"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn scan_sessions() -> Vec<Value> {
+    let mut rows: Vec<(SystemTime, String, Value)> = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(sessions_root()) else {
+        return Vec::new();
+    };
+    for dir in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let path = f.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+                || f.file_name().to_string_lossy().starts_with("__")
+                || !has_messages(&path)
+            {
+                continue;
+            }
+            let modified = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let age = SystemTime::now()
+                .duration_since(modified)
+                .ok()
+                .map(|d| {
+                    let m = d.as_secs() / 60;
+                    if m < 1 {
+                        "now".to_string()
+                    } else if m < 60 {
+                        format!("{m}m")
+                    } else if m < 1440 {
+                        format!("{}h", m / 60)
+                    } else if m < 10080 {
+                        format!("{}d", m / 1440)
+                    } else {
+                        format!("{}w", m / 10080)
+                    }
+                })
+                .unwrap_or_default();
+            let title = session_title(&path)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "Untitled".into());
+            let thread = session_thread(&path);
+            let stamp = f
+                .file_name()
+                .to_string_lossy()
+                .split('_')
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            rows.push((
+                modified,
+                thread,
+                json!({
+                    "path": path.display().to_string(),
+                    "title": title,
+                    "cwd": session_cwd(&path),
+                    "thread": session_thread(&path),
+                    "age": age,
+                    "stamp": stamp,
+                }),
+            ));
+        }
+    }
+    // A resumed held session forks a continuation file. Show the whole chain
+    // as one conversation, keeping the newest fork.
+    let mut by_thread: HashMap<String, (SystemTime, Value)> = HashMap::new();
+    for (modified, thread, row) in rows {
+        match by_thread.get(&thread) {
+            Some((t, _)) if *t >= modified => {}
+            _ => {
+                by_thread.insert(thread, (modified, row));
+            }
+        }
+    }
+    let mut out: Vec<Value> = by_thread.into_values().map(|(_, row)| row).collect();
+    out.sort_by(|a, b| b["stamp"].as_str().cmp(&a["stamp"].as_str()));
+    for r in &mut out {
+        if let Some(obj) = r.as_object_mut() {
+            obj.remove("stamp");
+        }
+    }
+    out
+}
+
+fn history_messages(path: &Path) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut tools: HashMap<String, usize> = HashMap::new();
+    let Ok(file) = std::fs::File::open(path) else {
+        return out;
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"] != "message" {
+            continue;
+        }
+        let m = &v["message"];
+        match m["role"].as_str().unwrap_or_default() {
+            "user" => {
+                let text = text_of(&m["content"]);
+                if !text.trim().is_empty() {
+                    out.push(json!({"role": "user", "text": text}));
+                }
+            }
+            "assistant" => {
+                let mut text = String::new();
+                let flush = |out: &mut Vec<Value>, text: &mut String| {
+                    if !text.trim().is_empty() {
+                        out.push(json!({"role": "assistant", "text": std::mem::take(text)}));
+                    } else {
+                        text.clear();
+                    }
+                };
+                match &m["content"] {
+                    Value::String(s) => out.push(json!({"role": "assistant", "text": s})),
+                    Value::Array(parts) => {
+                        for part in parts {
+                            match part["type"].as_str().unwrap_or_default() {
+                                "text" => {
+                                    if !text.is_empty() {
+                                        text.push('\n');
+                                    }
+                                    text.push_str(part["text"].as_str().unwrap_or_default());
+                                }
+                                "thinking" | "reasoning" => {
+                                    flush(&mut out, &mut text);
+                                    let t = part["thinking"]
+                                        .as_str()
+                                        .or_else(|| part["text"].as_str())
+                                        .unwrap_or_default();
+                                    if !t.trim().is_empty() {
+                                        out.push(json!({"role": "thinking", "text": t}));
+                                    }
+                                }
+                                "toolCall" => {
+                                    flush(&mut out, &mut text);
+                                    let a = &part["arguments"];
+                                    let hint = ["command", "path", "pattern", "query", "description"]
+                                        .iter()
+                                        .find_map(|k| a[*k].as_str())
+                                        .unwrap_or_default();
+                                    if let Some(id) = part["id"].as_str() {
+                                        tools.insert(id.to_string(), out.len());
+                                    }
+                                    out.push(json!({
+                                        "role": "tool",
+                                        "name": part["name"].as_str().unwrap_or("tool"),
+                                        "hint": hint,
+                                        "done": true,
+                                    }));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                flush(&mut out, &mut text);
+            }
+            "toolResult" => {
+                let text = text_of(&m["content"]);
+                let idx = m["toolCallId"]
+                    .as_str()
+                    .and_then(|id| tools.get(id).copied())
+                    .or_else(|| {
+                        out.iter()
+                            .rposition(|r| r["role"] == "tool" && r["done"] != true)
+                    });
+                if let Some(i) = idx {
+                    out[i]["done"] = json!(true);
+                    out[i]["failed"] = json!(m["isError"].as_bool().unwrap_or(false));
+                    if !text.is_empty() {
+                        out[i]["detail"] = json!(truncate(&text, 20_000));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        s.to_string()
+    } else {
+        let mut end = max.min(s.len());
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &s[..end])
+    }
+}
+
+fn list_dirs(path: &str, tx: &UnboundedSender<Value>) {
+    let base = if path.trim().is_empty() {
+        home()
+    } else if let Some(rest) = path.trim().strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(path)
+    };
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let base = if base.is_dir() { base } else { home() };
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&base) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                entries.push(json!({
+                    "name": name,
+                    "path": p.display().to_string(),
+                    "hidden": name.starts_with('.'),
+                }));
+                if entries.len() >= 500 {
+                    break;
+                }
+            }
+        }
+        entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        let parent = base.parent().map(|p| p.display().to_string());
+        let _ = tx.send(json!({
+            "type": "dirs",
+            "path": base.display().to_string(),
+            "parent": parent,
+            "entries": entries,
+        }));
+    });
+}
+
+fn rename_session(path: &Path, title: &str) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let mut out = String::new();
+    let mut wrote = false;
+    for line in text.lines() {
+        let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        if v["type"] == "title" {
+            v["title"] = json!(title);
+            wrote = true;
+        }
+        out.push_str(&v.to_string());
+        out.push('\n');
+    }
+    if !wrote {
+        out.insert_str(0, &format!("{}\n", json!({"type": "title", "title": title})));
+    }
+    std::fs::write(path, out)
+}
+
+fn trash_session(path: &Path) -> std::io::Result<()> {
+    let trash = home().join(".Trash");
+    let _ = std::fs::create_dir_all(&trash);
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session.jsonl");
+    let mut target = trash.join(name);
+    let mut n = 1;
+    while target.exists() {
+        target = trash.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    std::fs::rename(path, target)
+}
+
+const CUSTOM_VERSION_URL: &str =
+    "https://raw.githubusercontent.com/quangtiss/omp-custom/main/VERSION";
+
+fn installed_custom_version() -> String {
+    let p = home().join(".omp/agent/.omp-custom.json");
+    if let Ok(text) = std::fs::read_to_string(p) {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Some(ver) = v["version"].as_str().filter(|s| !s.is_empty()) {
+                return ver.to_string();
+            }
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let mut it = core.split('.');
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+fn check_update(tx: &UnboundedSender<Value>) {
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let current = installed_custom_version();
+        let latest = Command::new("curl")
+            .args(["-fsSL", "--max-time", "8", CUSTOM_VERSION_URL])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let available = latest
+            .as_deref()
+            .and_then(|l| Some(parse_version(l)? > parse_version(&current)?))
+            .unwrap_or(false);
+        let _ = tx.send(json!({
+            "type": "update",
+            "current": current,
+            "latest": latest,
+            "available": available,
+        }));
+    });
+}
+
+fn run_update(tx: &UnboundedSender<Value>) {
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let ok = Command::new("omp-custom-update")
+            .arg("--quiet")
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || Command::new("sh")
+                .args(["-c", "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        let _ = tx.send(json!({"type": "update_result", "ok": ok}));
+    });
+}
+
+fn omp_bin() -> String {
+    std::env::var("OMP_BIN").unwrap_or_else(|_| "omp".into())
+}
+
+fn make_token() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut bytes);
+    } else {
+        let t = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        bytes[..16].copy_from_slice(&t.to_le_bytes()[..16]);
+        bytes[0..4].copy_from_slice(&std::process::id().to_le_bytes());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn open_browser(url: &str) {
+    let url = url.to_string();
+    thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        let _ = Command::new("open").arg(&url).spawn();
+        #[cfg(target_os = "windows")]
+        let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _ = Command::new("xdg-open").arg(&url).spawn();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn history_rebuilds_text_thinking_and_tool_results() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-history-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"pondering"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls -la"}}]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","toolCallId":"c1","isError":false,"content":[{"type":"text","text":"total 0"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[1]["role"], "thinking");
+        assert_eq!(msgs[1]["text"], "pondering");
+        assert_eq!(msgs[2]["role"], "tool");
+        assert_eq!(msgs[2]["hint"], "ls -la");
+        assert_eq!(msgs[2]["detail"], "total 0");
+        assert_eq!(msgs[3]["text"], "done");
+    }
+
+    #[test]
+    fn version_comparison_accepts_prefixes() {
+        assert!(parse_version("v1.2.3") > parse_version("1.2.2"));
+        assert_eq!(parse_version("1.2.3-beta"), parse_version("1.2.3"));
+    }
+}

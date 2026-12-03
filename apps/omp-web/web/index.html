@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>omp</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="rail" id="rail" aria-label="Sessions">
+    <div class="rail-head">
+      <div class="brand"><span class="brand-mark" data-icon="hex"></span><span class="brand-name">omp</span><span class="brand-tag">web</span></div>
+      <button class="icon-btn" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" data-icon="panel-left"></button>
+    </div>
+    <button class="new-btn" id="newBtn" data-icon="plus"><span>New chat</span><kbd>Alt N</kbd></button>
+    <label class="search-box">
+      <span class="search-icon" data-icon="search"></span>
+      <input id="search" type="search" placeholder="Search sessions" autocomplete="off" aria-label="Search sessions">
+    </label>
+    <div class="rail-scroll" id="sessionList"></div>
+    <button class="conn" id="conn" type="button" title="Connection status">
+      <span class="dot" id="connDot"></span><span id="connText">connecting</span>
+    </button>
+  </aside>
+
+  <main class="main">
+    <div class="tabstrip" id="tabstrip" role="tablist" aria-label="Open chats"></div>
+
+    <header class="topbar">
+      <div class="top-left">
+        <button class="crumb-btn" id="folderBtn" title="Choose project folder (Alt O)">
+          <span class="crumb" id="crumb">Projects</span>
+          <span class="chev" data-icon="chevron-down"></span>
+        </button>
+        <span class="sep">/</span>
+        <div class="chat-title" id="chatTitle">New chat</div>
+        <button class="update-badge hidden" id="updateBadge" type="button" title="Update available"><span data-icon="refresh"></span><span id="updateText">Update</span></button>
+      </div>
+      <div class="top-right">
+        <button class="pill" id="modelBtn" title="Choose model (Alt K)"><span class="pill-icon" data-icon="cpu"></span><span id="modelText">default model</span><span class="chev" data-icon="chevron-down"></span></button>
+        <button class="pill subtle" id="effortBtn" title="Thinking effort"><span class="pill-icon" data-icon="brain"></span><span id="effortText">effort</span></button>
+        <span class="ctx" id="ctxText"></span>
+        <button class="icon-btn" id="refreshBtn" title="Refresh sessions (Alt R)" aria-label="Refresh sessions" data-icon="refresh"></button>
+        <button class="icon-btn" id="moreBtn" title="More" aria-label="More" aria-haspopup="menu" data-icon="more"></button>
+      </div>
+    </header>
+
+    <div class="transcript" id="transcript" tabindex="0" aria-label="Transcript">
+      <div class="empty" id="empty">
+        <div class="empty-mark" data-icon="hex"></div>
+        <h1>Bắt đầu chat với omp</h1>
+        <p>Hỏi về dự án, sửa code, chạy lệnh — tool call, kế hoạch và Markdown hiển thị trực tiếp tại đây.</p>
+        <div class="starters" id="starters"></div>
+      </div>
+    </div>
+    <button class="jump hidden" id="jump" type="button" title="Jump to latest"><span data-icon="arrow-down"></span> Latest</button>
+
+    <div class="composer-wrap">
+      <div class="queue" id="queue" aria-live="polite"></div>
+      <div class="composer" id="composer">
+        <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder"><span data-icon="folder"></span></button>
+        <textarea id="input" rows="1" placeholder="Ask omp anything…" spellcheck="false" aria-label="Message"></textarea>
+        <button class="composer-btn" id="slashBtn" type="button" title="Slash commands" aria-label="Slash commands"><span data-icon="terminal"></span></button>
+        <button class="stop hidden" id="stop" type="button" title="Stop" aria-label="Stop"><span data-icon="stop"></span></button>
+        <button class="send" id="send" type="button" title="Send" aria-label="Send"><span data-icon="arrow-up"></span></button>
+      </div>
+      <div class="hint"><span id="hintText">Enter to send · Shift+Enter newline</span><kbd id="busyHint"></kbd></div>
+    </div>
+  </main>
+
+  <aside class="activity" id="activity" aria-label="Activity">
+    <section>
+      <div class="side-title">Session</div>
+      <dl class="facts">
+        <dt>Folder</dt><dd id="factCwd">—</dd>
+        <dt>Model</dt><dd id="factModel">—</dd>
+        <dt>Context</dt><dd id="factCtx">—</dd>
+        <dt>State</dt><dd id="factState">—</dd>
+      </dl>
+      <div class="meter" aria-label="Context usage"><span id="meterFill"></span></div>
+    </section>
+    <section id="planSection" class="hidden">
+      <div class="side-title">Plan</div>
+      <div class="plan" id="plan"></div>
+    </section>
+    <section>
+      <div class="side-title">Activity <span id="activityCount" class="side-count"></span></div>
+      <div class="tools" id="tools"><span class="muted">No tools yet.</span></div>
+    </section>
+  </aside>
+</div>
+
+<div class="scrim hidden" id="scrim"></div>
+<div class="modal-root" id="modalRoot" aria-live="polite"></div>
+<div class="menu-root" id="menuRoot"></div>
+<div class="ghost" id="ghost" role="status" aria-live="polite"></div>
+
+<script src="/marked.min.js"></script>
+<script src="/purify.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

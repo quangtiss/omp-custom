@@ -1,0 +1,64 @@
+# omp-web
+
+Browser front end for `omp --mode rpc`. One Rust process serves the UI and
+bridges each browser tab to one `omp` child over WebSocket.
+
+## Run
+
+```sh
+cd apps/omp-web
+cargo run --release -- --port 8787 --cwd /Users/trustwowweb/Projects
+```
+
+The process prints a tokenized URL and opens the default browser. Options:
+
+- `--no-open` — print the URL without launching a browser
+- `--cwd <dir>` — folder new chats start in
+- `OMP_BIN=/path/to/omp` — override the omp binary
+
+Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
+
+## Features
+
+- multi-tab chats, tab strip, per-tab draft
+- session rail: search, archive group, rename, delete, resume/rebuild history
+- streaming assistant text and thinking blocks
+- tool cards with collapsible output, activity rail, plan/todo card
+- Markdown, GFM tables, code blocks with copy buttons
+- follow-up queue with remove, abort turn
+- model picker with search, thinking-effort picker
+- project folder browser (server-side directory listing)
+- slash-command palette from omp's advertised commands
+- settings: font size, rail widths, sidebar/activity visibility
+- update check (and update runner) against omp-custom's VERSION
+- browser notifications when a reply finishes in a hidden tab
+- native Be Vietnam Pro / Sono fonts
+
+## Shortcuts
+
+`Alt N` new chat · `Alt W` close tab · `Alt K` models · `Alt O` folder ·
+`Alt R` refresh sessions · `Alt ,` settings · `Alt /` slash commands ·
+`Esc` close overlay.
+
+Browser-reserved shortcuts such as Cmd+T cannot be captured by a page, so the
+web build uses Alt. Native app shortcuts remain documented in
+`apps/omp-fission`.
+
+## Limits
+
+- Browser tabs each keep their own omp child; closing the tab kills it.
+- Native integrations (global shortcuts, tray, menu bar, always-on notifications)
+  are not available in a browser. Everything project-related still runs through
+  omp with the user's filesystem permissions.
+- Session archive and drafts live in `localStorage`; omp session files remain the
+  source of truth for transcripts.
+
+## Measure
+
+```sh
+ps -o rss,command -p $(pgrep -f 'omp-web --port')
+pgrep -P $(pgrep -f 'omp-web --port') | xargs -n1 ps -o rss,command -p
+```
+
+The server is a few MB; the omp child per open chat dominates memory. Chrome's
+tab itself was ~62 MB in the migration test.

@@ -7,3 +7,4 @@ apps/omp-fission/dist/
 dist/
 *.app
 __pycache__/
+apps/omp-web/target/
