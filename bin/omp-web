@@ -1,0 +1,271 @@
+#!/usr/bin/env sh
+# Manage local omp-web instances.
+#
+#   omp-web                 start (if needed) and open the default instance
+#   omp-web start [--port N] [--cwd DIR] [--no-open]
+#   omp-web new             start another instance on the next free port
+#   omp-web open [PORT]     open an existing instance
+#   omp-web status          list running instances, chats, and URLs
+#   omp-web stop [PORT|all] stop one instance (default: default port) or all
+#   omp-web restart [PORT]  stop then start
+#   omp-web logs [PORT]     tail the instance log
+#   omp-web help
+set -eu
+
+STATE_DIR="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
+DEFAULT_PORT="${OMP_WEB_PORT:-8787}"
+mkdir -p "$STATE_DIR"
+
+find_bin() {
+  if [ -n "${OMP_WEB_BIN:-}" ] && [ -x "$OMP_WEB_BIN" ]; then
+    printf '%s\n' "$OMP_WEB_BIN"
+    return 0
+  fi
+  if [ -x "$HOME/.local/bin/omp-web-server" ]; then
+    printf '%s\n' "$HOME/.local/bin/omp-web-server"
+    return 0
+  fi
+  if [ -x "$HOME/Projects/omp-custom/apps/omp-web/target/release/omp-web" ]; then
+    printf '%s\n' "$HOME/Projects/omp-custom/apps/omp-web/target/release/omp-web"
+    return 0
+  fi
+  # Running the wrapper directly from a checkout.
+  here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  for p in "$here/../apps/omp-web/target/release/omp-web" "$here/omp-web" "./target/release/omp-web"; do
+    if [ -x "$p" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  echo "omp-web server binary not found. Build it first:" >&2
+  echo "  cd apps/omp-web && cargo build --release" >&2
+  echo "or set OMP_WEB_BIN=/path/to/omp-web" >&2
+  return 1
+}
+
+state_file() { printf '%s/%s.state\n' "$STATE_DIR" "$1"; }
+log_file() { printf '%s/%s.log\n' "$STATE_DIR" "$1"; }
+
+read_state() {
+  f=$(state_file "$1")
+  [ -f "$f" ] || return 1
+  pid=$(sed -n 's/^pid=//p' "$f" | head -n 1)
+  url=$(sed -n 's/^url=//p' "$f" | head -n 1)
+  cwd=$(sed -n 's/^cwd=//p' "$f" | head -n 1)
+  started=$(sed -n 's/^started=//p' "$f" | head -n 1)
+  [ -n "$pid" ] && [ -n "$url" ] || return 1
+}
+
+alive() {
+  pid=$1
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 1 "${url:-http://127.0.0.1:$DEFAULT_PORT/}" >/dev/null 2>&1
+  fi
+}
+
+open_url() {
+  url=$1
+  case "$(uname -s 2>/dev/null || echo unknown)" in
+    Darwin) open "$url" >/dev/null 2>&1 & ;;
+    Linux) xdg-open "$url" >/dev/null 2>&1 & ;;
+    *) printf '%s\n' "$url" ;;
+  esac
+}
+
+is_free_port() {
+  port=$1
+  [ -f "$(state_file "$port")" ] && return 1
+  if command -v nc >/dev/null 2>&1; then
+    nc -z 127.0.0.1 "$port" >/dev/null 2>&1 && return 1
+  fi
+  return 0
+}
+
+wait_url() {
+  port=$1
+  log=$(log_file "$port")
+  i=0
+  while [ "$i" -lt 80 ]; do
+    if [ -f "$log" ]; then
+      url=$(grep -o 'OMP_WEB_URL=http://[^ ]*' "$log" | tail -n 1 | sed 's/^OMP_WEB_URL=//')
+      [ -n "$url" ] && { printf '%s\n' "$url"; return 0; }
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+start_instance() {
+  port=$1
+  cwd=$2
+  do_open=$3
+  existing_url=''
+  if read_state "$port"; then
+    if alive "$pid"; then
+      if [ "$do_open" = 1 ]; then open_url "$url"; fi
+      return 0
+    fi
+    rm -f "$(state_file "$port")"
+  fi
+  if ! is_free_port "$port"; then
+    echo "Port $port is already in use and is not managed by omp-web." >&2
+    echo "Stop the other process or run: omp-web new" >&2
+    return 1
+  fi
+  bin=$(find_bin)
+  log=$(log_file "$port")
+  : > "$log"
+  ( cd "$cwd" && nohup "$bin" --port "$port" --no-open --cwd "$cwd" >>"$log" 2>&1 & echo $! >"$STATE_DIR/$port.pid" )
+  pid=$(cat "$STATE_DIR/$port.pid")
+  rm -f "$STATE_DIR/$port.pid"
+  if url=$(wait_url "$port"); then
+    {
+      printf 'pid=%s\n' "$pid"
+      printf 'port=%s\n' "$port"
+      printf 'url=%s\n' "$url"
+      printf 'cwd=%s\n' "$cwd"
+      printf 'started=%s\n' "$(date +%s)"
+    } > "$(state_file "$port")"
+    printf 'started omp-web on port %s (pid %s)\n' "$port" "$pid"
+    if [ "$do_open" = 1 ]; then open_url "$url"; else printf '%s\n' "$url"; fi
+  else
+    echo "omp-web failed to start; see $log" >&2
+    kill "$pid" 2>/dev/null || true
+    return 1
+  fi
+}
+
+cmd_status() {
+  any=0
+  printf '%-6s %-7s %-6s %-22s %s\n' PORT PID CHATS FOLDER URL
+  for f in "$STATE_DIR"/*.state; do
+    [ -f "$f" ] || continue
+    port=$(basename "$f" .state)
+    if read_state "$port" && alive "$pid"; then
+      chats=$(pgrep -P "$pid" 2>/dev/null | wc -l | tr -d ' ')
+      printf '%-6s %-7s %-6s %-22s %s\n' "$port" "$pid" "${chats:-0}" "$(basename "$cwd")" "$url"
+      any=1
+    else
+      rm -f "$f"
+    fi
+  done
+  [ "$any" = 1 ] || echo "No running omp-web instances."
+}
+
+cmd_stop() {
+  target=${1:-$DEFAULT_PORT}
+  if [ "$target" = all ]; then
+    for f in "$STATE_DIR"/*.state; do
+      [ -f "$f" ] || continue
+      port=$(basename "$f" .state)
+      cmd_stop "$port"
+    done
+    return 0
+  fi
+  if read_state "$target"; then
+    if alive "$pid"; then
+      # The server owns one omp child per open chat; kill those first so a
+      # SIGTERM cannot leave orphaned omp processes behind.
+      for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+        kill "$child" 2>/dev/null || true
+      done
+      kill "$pid" 2>/dev/null || true
+      i=0
+      while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+      kill -9 "$pid" 2>/dev/null || true
+      echo "stopped omp-web on port $target (pid $pid)"
+    fi
+    rm -f "$(state_file "$target")"
+  else
+    echo "No omp-web state for port $target." >&2
+    return 1
+  fi
+}
+
+next_port() {
+  p=$DEFAULT_PORT
+  while ! is_free_port "$p"; do p=$((p + 1)); done
+  printf '%s\n' "$p"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: omp-web [command]
+
+  (none)                 start the default instance and open it
+  start [--port N] [--cwd DIR] [--no-open]
+  new                    start another instance on the next free port
+  open [PORT]            open a running instance
+  status                 list running instances and active chats
+  stop [PORT|all]        stop one instance or all
+  restart [PORT]         restart an instance
+  logs [PORT]            tail an instance log
+  help
+
+Environment:
+  OMP_WEB_PORT     default port (8787)
+  OMP_WEB_CWD      default working folder (current directory)
+  OMP_WEB_BIN      path to the server binary
+  OMP_WEB_STATE_DIR state/log directory (~/.local/share/omp-web)
+EOF
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift || true
+
+case "$cmd" in
+  ''|start)
+    port=$DEFAULT_PORT
+    cwd=${OMP_WEB_CWD:-$PWD}
+    do_open=1
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --port) port=$2; shift 2 ;;
+        --cwd) cwd=$2; shift 2 ;;
+        --no-open) do_open=0; shift ;;
+        *) break ;;
+      esac
+    done
+    start_instance "$port" "$cwd" "$do_open"
+    ;;
+  new)
+    port=$(next_port)
+    start_instance "$port" "${OMP_WEB_CWD:-$PWD}" 1
+    ;;
+  open)
+    port=${1:-$DEFAULT_PORT}
+    if read_state "$port" && alive "$pid"; then
+      open_url "$url"
+      printf '%s\n' "$url"
+    else
+      echo "No running omp-web on port $port; starting one." >&2
+      start_instance "$port" "${OMP_WEB_CWD:-$PWD}" 1
+    fi
+    ;;
+  status|list)
+    cmd_status
+    ;;
+  stop)
+    cmd_stop "${1:-$DEFAULT_PORT}"
+    ;;
+  restart)
+    port=${1:-$DEFAULT_PORT}
+    cmd_stop "$port" || true
+    start_instance "$port" "${OMP_WEB_CWD:-$PWD}" 1
+    ;;
+  logs)
+    port=${1:-$DEFAULT_PORT}
+    tail -n 80 -f "$(log_file "$port")"
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

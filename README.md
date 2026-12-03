@@ -48,8 +48,21 @@ cd apps/omp-web
 cargo run --release -- --port 8787 --cwd /Users/trustwowweb/Projects
 ```
 
-Lệnh in URL có token và mở browser. Bind chỉ loopback; đóng server bằng Ctrl+C.
-Chi tiết tính năng và shortcut: [apps/omp-web/README.md](apps/omp-web/README.md).
+`install.sh` đặt lệnh quản lý `omp-web` vào `~/.local/bin`:
+
+```sh
+omp-web                 # mở instance mặc định (tự start nếu chưa chạy)
+omp-web status          # port, pid, số chat đang mở, URL
+omp-web start --cwd /path/to/project
+omp-web new             # thêm một instance ở port kế tiếp
+omp-web open 8787       # mở lại instance đang chạy
+omp-web stop            # dừng instance mặc định
+omp-web stop all        # dừng tất cả
+omp-web logs            # xem log
+```
+
+Bind chỉ loopback; URL có token. Chi tiết tính năng và shortcut:
+[apps/omp-web/README.md](apps/omp-web/README.md).
 
 ## Cập nhật
 

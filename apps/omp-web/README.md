@@ -10,7 +10,19 @@ cd apps/omp-web
 cargo run --release -- --port 8787 --cwd /Users/trustwowweb/Projects
 ```
 
-The process prints a tokenized URL and opens the default browser. Options:
+Or use the installed manager (also copied by the repo installer):
+
+```sh
+omp-web                 # start if needed, then open
+omp-web status          # port, pid, active chats, URL
+omp-web start --cwd /path/to/project
+omp-web new             # another instance on the next free port
+omp-web open 8787
+omp-web stop [PORT|all]
+omp-web logs [PORT]
+```
+
+Direct server options:
 
 - `--no-open` — print the URL without launching a browser
 - `--cwd <dir>` — folder new chats start in
