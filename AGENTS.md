@@ -58,6 +58,19 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 | `VERSION` | version duy nhất của repo |
 | `.github/workflows/desktop.yml` | build artifact 4 target |
 
+## Không bao giờ đưa dữ liệu nhạy cảm lên repo
+
+- **Tuyệt đối không** commit/push: API key, token, mật khẩu, cookie, private key,
+  certificate, `.env`, `auth.json`, credential export, session/log có chứa secret,
+  hay screenshot/issue chứa thông tin riêng tư.
+- Repo này chỉ chứa config/extension/skill/theme/source. Đăng nhập provider nằm ngoài
+  repo (`omp auth export/import`, `~/.omp/agent/auth.json` — không copy vào đây).
+- Trước khi commit, rà `git diff --staged`; nếu nghi ngờ, chạy
+  `skillspector scan <path> --no-llm` hoặc `grep -rniE 'api[_-]?key|token|secret|password'`.
+- Nếu lỡ lộ secret: xoá khỏi file, **thu hồi/rotate key ngay**, rồi mới sửa lịch sử
+  git; không chỉ thêm commit xoá.
+- Không đưa secret vào log, lỗi, tên file, URL, hay nội dung thông báo update.
+
 ## Quy tắc cho agent
 
 1. Đọc `AGENTS.md` + `README.md` + `VERSIONS.md` trước khi sửa.
