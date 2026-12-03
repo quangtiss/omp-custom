@@ -83,6 +83,35 @@ try {
         Install-File $_.FullName (Join-Path $AgentDir $rel) $rel
     }
 
+    $Version = "unknown"
+    $VersionFile = Join-Path $RepoDir "VERSION"
+    if (Test-Path $VersionFile) {
+        $Version = (Get-Content $VersionFile -Raw).Trim()
+    }
+    $Stamp = @{
+        version      = $Version
+        commit       = ""
+        installed_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    } | ConvertTo-Json -Compress
+    Set-Content -Path (Join-Path $AgentDir ".omp-custom.json") -Value $Stamp -Encoding utf8
+    Write-Host "installed: .omp-custom.json (v$Version)"
+
+    if ($env:OMP_CUSTOM_DESKTOP -ne "0" -and $Version -ne "unknown") {
+        $Url = "https://github.com/quangtiss/omp-custom/releases/download/v$Version/omp-fission-windows-x64.zip"
+        $Dest = Join-Path $env:LOCALAPPDATA "omp-fission"
+        $Temp = Join-Path ([IO.Path]::GetTempPath()) ("omp-fission-" + [guid]::NewGuid().ToString("N") + ".zip")
+        try {
+            Invoke-WebRequest -UseBasicParsing $Url -OutFile $Temp
+            New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+            Expand-Archive -Path $Temp -DestinationPath $Dest -Force
+            Write-Host "installed: $Dest\omp-fission.exe (v$Version)"
+        } catch {
+            Write-Host "No desktop build for v$Version yet — skipped (config is installed)."
+        } finally {
+            Remove-Item -Force $Temp -ErrorAction SilentlyContinue
+        }
+    }
+
     if (Test-Path $BackupDir) {
         Write-Host "Previous files backed up to: $BackupDir"
     }

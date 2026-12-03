@@ -131,11 +131,85 @@ done
 
 chmod 600 "$AGENT_DIR/config.yml" "$AGENT_DIR/models.yml" 2>/dev/null || true
 
+# 4. CLI updater + install stamp (shared by the CLI and the desktop app).
+BIN_DIR="$HOME/.local/bin"
+mkdir -p "$BIN_DIR"
+if [ -d "$REPO_DIR/bin" ]; then
+  for f in "$REPO_DIR"/bin/*; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    cp "$f" "$BIN_DIR/$name"
+    chmod +x "$BIN_DIR/$name"
+    echo "installed: ~/.local/bin/$name"
+  done
+fi
+
+VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
+VERSION="${VERSION:-unknown}"
+COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+cat > "$AGENT_DIR/.omp-custom.json" <<EOF
+{"version":"$VERSION","commit":"$COMMIT","installed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+echo "installed: .omp-custom.json (v$VERSION)"
+
+# 4b. Desktop app (optional). Opt out with OMP_CUSTOM_DESKTOP=0.
+if [ "${OMP_CUSTOM_DESKTOP:-1}" != 0 ] && [ "$VERSION" != unknown ]; then
+  OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
+  ARCH="$(uname -m 2>/dev/null || echo unknown)"
+  RELEASE="https://github.com/quangtiss/omp-custom/releases/download/v$VERSION"
+  DESKTOP_URL=""
+  case "$OS_NAME/$ARCH" in
+    Darwin/arm64|Darwin/aarch64) DESKTOP_URL="$RELEASE/omp-fission-macos-arm64.zip" ;;
+    Darwin/x86_64) DESKTOP_URL="$RELEASE/omp-fission-macos-x64.zip" ;;
+    Linux/x86_64) DESKTOP_URL="$RELEASE/omp-fission-linux-x64.tar.gz" ;;
+  esac
+  if [ -n "$DESKTOP_URL" ]; then
+    TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-fission.XXXXXX")"
+    if fetch "$DESKTOP_URL" > "$TMP/pkg" 2>/dev/null; then
+      case "$OS_NAME" in
+        Darwin)
+          ditto -xk "$TMP/pkg" "$TMP" >/dev/null 2>&1 || true
+          if [ -d "$TMP/omp.app" ]; then
+            mkdir -p "$HOME/Applications"
+            rm -rf "$HOME/Applications/omp.app"
+            cp -R "$TMP/omp.app" "$HOME/Applications/"
+            echo "installed: ~/Applications/omp.app (v$VERSION)"
+          else
+            echo "Desktop archive không chứa omp.app — bỏ qua."
+          fi
+          ;;
+        Linux)
+          tar -xzf "$TMP/pkg" -C "$TMP"
+          if [ -f "$TMP/omp-fission" ]; then
+            install -m 755 "$TMP/omp-fission" "$BIN_DIR/omp-fission"
+            mkdir -p "$HOME/.local/share/applications"
+            cat > "$HOME/.local/share/applications/omp-fission.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=omp
+Comment=omp desktop UI
+Exec=$BIN_DIR/omp-fission
+Terminal=false
+Categories=Development;
+DESKTOP
+            echo "installed: ~/.local/bin/omp-fission (v$VERSION)"
+          else
+            echo "Desktop archive không chứa binary — bỏ qua."
+          fi
+          ;;
+      esac
+    else
+      echo "Chưa có bản desktop v$VERSION cho $OS_NAME/$ARCH — bỏ qua (config vẫn cài xong)."
+    fi
+    rm -rf "$TMP"
+  fi
+fi
+
 if [ -d "$BACKUP_DIR" ]; then
   echo "Bản cũ đã sao lưu tại: $BACKUP_DIR"
 fi
 
-# 4. CLI phụ thuộc. Bỏ qua bằng OMP_CUSTOM_SKIP_DEPS=1.
+# 5. CLI phụ thuộc. Bỏ qua bằng OMP_CUSTOM_SKIP_DEPS=1.
 if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
   if command -v rtk >/dev/null 2>&1; then
     echo "rtk: đã có ($(rtk --version 2>/dev/null | head -1))"
@@ -166,7 +240,7 @@ if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
   fi
 fi
 
-# 5. desktop-input: build từ repo, không phải dependency ngoài, nên không nằm trong cổng SKIP_DEPS.
+# 6. desktop-input: build từ repo, không phải dependency ngoài, nên không nằm trong cổng SKIP_DEPS.
 # Chỉ macOS, vì CGEvent và Vision không có trên Linux/Windows.
 if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -d "$REPO_DIR/tools/mac" ]; then
   if command -v swiftc >/dev/null 2>&1; then
