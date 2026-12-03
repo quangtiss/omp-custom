@@ -52,7 +52,47 @@ fn mono_family() -> &'static str {
     "Sono"
 }
 
-static FONTS: [fission::theme::PackagedFont; 4] = [
+static FONTS: [fission::theme::PackagedFont; 9] = [
+    fission::theme::PackagedFont {
+        family: "Be Vietnam Pro",
+        weight: 400,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/BeVietnamPro-Regular.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "Be Vietnam Pro",
+        weight: 500,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/BeVietnamPro-Medium.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "Be Vietnam Pro",
+        weight: 600,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/BeVietnamPro-SemiBold.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "Be Vietnam Pro",
+        weight: 700,
+        style: fission::theme::PackagedFontStyle::Normal,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/BeVietnamPro-Bold.ttf"),
+        axes: &[],
+    },
+    fission::theme::PackagedFont {
+        family: "Be Vietnam Pro",
+        weight: 400,
+        style: fission::theme::PackagedFontStyle::Italic,
+        format: "truetype",
+        data: include_bytes!("../Resources/Fonts/BeVietnamPro-Italic.ttf"),
+        axes: &[],
+    },
     fission::theme::PackagedFont {
         family: "Sono",
         weight: 400,
@@ -209,7 +249,7 @@ fn theme() -> Theme {
         xxxxl: 40.0,
     };
     let mut ty = TypographyTokens::default();
-    ty.font_family_sans = "Sono".into();
+    ty.font_family_sans = "Be Vietnam Pro".into();
     ty.font_family_mono = "Sono".into();
     ty.font_size_xs = 12.0;
     ty.font_size_sm = 14.0;
@@ -1062,8 +1102,8 @@ fission_component! {
                     Container(
                         // line_height takes points, not a multiplier: 13.5 * 1.5
                         Text(m.text.clone())
-                            .size(13.5)
-                            .line_height(20.25)
+                            .size(14.0)
+                            .line_height(21.0)
                             .typography(any_wrap())
                             .selectable(true),
                     )
@@ -1079,7 +1119,7 @@ fission_component! {
     } else if m.kind == 1 {
         HStack(spacing: 0.0, children: [
             Container(
-                Container(RichBody(m.text.clone()))
+                Container(RichBody(m.text.clone(), m.index))
                     .clip_overflow(true),
             )
                 .flex_grow(1.0)
@@ -2163,6 +2203,12 @@ fission_component! {
         let rename_path = state.renaming.clone();
         let context_ready = state.context_pct() > 0.0;
         let tools_recent = state.recent_tools();
+        let copied = tab.msgs.iter().enumerate().any(|(i, m)| {
+            m.kind == Kind::Assistant
+                && SelectionRegionController::new(WidgetId::explicit(&format!("omp.sel.{i}")))
+                    .selection(cx.view.runtime())
+                    .is_some_and(|s| !s.is_collapsed())
+        });
         // theme.css breakpoints: 1040px hides the activity rail, 720px stacks
         // the starters.
         let vw = cx.view.viewport_size().width;
@@ -2851,6 +2897,25 @@ fission_component! {
             } else {
                 EmptyWidget()
             },
+            if copied {
+                Container(
+                    HStack(spacing: 7.0, children: [
+                        Widget::from(
+                            Icon::svg(fission::icons::material::action::check_circle::regular())
+                                .size(14.0)
+                                .color(c(SUCCESS)),
+                        ),
+                        Text("Đã copy đoạn đã chọn").size(12.0).color(c(TEXT2)),
+                    ]),
+                )
+                .padding_directional([12.0, 12.0, 8.0, 8.0])
+                .border(ca(SUCCESS, 0.30), 1.0)
+                .border_radius(16.0)
+                .bg(c(ELEVATED))
+                .positioned(Some((vw - 190.0) / 2.0), None, None, Some(190.0))
+            } else {
+                EmptyWidget()
+            },
         ]),
     )
 }
@@ -2950,9 +3015,9 @@ mod rich_md {
     impl Style {
         fn body() -> Self {
             Self {
-                size: 13.5,
+                size: 14.0,
                 color: c(TEXT),
-                line_height: 21.0,
+                line_height: 22.0,
                 weight: None,
                 italic: false,
                 family: None,
@@ -3351,8 +3416,8 @@ mod rich_md {
                         _ => TableCellAlignment::None,
                     };
                     let mut style = Style::body();
-                    style.size = 12.5;
-                    style.line_height = 18.0;
+                    style.size = 13.0;
+                    style.line_height = 19.0;
                     if is_header {
                         style.weight = Some(700);
                         style.color = c(TEXT);
@@ -3516,14 +3581,19 @@ mod rich_md {
 
 fission_component! {
     pub RichBody<AppState> {
-        props { text: String }
+        props { text: String, index: usize }
     }
     view(m, _state, cx) {
         let copy = |s: &str| cx.bind(CopyText(s.to_string()), reduce!(copy_text));
+        let id = WidgetId::explicit(&format!("omp.sel.{}", m.index));
     } =>
-    // Each block owns its own selection. A single SelectionRegion spanning the
-    // answer made Fission copy from the union document (a table row could paste
-    // the whole table); independent blocks copy exactly the block the reader
-    // dragged through.
-    rich_md::render(&m.text, copy)
+    // One region per answer lets a drag span paragraphs, code and table rows;
+    // the shell copies the exact selected range as plain text on mouse-up.
+    Widget::from(SelectionRegion {
+        id: Some(id),
+        child: rich_md::render(&m.text, copy),
+        separator: "\n".into(),
+        controls: Default::default(),
+        excluded: false,
+    })
 }

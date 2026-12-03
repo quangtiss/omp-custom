@@ -3778,7 +3778,12 @@ fn handle_mouse_button(
                     .runtime_state
                     .selectable_text
                     .get(owner)
-                    .is_some_and(|state| state.anchor != state.caret);
+                    .is_some_and(|state| state.anchor != state.caret)
+                    || runtime
+                        .runtime_state
+                        .selectable_text
+                        .region_selection(owner)
+                        .is_some_and(|selection| !selection.is_collapsed());
                 if selected {
                     let modifiers = runtime.editing_convention.primary_shortcut_modifier();
                     let event = fission_key_down_event(KeyCode::Char('c'), modifiers, None);
