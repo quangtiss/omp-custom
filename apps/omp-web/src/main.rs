@@ -223,6 +223,14 @@ fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &Unbo
                 return;
             }
             let p = PathBuf::from(path);
+            let sid = session_id(&p);
+            if !sid.is_empty() && held_ids(std::slice::from_ref(&sid)).contains(&sid) {
+                let _ = tx.send(json!({
+                    "type": "error",
+                    "message": "Session này đang mở trong một omp khác. Đóng nó ở đó rồi mở lại để tránh tạo bản sao.",
+                }));
+                return;
+            }
             let cwd = session_cwd(&p);
             let title = session_title(&p).unwrap_or_else(|| "Untitled".into());
             let history = history_messages(&p);
@@ -868,6 +876,33 @@ fn trash_session(path: &Path) -> std::io::Result<()> {
         n += 1;
     }
     std::fs::rename(path, target)
+}
+
+fn session_id(path: &Path) -> String {
+    read_record(path, "session")
+        .and_then(|v| v["id"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn held_ids(ids: &[String]) -> Vec<String> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut cmd = Command::new(omp_bin());
+    cmd.arg("session").arg("lease").arg("--json").arg("--");
+    for id in ids {
+        cmd.arg(id);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    v["held"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 const CUSTOM_VERSION_URL: &str =
