@@ -292,6 +292,8 @@ struct Settings {
     last_folder: String,
     /// Last model omp reported; used to revive a chat whose model vanished.
     last_model: String,
+    /// Exact provider/id selector for the same model.
+    last_model_id: String,
 }
 
 impl Default for Settings {
@@ -303,6 +305,7 @@ impl Default for Settings {
             drafts: BTreeMap::new(),
             last_folder: String::new(),
             last_model: String::new(),
+            last_model_id: String::new(),
         }
     }
 }
@@ -860,6 +863,8 @@ struct Tab {
     pending: bool,
     scroll_to: Option<usize>,
     model: String,
+    /// Exact provider/id selector reported by omp (for --model on new chats).
+    model_id: String,
     effort: String,
     models: Vec<ModelRow>,
     /// In-flight model-picker request, sequence, last sent query, loading flag.
@@ -888,8 +893,10 @@ struct Tab {
 }
 
 impl Tab {
-    fn fresh(cwd: &str) -> Self {
-        let shared = spawn_omp(cwd, None, None);
+    /// A new chat starts on the same model as the chat the reader is in,
+    /// instead of falling back to whatever omp's config default happens to be.
+    fn fresh_with(cwd: &str, model: Option<&str>) -> Self {
+        let shared = spawn_omp(cwd, None, model);
         let tab = Self {
             shared,
             msgs: Vec::new(),
@@ -906,6 +913,7 @@ impl Tab {
             pending: true,
             scroll_to: None,
             model: String::new(),
+            model_id: String::new(),
             effort: String::new(),
             models: Vec::new(),
             models_req: String::new(),
@@ -947,6 +955,7 @@ impl Tab {
             pending: true,
             scroll_to: None,
             model: String::new(),
+            model_id: String::new(),
             effort: String::new(),
             models: Vec::new(),
             models_req: String::new(),
@@ -1064,7 +1073,10 @@ impl Default for AppState {
         };
         let rows = scan_sessions();
         let mut state = Self {
-            tabs: vec![Tab::fresh(&folder)],
+            tabs: vec![Tab::fresh_with(
+                &folder,
+                Some(settings.last_model_id.as_str()).filter(|m| !m.is_empty()),
+            )],
             active: 0,
             rows,
             collapsed: vec![ARCHIVED.to_string()],
@@ -1362,12 +1374,18 @@ impl AppState {
                     self.active = if i < self.active { self.active - 1 } else { self.active };
                 }
             }
+            let model = self
+                .tabs
+                .get(self.active)
+                .map(|t| t.model_id.clone())
+                .filter(|m| !m.is_empty())
+                .or_else(|| Some(self.settings.last_model_id.clone()).filter(|m| !m.is_empty()));
             self.folder = folder.clone();
             if self.settings.last_folder != folder {
                 self.settings.last_folder = folder.clone();
                 self.dirty = true;
             }
-            self.tabs.push(Tab::fresh(&folder));
+            self.tabs.push(Tab::fresh_with(&folder, model.as_deref()));
             self.active = self.tabs.len() - 1;
         }
         // Draft was stashed above (before the switch); show the new tab's own.
@@ -1380,6 +1398,7 @@ impl AppState {
     fn close_active(&mut self) {
         self.panel = None;
         self.anchor = None;
+        let keep_model = self.tabs[self.active].model_id.clone();
         let tab = &self.tabs[self.active];
         if !self.composer.is_empty() {
             if let Some(p) = tab.path.clone() {
@@ -1394,7 +1413,8 @@ impl AppState {
             self.settings.last_folder = folder.clone();
             self.dirty = true;
         }
-        self.tabs[self.active] = Tab::fresh(&folder);
+        self.tabs[self.active] =
+            Tab::fresh_with(&folder, Some(keep_model.as_str()).filter(|m| !m.is_empty()));
         self.composer.clear();
     }
 
@@ -1640,6 +1660,12 @@ fn ingest(tab: &mut Tab, rows: &mut Vec<Sess>, line: &str) {
                 let d = &v["data"];
                 if let Some(m) = d["model"]["name"].as_str() {
                     tab.model = m.to_string();
+                }
+                if let Some(id) = d["model"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    tab.model_id = match d["model"]["provider"].as_str().filter(|s| !s.is_empty()) {
+                        Some(provider) => format!("{provider}/{id}"),
+                        None => id.to_string(),
+                    };
                 }
                 if let Some(t) = d["thinkingLevel"].as_str() {
                     tab.effort = t.to_string();
@@ -2084,11 +2110,21 @@ fn poll(state: &mut AppState, _: Tick, cx: &mut ReducerContext<AppState>) {
             state.dirty = true;
         }
     }
+    if let Some(id) = state.tabs.iter().map(|t| t.model_id.clone()).find(|m| !m.is_empty()) {
+        if state.settings.last_model_id != id {
+            state.settings.last_model_id = id;
+            state.dirty = true;
+        }
+    }
     // A chat saved with a model that no longer exists exits before "ready"
     // (omp refuses to restore it in rpc mode). Revive it once with the last
     // model we know works so the transcript and the model picker stay usable.
     if state.tabs.iter().any(|t| t.needs_recovery) {
-        let fallback = state.settings.last_model.clone();
+        let fallback = if !state.settings.last_model_id.is_empty() {
+            state.settings.last_model_id.clone()
+        } else {
+            state.settings.last_model.clone()
+        };
         if !fallback.is_empty() {
             for i in 0..state.tabs.len() {
                 if !state.tabs[i].needs_recovery {
@@ -2440,8 +2476,10 @@ fn trash(state: &mut AppState, action: Trash, _: &mut ReducerContext<AppState>) 
             state.active = state.active.min(state.tabs.len() - 1);
         } else {
             let folder = state.folder.clone();
+            let model = state.tabs[0].model_id.clone();
             state.tabs[0].shared.kill();
-            state.tabs[0] = Tab::fresh(&folder);
+            state.tabs[0] =
+                Tab::fresh_with(&folder, Some(model.as_str()).filter(|m| !m.is_empty()));
         }
     }
     state.rows.retain(|r| r.path != path);

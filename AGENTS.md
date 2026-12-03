@@ -82,3 +82,6 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 6. Kiểm tra tối thiểu: `sh -n install.sh`, `cargo test` trong `apps/omp-fission`,
    `./scripts/build-fission.sh` (macOS) và dry-run installer với `HOME` tạm.
 7. Không sửa thay đổi chưa commit của người dùng; không push khi chưa được yêu cầu.
+8. Desktop **không được gọi model trực tiếp** và không dùng model thật để test UI;
+   dùng backend RPC giả. Chat mới kế thừa đúng model (`provider/id`) của chat hiện tại,
+   không tự chọn model khác hay bật tính năng gọi model phụ (job widget/caption).
