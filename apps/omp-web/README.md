@@ -40,11 +40,11 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 - scroll lock while replying plus a jump-to-latest button
 - tool cards with collapsible output, activity rail, plan/todo card
 - Markdown, GFM tables, code blocks with copy buttons
-- follow-up queue with remove, abort turn
-- model picker with search, thinking-effort picker
+- follow/steer queue with typed chips, remove, abort turn
+- provider-grouped model picker with context, price, text/vision and reasoning metadata
 - project folder browser (server-side directory listing)
-- slash-command palette from omp's advertised commands
-- settings: global font size (all UI text), rail widths, sidebar/activity visibility, completion sound
+- footer slash palette plus a searchable command center covering every command omp advertises
+- settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
 - update check (and update runner) against omp-custom's VERSION
 - browser notifications when a reply finishes in a hidden/inactive tab
 - completion chime with volume control and a test button in Settings

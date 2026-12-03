@@ -62,6 +62,7 @@
     collapsedFolders: [],
     drafts: {},
     lastFolder: '',
+    queueMode: 'followUp',
     sound: true,
     soundVolume: 0.9,
     shortcuts: {},
@@ -76,6 +77,8 @@
     prefs: loadPrefs(),
     models: [],
     modelQuery: '',
+    modelTotal: 0,
+    modelIndex: 0,
     update: null,
     updateChecked: false,
     dirs: null,
@@ -115,8 +118,22 @@
     app.classList.toggle('activity-hidden', !p.showActivity);
   }
 
-  const fmt = (n) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+  const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
   const basename = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '—';
+  const PROVIDER_COLORS = {
+    commandcode: '#8b7cff', omniroute: '#4fc3f7', openrouter: '#5fd0a0',
+    deepinfra: '#f0b866', openai: '#9aa7bb', anthropic: '#e8a687',
+    google: '#6fb2ff', deepseek: '#5b9dff', moonshot: '#b69cff',
+    mistral: '#ffad66', 'github-copilot': '#c4cddd', apple: '#a8b0c2',
+    qwen: '#7fd4c1', ollama: '#c4cddd', factory: '#ff8f70',
+  };
+  const providerTone = (provider) => PROVIDER_COLORS[String(provider || '').toLowerCase()] || '#8d99ad';
+  const fmtPrice = (n) => Number.isFinite(Number(n)) ? `$${Number(n).toFixed(2)}` : '';
+  const fmtCtx = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return '';
+    return v >= 1000000 ? `${(v / 1000000).toFixed(v % 1000000 ? 1 : 0)}M` : `${Math.round(v / 1000)}k`;
+  };
 
   function esc(text) {
     const d = document.createElement('div');
@@ -155,6 +172,16 @@
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
       this.todo = [];
       this.commands = [];
+      this.fast = false;
+      this.fastEnabled = false;
+      this.slow = false;
+      this.slowSupported = false;
+      this.autoCompaction = false;
+      this.autoRetry = false;
+      this.steeringMode = '';
+      this.followUpMode = '';
+      this.interruptMode = '';
+      this.goal = null;
       this.stick = true;
       this.scrollTop = 0;
       this.programmaticScroll = false;
@@ -181,6 +208,7 @@
         if (this.path) this.send({ type: 'resume', path: this.path });
         else this.send({ type: 'new', cwd: this.cwd });
         if (!S.updateChecked) { S.updateChecked = true; this.send({ type: 'update_check' }); }
+        this.send({ type: 'commands' });
         renderAll();
       };
       ws.onmessage = (e) => {
@@ -299,6 +327,16 @@
           if (v.modelId) this.modelId = v.modelId;
           if (Array.isArray(v.efforts)) this.efforts = v.efforts;
           if (v.effort) this.effort = v.effort;
+          if (typeof v.fast === 'boolean') this.fast = v.fast;
+          if (typeof v.fastEnabled === 'boolean') this.fastEnabled = v.fastEnabled;
+          if (typeof v.slow === 'boolean') this.slow = v.slow;
+          if (typeof v.slowSupported === 'boolean') this.slowSupported = v.slowSupported;
+          if (typeof v.autoCompaction === 'boolean') this.autoCompaction = v.autoCompaction;
+          if (typeof v.autoRetry === 'boolean') this.autoRetry = v.autoRetry;
+          if (v.steeringMode) this.steeringMode = v.steeringMode;
+          if (v.followUpMode) this.followUpMode = v.followUpMode;
+          if (v.interruptMode) this.interruptMode = v.interruptMode;
+          if ('goal' in v) this.goal = v.goal;
           this.tokens = Number(v.tokens) || 0;
           this.window = Number(v.window) || 0;
           if (Array.isArray(v.todo)) this.todo = v.todo;
@@ -330,6 +368,35 @@
           this.busy = true;
           this.done = false;
           renderAll();
+          break;
+        case 'commands':
+          this.commands = Array.isArray(v.commands) ? v.commands : [];
+          if (this === activeTab()) updateSlash();
+          if (this === activeTab() && S.modalKind === 'settings') renderSettingsCommands();
+          break;
+        case 'command_output':
+          if (v.text) this.addMsg({ role: 'command', text: String(v.text) });
+          break;
+        case 'prompt_local':
+          this.busy = false;
+          this.ready = true;
+          this.done = true;
+          renderAll();
+          break;
+        case 'prompt_failed':
+          this.busy = false;
+          this.addMsg({ role: 'notice', text: v.message || 'omp không chạy được lệnh này.' });
+          renderAll();
+          break;
+        case 'context_cleared':
+          this.msgs = [];
+          this.queue = { steering: [], followUp: [], liveSteered: 0 };
+          this.closeText();
+          if (this === activeTab()) renderTranscript();
+          ghost('Đã xoá context');
+          break;
+        case 'session_info_update':
+          if (v.title) { this.title = v.title; renderTabs(); renderHeader(); renderSessions(); }
           break;
         case 'message_start':
           if (v.message && v.message.role === 'assistant') {
@@ -445,6 +512,8 @@
           break;
         case 'models':
           S.models = Array.isArray(v.rows) ? v.rows : [];
+          S.modelTotal = Number(v.total) || S.models.length;
+          S.modelIndex = Math.min(S.modelIndex, Math.max(0, S.models.length - 1));
           renderModelList();
           break;
         case 'update':
@@ -650,6 +719,7 @@
     $('chatTitle').textContent = t.title || 'New chat';
     $('modelText').textContent = t.model || 'default model';
     $('modelBtn').title = t.modelId ? `${t.model} (${t.modelId})` : 'Choose model (Alt K)';
+    $('modelBtn').style.setProperty('--prov', providerTone((t.modelId || '').split('/')[0] || t.model));
     $('effortText').textContent = t.effort || 'effort';
     $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
     $('updateBadge').classList.toggle('hidden', !(S.update && S.update.available));
@@ -661,7 +731,7 @@
     $('factCtx').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '—';
     $('factState').textContent = t.busy ? 'running' : t.ready ? 'ready' : t.offline ? 'offline' : 'starting';
     $('liveStatus').classList.toggle('hidden', !t.busy);
-    $('liveText').textContent = 'replying';
+    $('liveText').textContent = t.busy ? 'replying' : '';
     const pct = t.window ? Math.min(100, Math.round((t.tokens / t.window) * 100)) : 0;
     $('meterFill').style.width = `${pct}%`;
     document.title = t.title && t.title !== 'New chat' ? `${t.title} · omp` : 'omp';
@@ -932,6 +1002,13 @@
       d.append(s, pre);
       return d;
     }
+    if (m.role === 'command') {
+      const box = document.createElement('div');
+      box.className = 'msg command';
+      box.innerHTML = `<div class="command-output"><div class="command-label"><span class="command-dot"></span>omp output</div><pre></pre></div>`;
+      box.querySelector('pre').textContent = m.text || '';
+      return box;
+    }
     const n = document.createElement('div');
     n.className = 'notice';
     n.textContent = m.text || '';
@@ -1087,6 +1164,8 @@
     $('composerFolder').title = t.cwd || 'Project folder';
     $('stop').classList.toggle('hidden', !t.busy);
     $('send').disabled = !t.ready;
+    $('composer').classList.toggle('busy', t.busy);
+    $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
     $('busyHint').textContent = t.busy ? 'omp đang chạy…' : '';
     $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
     renderQueue();
@@ -1099,20 +1178,26 @@
     const root = $('queue');
     root.textContent = '';
     if (!t) return;
-    const items = [...(t.queue.steering || []), ...(t.queue.followUp || [])];
-    for (const text of items) {
+    const items = [
+      ...(t.queue.steering || []).map((text) => ({ text, queue: 'steering' })),
+      ...(t.queue.followUp || []).map((text) => ({ text, queue: 'followUp' })),
+    ];
+    for (const item of items) {
       const chip = document.createElement('div');
-      chip.className = 'queue-chip';
+      chip.className = `queue-chip ${item.queue === 'steering' ? 'steering' : 'follow-up'}`;
+      const kind = document.createElement('span');
+      kind.className = 'queue-kind';
+      kind.textContent = item.queue === 'steering' ? 'steer' : 'next';
       const s = document.createElement('span');
-      s.textContent = text;
-      s.title = text;
+      s.textContent = item.text;
+      s.title = item.text;
       const x = document.createElement('button');
       x.type = 'button';
       x.title = 'Remove queued message';
       x.setAttribute('aria-label', 'Remove queued message');
       x.appendChild(svgEl('x'));
-      x.addEventListener('click', () => { t.send({ type: 'remove_queued', message: text }); });
-      chip.append(s, x);
+      x.addEventListener('click', () => { t.send({ type: 'remove_queued', message: item.text, queue: item.queue }); });
+      chip.append(kind, s, x);
       root.appendChild(chip);
     }
   }
@@ -1187,7 +1272,9 @@
     if (!t.ready) { ghost('omp đang khởi động…'); return; }
     ensureNotifyPermission();
     primeAudio();
-    if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
+    const payload = { type: 'prompt', text };
+    if (t.busy) payload.streamingBehavior = S.prefs.queueMode === 'steer' ? 'steer' : 'followUp';
+    if (!t.send(payload)) { ghost('Mất kết nối'); return; }
     t.addMsg({ role: 'user', text });
     t.busy = true;
     t.done = false;
@@ -1270,7 +1357,7 @@
     openModal({
       title: 'Delete session',
       small: true,
-      body: `<p>Delete <strong>${esc(s.title || 'this session')}</strong>?<br><span class="muted">The file is moved to ~/.Trash.</span></p>`,
+      body: `<p>Delete <strong>${esc(s.title || 'this session')}</strong>?<br><span class="muted">The file is moved to ~/.Trash.</span></p><p class="modal-key-hint"><kbd>Enter</kbd> delete · <kbd>Esc</kbd> cancel</p>`,
       footer: `<button class="btn" id="trashCancel">Cancel</button><button class="btn danger" id="trashOk">Delete</button>`,
       onMount: () => {
         $('trashCancel').onclick = closeModal;
@@ -1279,6 +1366,7 @@
           if (t) t.send({ type: 'trash', path: s.path });
           closeModal();
         };
+        $('trashOk').focus();
       },
     });
   }
@@ -1317,6 +1405,16 @@
       menu.appendChild(b);
     }
     root.appendChild(menu);
+    menu.tabIndex = -1;
+    const menuItems = [...menu.querySelectorAll('.menu-item')];
+    menuItems[0]?.focus();
+    menu.addEventListener('keydown', (e) => {
+      const i = menuItems.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); menuItems[Math.min(menuItems.length - 1, i + 1)]?.focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); menuItems[Math.max(0, i - 1)]?.focus(); }
+      else if (e.key === 'Home') { e.preventDefault(); menuItems[0]?.focus(); }
+      else if (e.key === 'End') { e.preventDefault(); menuItems[menuItems.length - 1]?.focus(); }
+    });
     S.menuAnchor = anchor;
     const r = anchor.getBoundingClientRect();
     menu.style.left = `${Math.min(r.left, innerWidth - menu.offsetWidth - 8)}px`;
@@ -1378,28 +1476,61 @@
     const t = activeTab();
     if (!t) return;
     const node = document.createElement('div');
-    node.innerHTML = `<div class="popover-head"><input id="modelSearch" type="search" placeholder="Search models" autocomplete="off"></div><div class="popover-list" id="modelList"></div>`;
-    openPopover($('modelBtn'), node);
+    node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
+    openPopover($('modelBtn'), node, 650);
     const search = $('modelSearch');
     let timer = 0;
+    S.modelIndex = 0;
     search.addEventListener('input', () => {
       clearTimeout(timer);
       timer = setTimeout(() => { S.modelQuery = search.value; t.send({ type: 'models', query: search.value }); }, 160);
+    });
+    search.addEventListener('keydown', (e) => {
+      const rows = S.models || [];
+      if (e.key === 'ArrowDown') { e.preventDefault(); S.modelIndex = Math.min(rows.length - 1, S.modelIndex + 1); renderModelList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); S.modelIndex = Math.max(0, S.modelIndex - 1); renderModelList(); }
+      else if (e.key === 'Enter' && rows[S.modelIndex]) { e.preventDefault(); selectModel(rows[S.modelIndex]); }
+      else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
     });
     S.modelQuery = '';
     t.send({ type: 'models', query: '' });
     renderModelList();
   }
 
+  function modelBadges(r) {
+    const badges = [];
+    const ctx = fmtCtx(r.contextWindow);
+    if (ctx) badges.push(`<span class="m-badge ctx">${esc(ctx)} ctx</span>`);
+    const input = Array.isArray(r.input) ? r.input : [];
+    if (input.includes('image')) badges.push('<span class="m-badge vision">Vision</span>');
+    else if (input.length) badges.push('<span class="m-badge">Text</span>');
+    if (r.reasoning === true) badges.push('<span class="m-badge reasoning">Reasoning</span>');
+    const cost = r.cost || {};
+    const pin = fmtPrice(cost.input), pout = fmtPrice(cost.output);
+    if (pin || pout) badges.push(`<span class="m-badge price">${esc(pin || '?')} / ${esc(pout || '?')} Mtok</span>`);
+    return badges.join('');
+  }
+
+  function selectModel(r) {
+    const tab = activeTab();
+    if (!tab) return;
+    tab.send({ type: 'model', provider: r.provider, modelId: r.id });
+    closePopover();
+    ghost(`Đang dùng ${r.name || r.id}`);
+  }
+
   function renderModelList() {
     const root = $('modelList');
     if (!root) return;
     const rows = S.models || [];
+    const total = S.modelTotal || rows.length;
+    const meta = $('modelMeta');
+    if (meta) meta.textContent = `${rows.length}${total > rows.length ? ` / ${total}` : ''} models · ↑↓ Enter`;
     root.textContent = '';
     if (!rows.length) {
       const d = document.createElement('div');
       d.className = 'empty-note';
-      d.textContent = 'No models';
+      d.textContent = 'No models match this search';
       root.appendChild(d);
       return;
     }
@@ -1410,32 +1541,24 @@
       if (!groups.has(p)) groups.set(p, []);
       groups.get(p).push(r);
     }
+    let index = 0;
     for (const [provider, list] of groups) {
       const h = document.createElement('div');
-      h.className = 'popover-group';
-      h.textContent = provider;
+      h.className = 'popover-group model-provider';
+      h.innerHTML = `<span class="provider-dot" style="--prov:${providerTone(provider)}"></span><span>${esc(provider)}</span><span class="provider-count">${list.length}</span>`;
       root.appendChild(h);
       for (const r of list) {
+        const i = index++;
         const b = document.createElement('button');
-        const current = (t && t.modelId && r.provider && r.id && t.modelId === `${r.provider}/${r.id}`) || r.current;
-        b.className = 'model-row' + (current ? ' current' : '');
         b.type = 'button';
-        const n = document.createElement('span');
-        n.className = 'm-name';
-        n.textContent = r.name || r.id || 'model';
-        const id = document.createElement('span');
-        id.className = 'm-id';
-        id.textContent = r.id || '';
-        b.append(n, id);
-        b.addEventListener('click', () => {
-          const tab = activeTab();
-          if (tab) tab.send({ type: 'model', provider: r.provider, modelId: r.id });
-          closePopover();
-          ghost(`Đang dùng ${r.name || r.id}`);
-        });
+        b.className = 'model-row' + (i === S.modelIndex ? ' active' : '') + (r.current ? ' current' : '');
+        b.style.setProperty('--prov', providerTone(provider));
+        b.innerHTML = `<span class="model-rail"></span><span class="model-main"><span class="model-top"><span class="m-name">${esc(r.name || r.id || 'model')}</span>${r.current ? '<span class="m-badge current">Current</span>' : ''}${(r.roles || []).map((x) => `<span class="m-badge role">${esc(x.label || x.role || '')}</span>`).join('')}</span><span class="m-idline"><span class="m-id">${esc(r.id || '')}</span><span class="m-provider">${esc(provider)}</span></span><span class="m-meta">${modelBadges(r)}</span></span><span class="model-check">${i === S.modelIndex ? icon('check') : ''}</span>`;
+        b.addEventListener('click', () => selectModel(r));
         root.appendChild(b);
       }
     }
+    root.querySelector('.model-row.active')?.scrollIntoView({ block: 'nearest' });
   }
 
   function openEffortPicker() {
@@ -1534,39 +1657,220 @@
 
   /* ── settings / update / shortcuts ───────────────────────────── */
 
+  function settingsTab(name) {
+    for (const b of document.querySelectorAll('[data-settings-tab]')) {
+      b.classList.toggle('active', b.dataset.settingsTab === name);
+      b.setAttribute('aria-selected', b.dataset.settingsTab === name ? 'true' : 'false');
+    }
+    for (const p of document.querySelectorAll('[data-settings-pane]')) {
+      p.classList.toggle('active', p.dataset.settingsPane === name);
+    }
+    document.querySelector('.settings-panes')?.scrollTo({ top: 0 });
+  }
+
+  function runSlash(name) {
+    closeModal();
+    input.value = `/${name}`;
+    const t = activeTab();
+    if (t) { t.draft = input.value; saveDraft(t); }
+    autosize();
+    input.focus();
+    sendPrompt();
+  }
+
+  function insertSlash(name, hint) {
+    closeModal();
+    input.value = `/${name}${hint ? ' ' : ''}`;
+    const t = activeTab();
+    if (t) { t.draft = input.value; saveDraft(t); }
+    autosize();
+    input.focus();
+  }
+
+  function settingsCommandRows(t) {
+    const q = ($('settingsCommandSearch')?.value || '').trim().toLowerCase();
+    const list = (t?.commands || []).filter((c) => [c.name, c.description, ...(c.aliases || [])].join(' ').toLowerCase().includes(q));
+    return list;
+  }
+
+  function renderSettingsCommands() {
+    const root = $('settingsCommands');
+    if (!root) return;
+    const t = activeTab();
+    const list = settingsCommandRows(t);
+    root.textContent = '';
+    if (!t?.commands?.length) {
+      root.innerHTML = '<div class="empty-note">Đang tải command catalog từ omp…</div>';
+      t?.send({ type: 'commands' });
+      return;
+    }
+    if (!list.length) {
+      root.innerHTML = '<div class="empty-note">Không có command khớp.</div>';
+      return;
+    }
+    let group = '';
+    for (const c of list) {
+      const g = COMMAND_GROUPS[c.source] || c.source || 'Commands';
+      if (g !== group) {
+        group = g;
+        const h = document.createElement('div');
+        h.className = 'settings-command-group';
+        h.textContent = g;
+        root.appendChild(h);
+      }
+      const row = document.createElement('div');
+      row.className = 'settings-command';
+      const hint = c.input?.hint ? ` ${c.input.hint}` : '';
+      row.innerHTML = `<div class="settings-command-main"><code>/${esc(c.name)}</code>${hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : ''}<span>${esc(c.description || '')}</span></div><button type="button" class="btn mini">${c.input?.hint ? 'Insert' : 'Run'}</button>`;
+      row.querySelector('button').addEventListener('click', () => c.input?.hint ? insertSlash(c.name, true) : runSlash(c.name));
+      root.appendChild(row);
+    }
+  }
+
   function openSettings() {
     const p = S.prefs;
+    const t = activeTab();
+    const commands = t?.commands || [];
+    const modelLabel = t?.model || 'No model yet';
+    const body = `
+      <div class="settings-shell">
+        <nav class="settings-nav" role="tablist" aria-label="Settings sections">
+          <button type="button" class="settings-nav-item active" data-settings-tab="agent" role="tab" aria-selected="true">Agent</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="appearance" role="tab" aria-selected="false">Appearance</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Commands</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="notifications" role="tab" aria-selected="false">Notifications</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" role="tab" aria-selected="false">Shortcuts</button>
+        </nav>
+        <div class="settings-panes">
+          <section class="settings-pane active" role="tabpanel" data-settings-pane="agent">
+            <div class="settings-hero">
+              <div class="settings-hero-mark">${icon('cpu')}</div>
+              <div class="grow"><div class="settings-eyebrow">Active model</div><div class="settings-model">${esc(modelLabel)}</div><div class="muted settings-sub">${esc(t?.modelId || 'The session model')}</div></div>
+              <button class="btn" id="settingsModel" type="button">Change model…</button>
+            </div>
+            <h3 class="settings-title">Reasoning effort</h3>
+            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${(t?.efforts?.length ? t.efforts : ['auto','off','low','medium','high']).map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>
+            <h3 class="settings-title">Runtime</h3>
+            <div class="settings-toggles">
+              <label class="settings-toggle"><span><strong>Fast mode</strong><small>Priority service tier${t?.fastEnabled ? '' : ' · unavailable for this model'}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
+              <label class="settings-toggle"><span><strong>Slow mode</strong><small>Low-priority lane${t?.slowSupported ? '' : ' · unavailable for this model'}</small></span><input id="setSlow" type="checkbox" ${t?.slow ? 'checked' : ''} ${t?.slowSupported ? '' : 'disabled'}></label>
+              <label class="settings-toggle"><span><strong>Auto-compaction</strong><small>Compact when context fills up</small></span><input id="setAutoCompaction" type="checkbox" ${t?.autoCompaction ? 'checked' : ''}></label>
+              <label class="settings-toggle"><span><strong>Auto-retry</strong><small>Retry transient provider failures</small></span><input id="setAutoRetry" type="checkbox" ${t?.autoRetry ? 'checked' : ''}></label>
+            </div>
+            <h3 class="settings-title">Queue</h3>
+            <div class="settings-field"><label for="setQueueMode">Tin nhắn mới khi omp đang chạy</label><select id="setQueueMode"><option value="followUp" ${p.queueMode !== 'steer' ? 'selected' : ''}>Follow-up — sau lượt hiện tại</option><option value="steer" ${p.queueMode === 'steer' ? 'selected' : ''}>Steer — chen vào giữa lượt</option></select><small>Enter khi đang chạy sẽ xếp theo lựa chọn này; chip trong composer cho phép xoá trước khi tới lượt.</small></div>
+            <h3 class="settings-title">Quick commands</h3>
+            <div class="settings-actions">
+              <button type="button" class="btn" data-cmd="compact">Compact context</button>
+              <button type="button" class="btn" data-cmd="context">Context usage</button>
+              <button type="button" class="btn" data-cmd="todo">Todo</button>
+              <button type="button" class="btn" data-cmd="usage">Usage</button>
+              <button type="button" class="btn" data-cmd="retry">Retry last turn</button>
+              <button type="button" class="btn" data-cmd="export">Export HTML</button>
+              <button type="button" class="btn danger" id="setClearContext">Clear context</button>
+            </div>
+            <p class="settings-hint">Các command có tham số sẽ được đưa vào composer để anh nhập tiếp.</p>
+          </section>
+
+          <section class="settings-pane" role="tabpanel" data-settings-pane="appearance">
+            <h3 class="settings-title">Density & layout</h3>
+            <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><output id="setFontVal">${Math.round(p.fontScale * 100)}%</output></div></div>
+            <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><output id="setRailVal">${p.railWidth}px</output></div></div>
+            <div class="field"><label>Activity rail width</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><output id="setActVal">${p.activityWidth}px</output></div></div>
+            <div class="settings-toggles">
+              <label class="settings-toggle"><span><strong>Session sidebar</strong><small>Folder groups and chat history</small></span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
+              <label class="settings-toggle"><span><strong>Activity rail</strong><small>Plan, context, tool activity</small></span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+            </div>
+            <h3 class="settings-title">Motion</h3>
+            <p class="settings-note">Hiệu ứng tôn trọng <code>prefers-reduced-motion</code>; không có animation nào là bắt buộc để hiểu trạng thái.</p>
+          </section>
+
+          <section class="settings-pane" role="tabpanel" data-settings-pane="commands">
+            <div class="settings-command-head"><div><h3 class="settings-title">omp commands</h3><p class="settings-hint">Chạy mọi slash command của omp từ đây, không cần mở CLI.</p></div><button type="button" class="btn mini" id="settingsRefreshCommands">Refresh</button></div>
+            <div class="settings-search">${icon('search')}<input id="settingsCommandSearch" type="search" placeholder="Search commands and capabilities" autocomplete="off" aria-label="Search commands"></div>
+            <div id="settingsCommands" class="settings-commands"></div>
+          </section>
+
+          <section class="settings-pane" role="tabpanel" data-settings-pane="notifications">
+            <h3 class="settings-title">Completion feedback</h3>
+            <label class="settings-toggle"><span><strong>Completion sound</strong><small>Chime when a turn finishes</small></span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
+            <div class="field"><label>Volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><output id="setVolVal">${Math.round(p.soundVolume * 100)}%</output></div></div>
+            <button class="btn" id="testSound" type="button">Test sound</button>
+            <h3 class="settings-title">Desktop notifications</h3>
+            <div class="settings-field"><span class="muted" id="notifyState">Checking…</span><button class="btn mini" id="enableNotify" type="button">Enable</button></div>
+            <p class="settings-note">Notification chỉ hiện khi tab đang ẩn; nội dung không chứa transcript.</p>
+          </section>
+
+          <section class="settings-pane" role="tabpanel" data-settings-pane="shortcuts">
+            <h3 class="settings-title">Global</h3>
+            <div class="shortcut-grid">
+              <div><span>New chat</span><kbd>Alt N</kbd></div><div><span>Close tab</span><kbd>Alt W</kbd></div>
+              <div><span>Choose model</span><kbd>Alt K</kbd></div><div><span>Choose folder</span><kbd>Alt O</kbd></div>
+              <div><span>Refresh sessions</span><kbd>Alt R</kbd></div><div><span>Settings</span><kbd>Alt ,</kbd></div>
+              <div><span>Slash commands</span><kbd>Alt /</kbd></div><div><span>Shortcut help</span><kbd>?</kbd></div>
+            </div>
+            <h3 class="settings-title">Dialogs & composer</h3>
+            <div class="shortcut-grid">
+              <div><span>Confirm delete</span><kbd>Enter</kbd></div><div><span>Cancel dialog</span><kbd>Esc</kbd></div>
+              <div><span>Send</span><kbd>Enter</kbd></div><div><span>New line</span><kbd>Shift Enter</kbd></div>
+              <div><span>Pick command</span><kbd>↑ ↓ Enter</kbd></div><div><span>Fill command</span><kbd>Tab</kbd></div>
+            </div>
+            <p class="settings-hint">Cmd+T và Cmd+W do trình duyệt giữ; bản web dùng Alt để không đụng phím hệ thống.</p>
+          </section>
+        </div>
+      </div>`;
     openModal({
       title: 'Settings',
-      body: `
-        <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><span id="setFontVal">${Math.round(p.fontScale * 100)}%</span></div></div>
-        <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><span id="setRailVal">${p.railWidth}px</span></div></div>
-        <div class="field"><label>Activity rail width</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><span id="setActVal">${p.activityWidth}px</span></div></div>
-        <label class="toggle"><span>Show session sidebar</span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
-        <label class="toggle"><span>Show activity rail</span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
-        <label class="toggle"><span>Completion sound</span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
-        <div class="field" style="margin-top:12px"><label>Sound volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><span id="setVolVal">${Math.round(p.soundVolume * 100)}%</span></div></div>
-        <div class="row" style="margin-bottom:12px"><button class="btn" id="testSound" type="button">Test sound</button><span class="muted" style="font-size:calc(11px * var(--font-scale))">Play a chime now</span></div>
-        <div class="field"><label>Desktop notifications</label><div class="row"><span class="muted" id="notifyState" style="font-size:calc(11px * var(--font-scale))"></span><button class="btn" id="enableNotify" type="button" style="margin-left:auto">Enable</button></div></div>
-        <p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
-      footer: `<button class="btn" id="setReset">Reset</button><button class="btn primary" id="setDone">Done</button>`,
+      kind: 'settings',
+      body,
+      footer: `<span class="settings-foot-note">Thay đổi được lưu tự động</span><button class="btn" id="setReset">Reset appearance</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
+        document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => settingsTab(b.dataset.settingsTab)));
         const update = () => {
-          p.fontScale = Number($('setFont').value);
+          const font = $('setFont'); if (!font) return;
+          p.fontScale = Number(font.value);
           p.railWidth = Number($('setRail').value);
           p.activityWidth = Number($('setAct').value);
           p.showRail = $('setShowRail').checked;
           p.showActivity = $('setShowAct').checked;
-          p.sound = $('setSound').checked;
-          p.soundVolume = Number($('setVol').value);
+          if ($('setSound')) p.sound = $('setSound').checked;
+          if ($('setVol')) p.soundVolume = Number($('setVol').value);
           $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
           $('setRailVal').textContent = `${p.railWidth}px`;
           $('setActVal').textContent = `${p.activityWidth}px`;
-          $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
+          if ($('setVolVal')) $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
           applyPrefs(); savePrefs();
         };
-        ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id).addEventListener('input', update));
-        ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id).addEventListener('change', update));
+        ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
+        ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
+        $('settingsModel').onclick = () => { closeModal(); setTimeout(openModelPicker, 0); };
+        $('setEffort').onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(`Effort: ${e.target.value}`); };
+        $('setQueueMode').onchange = (e) => { p.queueMode = e.target.value; savePrefs(); ghost(e.target.value === 'steer' ? 'Queue: steer' : 'Queue: follow-up'); };
+        const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
+          if (!t) return;
+          t.send({ type: 'agent_setting', key, value: e.target.checked });
+          ghost(`${key.replace('_', ' ')}: ${e.target.checked ? 'on' : 'off'}`);
+        });
+        agentToggle('setFast', 'fast');
+        agentToggle('setSlow', 'slow');
+        agentToggle('setAutoCompaction', 'auto_compaction');
+        agentToggle('setAutoRetry', 'auto_retry');
+        document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runSlash(b.dataset.cmd)));
+        $('setClearContext').onclick = () => {
+          closeModal();
+          openModal({
+            title: 'Clear context',
+            kind: 'clear-context',
+            small: true,
+            body: '<p>Xoá toàn bộ ngữ cảnh hội thoại hiện tại? Transcript trên đĩa vẫn được giữ.</p><p class="muted">Press Enter to confirm · Esc to cancel</p>',
+            footer: '<button class="btn" id="clearCancel">Cancel</button><button class="btn danger" id="clearOk">Clear context</button>',
+            onMount: () => {
+              $('clearCancel').onclick = closeModal;
+              $('clearOk').onclick = () => { const tab = activeTab(); if (tab) tab.send({ type: 'clear_context' }); closeModal(); };
+              $('clearOk').focus();
+            },
+          });
+        };
         $('testSound').onclick = () => playDoneSound(true);
         $('enableNotify').onclick = async () => {
           if (!('Notification' in window)) return;
@@ -1576,10 +1880,12 @@
         renderNotifyState();
         $('setReset').onclick = () => {
           p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
-          p.sound = true; p.soundVolume = 0.9;
-          savePrefs(); applyPrefs(); closeModal(); openSettings();
+          savePrefs(); applyPrefs(); settingsTab('appearance'); openSettings();
         };
         $('setDone').onclick = closeModal;
+        $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost('Đang tải command catalog…'); });
+        $('settingsCommandSearch')?.addEventListener('input', renderSettingsCommands);
+        renderSettingsCommands();
       },
     });
   }
@@ -1657,7 +1963,7 @@
     S.modalKind = kind || title;
     $('scrim').classList.remove('hidden');
     const root = $('modalRoot');
-    root.innerHTML = `<div class="modal-wrap"><div class="modal${small ? ' small' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
+    root.innerHTML = `<div class="modal-wrap"><div class="modal${small ? ' small' : ''}${kind === 'settings' ? ' settings' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
       <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" id="modalX" type="button" aria-label="Close">${icon('x')}</button></div>
       <div class="modal-body">${body}</div>${footer ? `<div class="modal-foot">${footer}</div>` : ''}
     </div></div>`;
@@ -1668,7 +1974,9 @@
     if (onMount) onMount();
     const rootEl = root.querySelector('.modal');
     if (rootEl && !rootEl.contains(document.activeElement)) {
-      const first = rootEl.querySelector('input:not([type="hidden"]), textarea, select, button');
+      const first = kind === 'settings'
+        ? rootEl.querySelector('.settings-nav-item.active')
+        : rootEl.querySelector('input:not([type="hidden"]), textarea, select, button');
       (first || rootEl).focus();
     }
   }
@@ -1692,34 +2000,73 @@
 
   /* ── slash commands ──────────────────────────────────────────── */
 
+  const COMMAND_GROUPS = { builtin: 'Core', skill: 'Skills', extension: 'Extensions', custom: 'Project', file: 'Files', mcp_prompt: 'MCP prompts' };
+  function slashMatches(t, q) {
+    return (t.commands || []).filter((c) => {
+      const hay = [c.name, c.description, ...(c.aliases || [])].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
   function updateSlash() {
     const t = activeTab();
     if (!t) return;
     const value = input.value;
     const m = /^\/([^\s]*)$/.exec(value);
     if (!m) { closeSlash(); return; }
+    if (!t.commands.length) t.send({ type: 'commands' });
     const q = m[1].toLowerCase();
-    const list = (t.commands || []).filter((c) => (c.name || '').toLowerCase().includes(q));
-    if (!list.length) { closeSlash(); return; }
+    const list = slashMatches(t, q);
     S.slashOpen = true;
-    S.slashIndex = Math.min(S.slashIndex, list.length - 1);
+    S.slashIndex = Math.min(S.slashIndex, Math.max(0, list.length - 1));
     let palette = document.querySelector('.command-palette');
     if (!palette) {
       palette = document.createElement('div');
       palette.className = 'command-palette';
       palette.setAttribute('role', 'listbox');
+      palette.setAttribute('aria-label', 'Slash commands');
       document.querySelector('.composer-wrap').appendChild(palette);
     }
     palette.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'command-head';
+    head.innerHTML = `<span>Slash commands</span><span>${list.length}${t.commands.length > list.length ? ` / ${t.commands.length}` : ''}</span>`;
+    palette.appendChild(head);
+    if (!list.length) {
+      const d = document.createElement('div');
+      d.className = 'empty-note';
+      d.textContent = t.commands.length ? 'No commands match' : 'Loading commands…';
+      palette.appendChild(d);
+    }
+    let rendered = 0;
+    let lastGroup = '';
     list.forEach((c, i) => {
+      const group = COMMAND_GROUPS[c.source] || c.source || 'Commands';
+      if (group !== lastGroup) {
+        lastGroup = group;
+        const h = document.createElement('div');
+        h.className = 'command-group';
+        h.textContent = group;
+        palette.appendChild(h);
+      }
       const b = document.createElement('button');
       b.className = 'command-row' + (i === S.slashIndex ? ' active' : '');
       b.type = 'button';
       b.setAttribute('role', 'option');
-      b.innerHTML = `<span class="cmd">/${esc(c.name)}</span><span class="desc">${esc(c.description || '')}</span>`;
-      b.addEventListener('mousedown', (e) => { e.preventDefault(); pickCommand(c.name); });
+      b.setAttribute('aria-selected', i === S.slashIndex ? 'true' : 'false');
+      const hint = (c.input && c.input.hint) ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
+      b.innerHTML = `<span class="cmd">/${esc(c.name)}</span>${hint}<span class="desc">${esc(c.description || '')}</span>${i === S.slashIndex ? '<span class="cmd-enter">↵</span>' : ''}`;
+      b.addEventListener('mousedown', (e) => { e.preventDefault(); pickCommand(c); });
       palette.appendChild(b);
+      rendered++;
     });
+    if (rendered) {
+      const foot = document.createElement('div');
+      foot.className = 'command-foot';
+      foot.innerHTML = '<span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Tab</kbd> fill</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span>';
+      palette.appendChild(foot);
+    }
+    palette.querySelector('.command-row.active')?.scrollIntoView({ block: 'nearest' });
   }
 
   function closeSlash() {
@@ -1727,13 +2074,18 @@
     document.querySelector('.command-palette')?.remove();
   }
 
-  function pickCommand(name) {
-    input.value = `/${name} `;
+  function pickCommand(c, run = true) {
+    const name = typeof c === 'string' ? c : c.name;
+    const needsInput = typeof c === 'object' && !!(c.input && c.input.hint);
+    input.value = `/${name}${needsInput ? ' ' : ''}`;
     const t = activeTab();
     if (t) { t.draft = input.value; saveDraft(t); }
     closeSlash();
     autosize();
     input.focus();
+    if (run && !needsInput) {
+      sendPrompt();
+    }
   }
 
   /* ── notifications ───────────────────────────────────────────── */
@@ -1835,10 +2187,11 @@
     if (S.slashOpen) {
       const t = activeTab();
       const m = /^\/([^\s]*)$/.exec(input.value);
-      const list = m ? (t?.commands || []).filter((c) => (c.name || '').toLowerCase().includes(m[1].toLowerCase())) : [];
+      const list = m ? slashMatches(t, m[1].toLowerCase()) : [];
       if (e.key === 'ArrowDown') { e.preventDefault(); S.slashIndex = Math.min(list.length - 1, S.slashIndex + 1); updateSlash(); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); S.slashIndex = Math.max(0, S.slashIndex - 1); updateSlash(); return; }
-      if ((e.key === 'Enter' || e.key === 'Tab') && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex].name); return; }
+      if (e.key === 'Tab' && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex], false); return; }
+      if (e.key === 'Enter' && list[S.slashIndex]) { e.preventDefault(); pickCommand(list[S.slashIndex], true); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return; }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1872,6 +2225,12 @@
       if (S.menu) { closeMenu(); return; }
       if (S.slashOpen) closeSlash();
       return;
+    }
+    if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !e.target?.isContentEditable) {
+        e.preventDefault(); openShortcuts(); return;
+      }
     }
     if (!e.altKey) return;
     const k = e.key.toLowerCase();

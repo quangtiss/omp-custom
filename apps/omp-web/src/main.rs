@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::SystemTime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -292,7 +292,10 @@ fn handle_command(
             let busy = s.busy;
             let mut msg = json!({"type": "prompt", "message": text});
             if busy {
-                msg["streamingBehavior"] = json!("followUp");
+                msg["streamingBehavior"] = json!(match v["streamingBehavior"].as_str() {
+                    Some("steer") => "steer",
+                    _ => "followUp",
+                });
             }
             s.rpc(msg);
             s.busy = true;
@@ -338,12 +341,40 @@ fn handle_command(
                 s.request_state();
             }
         }
+        "commands" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({"id": "commands", "type": "get_available_commands"}));
+            }
+        }
+        "agent_setting" => {
+            let Some(s) = session.as_mut() else { return };
+            let key = v["key"].as_str().unwrap_or_default();
+            let bool_value = v["value"].as_bool().unwrap_or(false);
+            let text_value = v["value"].as_str().unwrap_or_default();
+            let msg = match key {
+                "fast" => json!({"type": "set_fast_mode", "enabled": bool_value}),
+                "slow" => json!({"type": "set_slow_mode", "enabled": bool_value}),
+                "auto_compaction" => json!({"type": "set_auto_compaction", "enabled": bool_value}),
+                "auto_retry" => json!({"type": "set_auto_retry", "enabled": bool_value}),
+                "steering_mode" => json!({"type": "set_steering_mode", "mode": text_value}),
+                "follow_up_mode" => json!({"type": "set_follow_up_mode", "mode": text_value}),
+                "interrupt_mode" => json!({"type": "set_interrupt_mode", "mode": text_value}),
+                _ => return,
+            };
+            s.rpc(msg);
+            s.request_state();
+        }
+        "clear_context" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({"id": "clear", "type": "clear_context"}));
+            }
+        }
         "remove_queued" => {
             if let Some(s) = session.as_mut() {
                 s.rpc(json!({
                     "type": "remove_queued_message",
                     "message": v["message"].as_str().unwrap_or_default(),
-                    "queue": "followUp",
+                    "queue": if v["queue"].as_str() == Some("steering") { "steering" } else { "followUp" },
                 }));
             }
         }
@@ -549,6 +580,16 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 "tokens": d["contextUsage"]["tokens"].as_i64().unwrap_or(0),
                 "window": d["contextUsage"]["contextWindow"].as_i64().unwrap_or(0),
                 "effort": d["thinkingLevel"].as_str().unwrap_or_default(),
+                "fast": d["fastModeActive"].as_bool().unwrap_or(false),
+                "fastEnabled": d["fastModeEnabled"].as_bool().unwrap_or(false),
+                "slowSupported": d["slowModeSupported"].as_bool().unwrap_or(false),
+                "slow": d["slowModeEnabled"].as_bool().unwrap_or(false),
+                "autoCompaction": d["autoCompactionEnabled"].as_bool().unwrap_or(false),
+                "autoRetry": d["autoRetryEnabled"].as_bool().unwrap_or(false),
+                "steeringMode": d["steeringMode"].as_str().unwrap_or_default(),
+                "followUpMode": d["followUpMode"].as_str().unwrap_or_default(),
+                "interruptMode": d["interruptMode"].as_str().unwrap_or_default(),
+                "goal": d.get("goal").cloned().unwrap_or(Value::Null),
             });
             if let Some(levels) = d["thinkingLevels"].as_array() {
                 out["efforts"] = json!(levels);
@@ -562,9 +603,41 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(out);
         }
         "response" if v["command"] == "get_model_picker" => {
-            let rows = v["data"]["rows"].clone();
+            let rows = v["data"]["rows"]
+                .as_array()
+                .map(|rows| rows.iter().map(enrich_model_row).collect::<Vec<_>>())
+                .unwrap_or_default();
             let total = v["data"]["total"].clone();
             let _ = tx.send(json!({"type": "models", "rows": rows, "total": total}));
+        }
+        "response" if v["command"] == "get_available_commands" => {
+            let commands = v["data"]["commands"].clone();
+            let _ = tx.send(json!({"type": "commands", "commands": commands}));
+        }
+        "response" if v["command"] == "clear_context" => {
+            if v["success"] == true {
+                let _ = tx.send(json!({"type": "context_cleared", "dropped": v["data"]["droppedCount"].clone()}));
+                session.request_state();
+            } else {
+                let _ = tx.send(json!({"type": "error", "message": v["error"].as_str().unwrap_or("clear context failed")}));
+            }
+        }
+        "response" if v["command"] == "prompt" => {
+            if v["success"] != true {
+                session.busy = false;
+                let _ = tx.send(json!({
+                    "type": "prompt_failed",
+                    "message": v["error"].as_str().unwrap_or("prompt failed"),
+                }));
+                session.request_state();
+            } else if v["data"]["agentInvoked"] == false {
+                session.busy = false;
+                let _ = tx.send(json!({"type": "prompt_local"}));
+                session.request_state();
+            }
+        }
+        "command_output" => {
+            let _ = tx.send(v.clone());
         }
         "tool_execution_end" => {
             let _ = tx.send(v.clone());
@@ -580,6 +653,81 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(v);
         }
     }
+}
+
+// ── model catalog metadata ────────────────────────────────────────────
+// omp's picker rows carry no price/context/vision fields. Its catalog cache
+// already has them; read it once and attach the useful subset per row.
+
+static MODEL_CATALOG: LazyLock<HashMap<String, Value>> = LazyLock::new(|| {
+    let db = home().join(".omp/agent/models.db");
+    if !db.is_file() {
+        return HashMap::new();
+    }
+    let out = Command::new("sqlite3")
+        .arg("-json")
+        .arg(&db)
+        .arg("select provider_id as provider, value as model from model_cache, json_each(models);")
+        .output();
+    let Ok(out) = out else { return HashMap::new() };
+    if !out.status.success() {
+        return HashMap::new();
+    }
+    let Ok(rows) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    let Some(rows) = rows.as_array() else { return map };
+    for row in rows {
+        let Some(provider) = row["provider"].as_str() else { continue };
+        let parsed_storage;
+        let model = if row["model"].is_object() {
+            &row["model"]
+        } else if let Some(text) = row["model"].as_str() {
+            parsed_storage = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+            &parsed_storage
+        } else {
+            continue;
+        };
+        let Some(model) = model.as_object() else { continue };
+        let Some(id) = model.get("id").and_then(Value::as_str) else { continue };
+        let mut meta = serde_json::Map::new();
+        for key in ["contextWindow", "maxTokens", "cost", "input", "reasoning", "supportsComputerUse"] {
+            if let Some(v) = model.get(key) {
+                meta.insert(key.into(), v.clone());
+            }
+        }
+        if meta.is_empty() {
+            continue;
+        }
+        let meta = Value::Object(meta);
+        map.entry(format!("{provider}\0{id}")).or_insert_with(|| meta.clone());
+        map.entry(id.to_string()).or_insert(meta);
+    }
+    map
+});
+
+fn model_catalog() -> &'static HashMap<String, Value> { &MODEL_CATALOG }
+
+fn enrich_model_row(row: &Value) -> Value {
+    let Some(provider) = row["provider"].as_str() else { return row.clone() };
+    let Some(id) = row["id"].as_str() else { return row.clone() };
+    let catalog = model_catalog();
+    let Some(meta) = catalog
+        .get(&format!("{provider}\0{id}"))
+        .or_else(|| catalog.get(id))
+    else {
+        return row.clone();
+    };
+    let mut out = row.clone();
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(meta) = meta.as_object() {
+            for (k, v) in meta {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out
 }
 
 // ── sessions on disk ──────────────────────────────────────────────────
