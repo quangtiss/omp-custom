@@ -118,9 +118,12 @@ start_instance() {
   bin=$(find_bin)
   log=$(log_file "$port")
   : > "$log"
-  ( cd "$cwd" && nohup "$bin" --port "$port" --no-open --cwd "$cwd" >>"$log" 2>&1 & echo $! >"$STATE_DIR/$port.pid" )
-  pid=$(cat "$STATE_DIR/$port.pid")
-  rm -f "$STATE_DIR/$port.pid"
+  oldpwd=$PWD
+  [ -d "$cwd" ] || cwd=$HOME
+  cd "$cwd" || return 1
+  nohup "$bin" --port "$port" --no-open --cwd "$cwd" >>"$log" 2>&1 &
+  pid=$!
+  cd "$oldpwd"
   if url=$(wait_url "$port"); then
     {
       printf 'pid=%s\n' "$pid"
