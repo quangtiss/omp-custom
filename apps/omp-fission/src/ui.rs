@@ -11,7 +11,7 @@ use fission::theme::{
     ColorTokens, ComponentStateStyles, RadiusTokens, ResolvedComponentStyle, SpacingTokens, Theme,
     Tokens, TypographyTokens,
 };
-use fission::widgets::{MarkdownContent, Spacer, Spinner, SpinnerMotion};
+use fission::widgets::{Spacer, Spinner, SpinnerMotion};
 
 // ── palette (ui/theme.css) ─────────────────────────────────────────────
 
@@ -931,18 +931,33 @@ fission_component! {
     }
     view(p, state, cx) {
         let m = &state.tab().msgs[p.index];
+        let think_h = (cx.view.viewport_size().height * 0.55).clamp(180.0, 460.0);
     } =>
     if m.kind == Kind::Thinking {
         if m.text.trim().is_empty() {
             EmptyWidget()
         } else {
             Container(
-                Text(m.text.clone())
-                    .size(12.5)
-                    .color(c(TEXT2))
-                    .line_height(18.5)
-                    .typography(any_wrap())
-                    .selectable(true),
+                Scroll(
+                    id: WidgetId::explicit(&format!("omp.think.{}", p.index)),
+                    direction: FlexDirection::Column,
+                    show_scrollbar: true,
+                    height: Some(think_h),
+                    child: Column(children: [
+                        Text(m.text.clone())
+                            .size(12.5)
+                            .color(c(TEXT2))
+                            .line_height(18.5)
+                            .typography(any_wrap())
+                            .selectable(true),
+                        Scroll(
+                            id: WidgetId::explicit(&format!("omp.think.end.{}", p.index)),
+                            direction: FlexDirection::Column,
+                            height: Some(1.0),
+                            child: EmptyWidget(),
+                        ),
+                    ]),
+                ),
             )
             .padding_all(10.0)
             .bg(ca(PURPLE, 0.05))
@@ -999,6 +1014,7 @@ fission_component! {
     }
     view(m, _state, cx) {
         let tokens = &cx.view.env().theme.tokens;
+        let think_h = (cx.view.viewport_size().height * 0.55).clamp(180.0, 460.0);
     } =>
     if m.kind == 0 {
         HStack(spacing: 0.0, children: [
@@ -1029,7 +1045,7 @@ fission_component! {
     } else if m.kind == 1 {
         HStack(spacing: 0.0, children: [
             Container(
-                Container(Widget::from(MarkdownContent::new(soft_break_code(&m.text))))
+                Container(RichBody(m.text.clone()))
                     .clip_overflow(true),
             )
                 .flex_grow(1.0)
@@ -1108,12 +1124,26 @@ fission_component! {
             ),
             if m.expanded && !m.text.is_empty() {
                 Container(
-                    Text(m.text.clone())
-                        .size(12.5)
-                        .color(c(TEXT2))
-                        .line_height(18.5)
-                        .typography(any_wrap())
-                        .selectable(true),
+                    Scroll(
+                        id: WidgetId::explicit(&format!("omp.think.{}", m.index)),
+                        direction: FlexDirection::Column,
+                        show_scrollbar: true,
+                        height: Some(think_h),
+                        child: Column(children: [
+                            Text(m.text.clone())
+                                .size(12.5)
+                                .color(c(TEXT2))
+                                .line_height(18.5)
+                                .typography(any_wrap())
+                                .selectable(true),
+                            Scroll(
+                                id: WidgetId::explicit(&format!("omp.think.end.{}", m.index)),
+                                direction: FlexDirection::Column,
+                                height: Some(1.0),
+                                child: EmptyWidget(),
+                            ),
+                        ]),
+                    ),
                 )
                     .padding_directional([10.0, 12.0, 8.0, 12.0])
                     .border_start(ca(PURPLE, 0.45), 2.0)
@@ -1130,6 +1160,183 @@ fission_component! {
             .color(c(DIM))
             .typography(any_wrap())
             .selectable(true)
+    }
+}
+
+fission_component! {
+    pub PlanTask<AppState> {
+        props { content: String, status: String }
+    }
+    view(t, _state, cx) {
+    } =>
+    HStack(spacing: 7.0, children: [
+        Text(if t.status == "completed" || t.status == "abandoned" {
+            "✓"
+        } else if t.status == "in_progress" {
+            "◐"
+        } else {
+            "○"
+        })
+        .size(12.0)
+        .weight(700)
+        .color(if t.status == "completed" {
+            c(SUCCESS)
+        } else if t.status == "in_progress" {
+            c(ACCENT_BRIGHT)
+        } else if t.status == "abandoned" {
+            c(DIM)
+        } else {
+            c(MUTED)
+        }),
+        Text(t.content.clone())
+            .size(12.0)
+            .color(if t.status == "completed" || t.status == "abandoned" {
+                c(DIM)
+            } else {
+                c(TEXT2)
+            })
+            .max_lines(2)
+            .overflow(TextOverflow::Ellipsis)
+            .flex_grow(1.0),
+    ])
+}
+
+fission_component! {
+    pub PlanPhase<AppState> {
+        props { name: String, tasks: Vec<TodoItem> }
+    }
+    view(p, _state, cx) {
+    } =>
+    Column(gap: 5.0, children: [
+        if !p.name.is_empty() {
+            Text(p.name.clone())
+                .size(10.5)
+                .weight(600)
+                .color(c(MUTED))
+        } else {
+            EmptyWidget()
+        },
+        for (i, task) in p.tasks.iter().enumerate() {
+            PlanTask(task.content.clone(), task.status.clone(), key: i)
+        },
+    ])
+}
+
+fission_component! {
+    pub QueueRow<AppState> {
+        props { index: usize, text: String }
+    }
+    view(q, _state, cx) {
+    } =>
+    HStack(spacing: 7.0, children: [
+        Text(format!("{}", q.index + 1)).size(10.0).color(c(DIM)),
+        Text(q.text.clone())
+            .size(12.0)
+            .color(c(TEXT2))
+            .max_lines(1)
+            .overflow(TextOverflow::Ellipsis)
+            .flex_grow(1.0),
+        Button(
+            child: Widget::from(
+                Icon::svg(fission::icons::material::navigation::close::regular())
+                    .size(12.0)
+                    .color(c(DIM))
+                    .semantic_label("Remove queued message"),
+            ),
+            variant: ButtonVariant::Ghost,
+            style: Some(hover(ButtonStyleOverride {
+                replace_component_recipe: true,
+                background_fill: Some(Fill::Solid(Color::TRANSPARENT)),
+                text_color: Some(c(DIM)),
+                border: None,
+                corner_radius: Some(5.0),
+                width: Some(20.0),
+                height: Some(20.0),
+                padding: Some([0.0; 4]),
+                font_size: Some(11.0),
+                shadows: Some(Vec::new()),
+                ..Default::default()
+            }, hover_bg(), Some(c(TEXT)))),
+            motion: Some(ButtonMotion::HoverPressScale),
+            on_press: cx.bind(RemoveQueued(q.text.clone()), reduce!(remove_queued)),
+        ),
+    ])
+}
+
+fission_component! {
+    pub PlanPanel<AppState> {
+        props { }
+    }
+    view(_p, state, cx) {
+        let todo = state.tab().todo.clone();
+        let total: usize = todo.iter().map(|p| p.tasks.len()).sum();
+        let done: usize = todo
+            .iter()
+            .flat_map(|p| p.tasks.iter())
+            .filter(|t| t.status == "completed" || t.status == "abandoned")
+            .count();
+        let pane = (cx.view.viewport_size().height * 0.24).clamp(96.0, 220.0);
+    } =>
+    if todo.is_empty() {
+        EmptyWidget()
+    } else {
+        Container(
+            Column(gap: 6.0, children: [
+                HStack(spacing: 7.0, children: [
+                    Text("✓").size(12.0).weight(700).color(c(SUCCESS)),
+                    Text("Plan").size(11.0).weight(650).color(c(TEXT2)),
+                    Spacer(flex_grow: 1.0),
+                    Text(format!("{done}/{total}"))
+                        .size(10.5)
+                        .color(if done == total { c(SUCCESS) } else { c(MUTED) }),
+                ]),
+                Scroll(
+                    direction: FlexDirection::Column,
+                    show_scrollbar: true,
+                    height: Some(pane),
+                    child: Column(gap: 5.0, children: [
+                        for (i, phase) in todo.iter().enumerate() {
+                            PlanPhase(phase.name.clone(), phase.tasks.clone(), key: i)
+                        }
+                    ]),
+                ),
+            ]),
+        )
+        .padding_directional([12.0, 12.0, 9.0, 9.0])
+        .border(ca(SUCCESS, 0.18), 1.0)
+        .border_radius(10.0)
+        .bg(ca(SUCCESS, 0.035))
+    }
+}
+
+fission_component! {
+    pub QueuePanel<AppState> {
+        props { }
+    }
+    view(_q, state, cx) {
+        let queue = state.tab().queue.clone();
+    } =>
+    if queue.is_empty() {
+        EmptyWidget()
+    } else {
+        Container(
+            Column(gap: 4.0, children: [
+                HStack(spacing: 6.0, children: [
+                    Text("Queued").size(10.5).weight(650).color(c(INFO)),
+                    Text(format!("{} · gửi sau khi trả lời xong", queue.len()))
+                        .size(10.0)
+                        .color(c(DIM)),
+                    Spacer(flex_grow: 1.0),
+                ]),
+                for (i, msg) in queue.iter().enumerate() {
+                    QueueRow(i, msg.clone(), key: i)
+                },
+            ]),
+        )
+        .padding_directional([10.0, 10.0, 7.0, 7.0])
+        .border(ca(INFO, 0.20), 1.0)
+        .border_radius(9.0)
+        .bg(ca(INFO, 0.045))
     }
 }
 
@@ -1272,6 +1479,11 @@ fission_component! {
             None => Vec::new(),
         };
         let show_palette = query.is_some();
+        let phase = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_millis() as f32 / 1000.0)
+            .unwrap_or(0.0);
+        let ring = phase * std::f32::consts::TAU;
         let no_match = match &query {
             Some(_) if tab.commands.is_empty() => "This session has no slash commands yet.".to_string(),
             Some(q) => format!("No command matches \"{q}\""),
@@ -1327,13 +1539,19 @@ fission_component! {
             EmptyWidget()
         },
         Container(
+            Container(
             HStack(spacing: 6.0, children: [
                 Container(TextInput(
                     value: state.composer.clone(),
-                    placeholder: Some("Ask omp anything…".into()),
+                    placeholder: Some(if busy {
+                        "Reply now — it joins the queue…".into()
+                    } else {
+                        "Ask omp anything…".into()
+                    }),
                     multiline: true,
                     borderless: true,
                     background_fill: Some(Fill::Solid(Color::TRANSPARENT)),
+                    semantics_identifier: Some("omp.composer".into()),
                     on_input: with_reducer!(cx.build, ComposerChanged, composer_changed),
                     on_submit: with_reducer!(cx.build, Send, send_prompt),
                 ))
@@ -1413,12 +1631,30 @@ fission_component! {
             ]),
         )
         .padding_directional([0.0, 10.0, 8.0, 10.0])
-        .border(ca(ACCENT, if ready { 0.45 } else { 0.16 }), 1.0)
-        .border_radius(12.0)
+        .border_radius(11.0)
         .bg(c(BG2))
+        )
+        .padding_all(2.0)
+        .border_radius(13.0)
+        .bg_fill(if busy {
+            Fill::LinearGradient {
+                start: (0.5 - 0.45 * ring.cos(), 0.5 - 0.45 * ring.sin()),
+                end: (0.5 + 0.45 * ring.cos(), 0.5 + 0.45 * ring.sin()),
+                stops: vec![
+                    (0.0, ca(ACCENT, 0.08)),
+                    (0.28, c(ACCENT_BRIGHT)),
+                    (0.50, c(TEAL)),
+                    (0.72, c(PINK)),
+                    (1.0, ca(ACCENT, 0.08)),
+                ],
+                extend: GradientExtend::Pad,
+            }
+        } else {
+            Fill::Solid(ca(ACCENT, if ready { 0.45 } else { 0.16 }))
+        })
         .shadow(BoxShadow {
-            color: ca(0x000000, 0.30),
-            blur_radius: 18.0,
+            color: if busy { ca(ACCENT, 0.38) } else { ca(0x000000, 0.30) },
+            blur_radius: if busy { 26.0 } else { 18.0 },
             spread_radius: -6.0,
             offset: (0.0, 6.0),
             inset: false,
@@ -1925,7 +2161,11 @@ fission_component! {
             vw,
             vh,
         );
-        let rename_xy = ((vw - 420.0) / 2.0, ((vh - 190.0) / 2.0).max(8.0));
+        let rename_w = 440.0f32.min(vw - 24.0);
+        let rename_xy = (
+            ((vw - rename_w) / 2.0).max(12.0),
+            ((vh - 252.0) / 2.0).max(8.0),
+        );
         let settings_xy = menu_pos(pt, 280.0f32.min(vw - 16.0), 320.0, vw, vh);
         // Wheel scrolls update the runtime offset without rebuilding the tree;
         // this runs on every poll tick while streaming, so it sees the latest.
@@ -2073,13 +2313,30 @@ fission_component! {
                             },
                             ),
                             Container(
-                                HStack(spacing: 0.0, children: [
-                                    Spacer(flex_grow: 1.0),
-                                    Container(Composer())
-                                        .max_width(state.transcript_width())
-                                        .width_length(Length::percent(100.0))
-                                        .padding_directional([pad, pad, 0.0, 0.0]),
-                                    Spacer(flex_grow: 1.0),
+                                Column(gap: 8.0, children: [
+                                    if !tab.todo.is_empty() || !tab.queue.is_empty() {
+                                        HStack(spacing: 0.0, children: [
+                                            Spacer(flex_grow: 1.0),
+                                            Container(Column(gap: 8.0, children: [
+                                                PlanPanel(),
+                                                QueuePanel(),
+                                            ]))
+                                            .max_width(state.transcript_width())
+                                            .width_length(Length::percent(100.0))
+                                            .padding_directional([pad, pad, 0.0, 0.0]),
+                                            Spacer(flex_grow: 1.0),
+                                        ])
+                                    } else {
+                                        EmptyWidget()
+                                    },
+                                    HStack(spacing: 0.0, children: [
+                                        Spacer(flex_grow: 1.0),
+                                        Container(Composer())
+                                            .max_width(state.transcript_width())
+                                            .width_length(Length::percent(100.0))
+                                            .padding_directional([pad, pad, 0.0, 0.0]),
+                                        Spacer(flex_grow: 1.0),
+                                    ]),
                                 ]),
                             )
                             .padding_directional([0.0, 0.0, 10.0, 14.0])                            .border_sides(BorderSides {
@@ -2191,7 +2448,7 @@ fission_component! {
                     top: rename_xy.1,
                     child: Some(Container(
                         Container(
-                            Column(gap: 12.0, children: [
+                            Column(gap: 10.0, children: [
                                 HStack(spacing: 8.0, children: [
                                     Text("Rename session")
                                         .size(15.0)
@@ -2212,14 +2469,34 @@ fission_component! {
                                         on_press: with_reducer!(cx.build, CancelRename, cancel_rename),
                                     ),
                                 ]),
+                                Column(gap: 4.0, children: [
+                                    Text("Current title")
+                                        .size(10.5)
+                                        .weight(600)
+                                        .color(c(MUTED)),
+                                    Text(state.rename_old.clone())
+                                        .size(12.0)
+                                        .color(c(TEXT2))
+                                        .max_lines(2)
+                                        .overflow(TextOverflow::Ellipsis)
+                                        .typography(any_wrap()),
+                                ]),
                                 Container(TextInput(
                                     bind: state.rename_text,
                                     autofocus: true,
                                     border_radius: Some(8.0),
+                                    borderless: true,
+                                    background_fill: Some(Fill::Solid(Color::TRANSPARENT)),
                                     focus_border_color: Some(c(ACCENT)),
                                     focus_border_width: Some(1.5),
+                                    semantics_identifier: Some("omp.rename".into()),
                                 ))
-                                    .height_length(Length::points(32.0)),
+                                    .height_length(Length::points(36.0))
+                                    .width_length(Length::percent(100.0))
+                                    .padding_directional([10.0, 10.0, 0.0, 0.0])
+                                    .border(ca(BORDER, 1.0), 1.0)
+                                    .border_radius(8.0)
+                                    .bg(c(0x0c0f16)),
                                 HStack(spacing: 8.0, children: [
                                     Container(Button(
                                         child: Text("Cancel").size(13.0).color(c(TEXT2)),
@@ -2240,8 +2517,8 @@ fission_component! {
                                 ]),
                             ]),
                         )
-                        .width_length(Length::Min(vec![Length::points(420.0), Length::percent(92.0)]))
-                        .padding_all(14.0)
+                        .width_length(Length::points(rename_w))
+                        .padding_all(18.0)
                         .border(c(BORDER), 1.0)
                         .border_radius(10.0)
                         .shadow(BoxShadow {
@@ -2611,6 +2888,8 @@ pub fn run() -> anyhow::Result<()> {
         // The winit shell offers no initial-size API; a maximized window beats
         // the stock 800x600 for a three-column layout (omp-web opens 1200x860).
         .with_initial_maximized(true)
+        // Windows groups the taskbar button with the embedded .ico identity.
+        .with_windows_app_user_model_id("local.omp.fission")
         .with_env(env)
         // Applied after the shell resets the platform scaler each build, so
         // user font size and typeface win and take effect live.
@@ -2622,4 +2901,606 @@ pub fn run() -> anyhow::Result<()> {
         })
         .with_key_handler(crate::shortcuts)
         .run()
+}
+// ── selectable markdown ────────────────────────────────────────────────
+// Fission's MarkdownContent renders RichText without selectable text, and its
+// table is a flat flex row. Assistant answers need selection, copyable code
+// blocks and horizontally scrollable tables, so this renderer walks the same
+// rushdown AST and emits selectable nodes.
+mod rich_md {
+    use super::*;
+    use fission::core::ui::{RichText, RichTextRun};
+    use rushdown::ast::{
+        Arena, CodeBlock, KindData, NodeRef, TableCellAlignment, TextQualifier,
+    };
+    use rushdown::parser::{self, Parser};
+    use rushdown::text::BasicReader;
+
+    #[derive(Clone)]
+    struct Style {
+        size: f32,
+        color: Color,
+        line_height: f32,
+        weight: Option<u16>,
+        italic: bool,
+        family: Option<String>,
+        background: Option<Color>,
+        link: Option<String>,
+    }
+
+    impl Style {
+        fn body() -> Self {
+            Self {
+                size: 13.5,
+                color: c(TEXT),
+                line_height: 21.0,
+                weight: None,
+                italic: false,
+                family: None,
+                background: None,
+                link: None,
+            }
+        }
+    }
+
+    struct Renderer<'a, F: Fn(&str) -> ActionEnvelope> {
+        arena: &'a Arena,
+        source: &'a str,
+        copy: F,
+    }
+
+    pub fn render<F: Fn(&str) -> ActionEnvelope>(markdown: &str, copy: F) -> Widget {
+        let parser = Parser::with_extensions(
+            parser::Options::default(),
+            parser::gfm(parser::GfmOptions::default()),
+        );
+        let mut reader = BasicReader::new(markdown);
+        let (arena, document) = parser.parse(&mut reader);
+        let r = Renderer {
+            arena: &arena,
+            source: markdown,
+            copy,
+        };
+        r.blocks(document)
+    }
+
+    impl<'a, F: Fn(&str) -> ActionEnvelope> Renderer<'a, F> {
+        fn blocks(&self, node: NodeRef) -> Widget {
+            Column {
+                gap: Some(10.0),
+                children: self
+                    .arena[node]
+                    .children(self.arena)
+                    .filter_map(|child| self.block(child))
+                    .collect(),
+                ..Default::default()
+            }
+            .into()
+        }
+
+        fn block(&self, node: NodeRef) -> Option<Widget> {
+            match self.arena[node].kind_data() {
+                KindData::Document(_) => Some(self.blocks(node)),
+                KindData::Paragraph(_) => self.paragraph(node, Style::body()),
+                KindData::Heading(h) => {
+                    let level = h.level().clamp(1, 6);
+                    let size = match level {
+                        1 => 24.0,
+                        2 => 21.0,
+                        3 => 18.5,
+                        _ => 16.0,
+                    };
+                    let mut st = Style::body();
+                    st.size = size;
+                    st.line_height = size * 1.35;
+                    st.weight = Some(700);
+                    st.color = c(0xf2f5ff);
+                    self.paragraph(node, st)
+                }
+                KindData::CodeBlock(code) => Some(self.code_block(code)),
+                KindData::Blockquote(_) => Some(self.blockquote(node)),
+                KindData::List(list) => Some(self.list(node, list.is_ordered(), list.start())),
+                KindData::Table(_) => Some(self.table(node)),
+                KindData::ThematicBreak(_) => Some(
+                    Container::new(Widget::from(Spacer {
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    }))
+                    .height_length(Length::points(1.0))
+                        .bg(c(BORDER_MUTED))
+                        .into(),
+                ),
+                KindData::HtmlBlock(html) => {
+                    let text = html
+                        .value()
+                        .iter(self.source)
+                        .fold(String::new(), |mut out, line| {
+                            out.push_str(line.as_ref());
+                            out
+                        });
+                    Some(self.plain(text, Style::body()))
+                }
+                KindData::TableHeader(_) | KindData::TableBody(_) | KindData::TableRow(_) => {
+                    Some(self.plain(self.plain_text(node), Style::body()))
+                }
+                KindData::TableCell(_) => self.paragraph(node, Style::body()),
+                KindData::LinkReferenceDefinition(_) => None,
+                _ => {
+                    let text = self.plain_text(node);
+                    if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.plain(text, Style::body()))
+                    }
+                }
+            }
+        }
+
+        fn paragraph(&self, node: NodeRef, style: Style) -> Option<Widget> {
+            let runs = self.inline_runs(node, &style);
+            if runs.is_empty() {
+                return None;
+            }
+            Some(
+                RichText::new(runs)
+                    .selectable(true)
+                    .strut_line_height(style.line_height)
+                    .into(),
+            )
+        }
+
+        fn plain(&self, text: String, style: Style) -> Widget {
+            Text::new(text)
+                .size(style.size)
+                .color(style.color)
+                .line_height(style.line_height)
+                .typography(any_wrap())
+                .selectable(true)
+                .into()
+        }
+
+        fn inline_runs(&self, node: NodeRef, style: &Style) -> Vec<RichTextRun> {
+            let mut runs = Vec::new();
+            for child in self.arena[node].children(self.arena) {
+                self.inline(child, style, &mut runs);
+            }
+            runs
+        }
+
+        fn inline(&self, node: NodeRef, style: &Style, runs: &mut Vec<RichTextRun>) {
+            match self.arena[node].kind_data() {
+                KindData::Text(text) => {
+                    let mut value = text.str(self.source).to_string();
+                    if text.has_qualifiers(TextQualifier::SOFT_LINE_BREAK)
+                        || text.has_qualifiers(TextQualifier::HARD_LINE_BREAK)
+                    {
+                        value.push('\n');
+                    }
+                    self.push_run(value, style, runs);
+                }
+                KindData::CodeSpan(code) => {
+                    let mut st = style.clone();
+                    st.family = Some(mono_family().to_string());
+                    st.background = Some(c(0x1b2233));
+                    st.size = (style.size - 1.0).max(10.0);
+                    self.push_run(code.str(self.source).into_owned(), &st, runs);
+                }
+                KindData::Emphasis(_) => {
+                    let mut st = style.clone();
+                    st.italic = true;
+                    self.inline_children(node, &st, runs);
+                }
+                KindData::Strong(_) => {
+                    let mut st = style.clone();
+                    st.weight = Some(700);
+                    self.inline_children(node, &st, runs);
+                }
+                KindData::Link(link) => {
+                    if let Some(dest) = safe_link(link.destination_str(self.source).as_ref()) {
+                        let mut st = style.clone();
+                        st.color = c(0x9d8fff);
+                        st.link = Some(dest);
+                        self.inline_children(node, &st, runs);
+                    } else {
+                        self.inline_children(node, style, runs);
+                    }
+                }
+                KindData::Image(image) => {
+                    let alt = self.plain_text(node);
+                    let label = if alt.trim().is_empty() {
+                        format!("[image: {}]", image.destination_str(self.source))
+                    } else {
+                        format!("[image: {alt}]")
+                    };
+                    self.push_run(label, style, runs);
+                }
+                KindData::RawHtml(raw) => {
+                    self.push_run(raw.str(self.source).into_owned(), style, runs)
+                }
+                _ => {
+                    let text = self.plain_text(node);
+                    if !text.is_empty() {
+                        self.push_run(text, style, runs);
+                    }
+                }
+            }
+        }
+
+        fn inline_children(&self, node: NodeRef, style: &Style, runs: &mut Vec<RichTextRun>) {
+            for child in self.arena[node].children(self.arena) {
+                self.inline(child, style, runs);
+            }
+        }
+
+        fn push_run(&self, text: String, style: &Style, runs: &mut Vec<RichTextRun>) {
+            if text.is_empty() {
+                return;
+            }
+            let mut run = RichTextRun::new(text)
+                .size(style.size)
+                .color(style.color)
+                .line_height(style.line_height);
+            if let Some(weight) = style.weight {
+                run = run.weight(weight);
+            }
+            if style.italic {
+                run = run.italic(true);
+            }
+            if let Some(family) = &style.family {
+                run = run.family(family.clone());
+            }
+            if let Some(bg) = style.background {
+                run = run.background_color(bg);
+            }
+            if let Some(link) = &style.link {
+                run = run.semantics_identifier(format!("markdown-link:{link}"));
+            }
+            runs.push(run);
+        }
+
+        fn code_block(&self, code: &CodeBlock) -> Widget {
+            let text = code
+                .value()
+                .iter(self.source)
+                .fold(String::new(), |mut out, line| {
+                    out.push_str(line.as_ref());
+                    out
+                });
+            let language = code
+                .language_str(self.source)
+                .unwrap_or("")
+                .trim()
+                .split(|ch: char| ch.is_whitespace() || ch == ',')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            Container::new(Column {
+                gap: Some(0.0),
+                children: vec![
+                    Container::new(Row {
+                        gap: Some(8.0),
+                        children: vec![
+                            Text::new(if language.is_empty() {
+                                "Code".to_string()
+                            } else {
+                                language
+                            })
+                            .size(10.5)
+                            .weight(650)
+                            .color(c(MUTED))
+                            .into(),
+                            Spacer { flex_grow: 1.0, ..Default::default() }.into(),
+                            self.copy_button(&text),
+                        ],
+                        ..Default::default()
+                    })
+                    .padding_directional([12.0, 12.0, 7.0, 7.0])
+                    .bg(c(0x11151e))
+                    .into(),
+                    Container::new(
+                        Text::new(text)
+                            .size(12.5)
+                            .family(mono_family())
+                            .line_height(18.5)
+                            .color(c(TEXT2))
+                            .typography(any_wrap())
+                            .selectable(true),
+                    )
+                    .padding_all(12.0)
+                    .bg(c(0x0c0f16))
+                    .into(),
+                ],
+                ..Default::default()
+            })
+            .border(c(BORDER), 1.0)
+            .border_radius(9.0)
+            .clip_overflow(true)
+            .into()
+        }
+
+        fn blockquote(&self, node: NodeRef) -> Widget {
+            let quote = self.plain_text(node);
+            Container::new(Column {
+                gap: Some(8.0),
+                children: vec![
+                    Row {
+                        gap: Some(8.0),
+                        children: vec![
+                            Text::new("Trích dẫn").size(10.5).weight(650).color(c(PURPLE)).into(),
+                            Spacer { flex_grow: 1.0, ..Default::default() }.into(),
+                            self.copy_button(&quote),
+                        ],
+                        ..Default::default()
+                    }
+                    .into(),
+                    self.blocks(node),
+                ],
+                ..Default::default()
+            })
+            .padding_all(12.0)
+            .border_start(ca(PURPLE, 0.55), 3.0)
+            .bg(ca(PURPLE, 0.06))
+            .border_radius(8.0)
+            .into()
+        }
+
+        fn list(&self, node: NodeRef, ordered: bool, start: u32) -> Widget {
+            let start = if ordered { start.max(1) } else { 0 };
+            let rows = self.arena[node]
+                .children(self.arena)
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let marker = if ordered {
+                        format!("{}.", start + index as u32)
+                    } else {
+                        "•".to_string()
+                    };
+                    if !matches!(self.arena[item].kind_data(), KindData::ListItem(_)) {
+                        return self.block(item);
+                    }
+                    let content = {
+                        let blocks: Vec<Widget> = self
+                            .arena[item]
+                            .children(self.arena)
+                            .filter_map(|child| self.block(child))
+                            .collect();
+                        if blocks.len() == 1 {
+                            blocks.into_iter().next().unwrap()
+                        } else {
+                            Column {
+                                gap: Some(8.0),
+                                children: blocks,
+                                ..Default::default()
+                            }
+                            .into()
+                        }
+                    };
+                    Some(
+                        Row {
+                            gap: Some(7.0),
+                            align_items: fission::op::AlignItems::Start,
+                            children: vec![
+                                Container::new(
+                                    Text::new(marker).size(13.0).color(c(MUTED)),
+                                )
+                                .width(if ordered { 26.0 } else { 16.0 })
+                                .padding_directional([0.0, 0.0, 1.0, 0.0])
+                                .into(),
+                                Container::new(content).flex_grow(1.0).into(),
+                            ],
+                            ..Default::default()
+                        }
+                        .into(),
+                    )
+                })
+                .collect();
+            Column {
+                gap: Some(6.0),
+                children: rows,
+                ..Default::default()
+            }
+            .into()
+        }
+
+        fn table(&self, table_ref: NodeRef) -> Widget {
+            let mut rows: Vec<(bool, Vec<NodeRef>)> = Vec::new();
+            for section in self.arena[table_ref].children(self.arena) {
+                let is_header = matches!(self.arena[section].kind_data(), KindData::TableHeader(_));
+                for row in self.arena[section].children(self.arena) {
+                    if matches!(self.arena[row].kind_data(), KindData::TableRow(_)) {
+                        rows.push((
+                            is_header,
+                            self.arena[row].children(self.arena).collect(),
+                        ));
+                    }
+                }
+            }
+            let cols = rows.iter().map(|(_, cells)| cells.len()).max().unwrap_or(0);
+            let mut widths = vec![84.0f32; cols];
+            for (_, cells) in &rows {
+                for (i, cell) in cells.iter().enumerate() {
+                    let chars = self.plain_text(*cell).chars().count().min(48);
+                    widths[i] = widths[i].max((chars as f32 * 7.2 + 22.0).clamp(84.0, 300.0));
+                }
+            }
+            let mut out_rows: Vec<Widget> = Vec::new();
+            for (is_header, cells) in rows {
+                let mut rendered = Vec::new();
+                for (i, cell) in cells.into_iter().enumerate() {
+                    let align = match self.arena[cell].kind_data() {
+                        KindData::TableCell(c) => c.alignment(),
+                        _ => TableCellAlignment::None,
+                    };
+                    let mut style = Style::body();
+                    style.size = 12.5;
+                    style.line_height = 18.0;
+                    if is_header {
+                        style.weight = Some(700);
+                        style.color = c(TEXT);
+                    }
+                    let runs = self.inline_runs(cell, &style);
+                    let text = if runs.is_empty() {
+                        RichText::new(vec![RichTextRun::new(" ")]).selectable(true)
+                    } else {
+                        RichText::new(runs).selectable(true)
+                    };
+                    let content = text.strut_line_height(style.line_height);
+                    let cell_w = widths.get(i).copied().unwrap_or(84.0);
+                    let mut container = Container::new(content)
+                        .width(cell_w)
+                        .padding_all(8.0)
+                        .border(ca(BORDER, 0.8), 0.5)
+                        .bg(if is_header { c(0x181f2d) } else { c(0x121722) });
+                    match align {
+                        TableCellAlignment::Center => {
+                            container = container.align_child(fission::op::BoxAlignment::Center)
+                        }
+                        TableCellAlignment::Right => {
+                            container = container.align_child(fission::op::BoxAlignment::End)
+                        }
+                        _ => {}
+                    }
+                    rendered.push(container.into());
+                }
+                out_rows.push(
+                    Row {
+                        gap: Some(0.0),
+                        align_items: fission::op::AlignItems::Stretch,
+                        children: rendered,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                let _ = is_header;
+            }
+            let table = Column {
+                gap: Some(0.0),
+                children: out_rows,
+                ..Default::default()
+            };
+            // Horizontal scroll inside the transcript: wide tables keep their
+            // columns readable instead of squeezing every cell.
+            Scroll {
+                direction: FlexDirection::Row,
+                show_scrollbar: true,
+                child: Some(
+                    Container::new(table)
+                        .border(c(BORDER), 1.0)
+                        .border_radius(8.0)
+                        .into(),
+                ),
+                ..Default::default()
+            }
+            .into()
+        }
+
+        fn copy_button(&self, text: &str) -> Widget {
+            Button {
+                child: Some(Text::new("Copy").size(10.0).color(c(DIM)).into()),
+                variant: ButtonVariant::Ghost,
+                style: Some(hover(
+                    ButtonStyleOverride {
+                        replace_component_recipe: true,
+                        background_fill: Some(Fill::Solid(ca(0xffffff, 0.05))),
+                        text_color: Some(c(DIM)),
+                        border: Some(stroke(ca(0xffffff, 0.12))),
+                        corner_radius: Some(6.0),
+                        width: Some(46.0),
+                        height: Some(21.0),
+                        padding: Some([0.0; 4]),
+                        font_size: Some(10.0),
+                        shadows: Some(Vec::new()),
+                        ..Default::default()
+                    },
+                    hover_bg(),
+                    Some(c(TEXT)),
+                )),
+                motion: Some(ButtonMotion::HoverPressScale),
+                on_press: Some((self.copy)(text)),
+                ..Default::default()
+            }
+            .into()
+        }
+
+        fn plain_text(&self, node: NodeRef) -> String {
+            let mut out = String::new();
+            self.collect_plain(node, &mut out);
+            out
+        }
+
+        fn collect_plain(&self, node: NodeRef, out: &mut String) {
+            match self.arena[node].kind_data() {
+                KindData::Text(text) => {
+                    out.push_str(text.str(self.source));
+                    if text.has_qualifiers(TextQualifier::SOFT_LINE_BREAK)
+                        || text.has_qualifiers(TextQualifier::HARD_LINE_BREAK)
+                    {
+                        out.push('\n');
+                    }
+                }
+                KindData::CodeSpan(code) => out.push_str(code.str(self.source).as_ref()),
+                KindData::CodeBlock(code) => {
+                    for line in code.value().iter(self.source) {
+                        out.push_str(line.as_ref());
+                    }
+                }
+                KindData::HtmlBlock(html) => {
+                    for line in html.value().iter(self.source) {
+                        out.push_str(line.as_ref());
+                    }
+                }
+                KindData::RawHtml(raw) => out.push_str(raw.str(self.source).as_ref()),
+                KindData::ThematicBreak(_) => out.push_str("---"),
+                KindData::Image(image) => {
+                    let before = out.len();
+                    self.collect_plain_children(node, out);
+                    if out.len() == before {
+                        out.push_str(image.destination_str(self.source));
+                    }
+                }
+                _ => self.collect_plain_children(node, out),
+            }
+        }
+
+        fn collect_plain_children(&self, node: NodeRef, out: &mut String) {
+            for child in self.arena[node].children(self.arena) {
+                let before = out.len();
+                self.collect_plain(child, out);
+                if out.len() > before && !out.ends_with('\n') {
+                    match self.arena[child].kind_data() {
+                        KindData::Paragraph(_)
+                        | KindData::Heading(_)
+                        | KindData::ListItem(_)
+                        | KindData::TableCell(_) => out.push('\n'),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn safe_link(destination: &str) -> Option<String> {
+        let destination = destination.trim();
+        if destination.is_empty() || destination.chars().any(char::is_control) {
+            return None;
+        }
+        match destination
+            .split_once(':')
+            .map(|(scheme, _)| scheme.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("http" | "https" | "mailto") => Some(destination.to_string()),
+            _ => None,
+        }
+    }
+}
+
+fission_component! {
+    pub RichBody<AppState> {
+        props { text: String }
+    }
+    view(m, _state, cx) {
+        let copy = |s: &str| cx.bind(CopyText(s.to_string()), reduce!(copy_text));
+    } =>
+    SelectionRegion::new(rich_md::render(&m.text, copy))
 }

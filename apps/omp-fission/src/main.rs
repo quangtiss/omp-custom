@@ -63,6 +63,12 @@ impl Shared {
 }
 
 fn omp_bin() -> String {
+    // Test harnesses point this at a deterministic JSONL speaker.
+    if let Ok(p) = std::env::var("OMP_BIN") {
+        if Path::new(&p).exists() {
+            return p;
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
@@ -832,11 +838,34 @@ enum Panel {
     Commands(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TodoItem {
+    content: String,
+    status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TodoPhase {
+    name: String,
+    tasks: Vec<TodoItem>,
+}
+
 #[derive(Clone, Debug)]
 struct Tab {
     shared: Arc<Shared>,
     msgs: Vec<Msg>,
     busy: bool,
+    /// omp's own follow-up queue; sent with `streamingBehavior: "followUp"`.
+    queue: Vec<String>,
+    /// Steering entries omp already took or holds ahead of the queue.
+    steering: Vec<String>,
+    live_steered: usize,
+    /// Queued text this UI asked omp to withdraw; it must not become a bubble.
+    remove_echo: Option<String>,
+    /// Abort drops the queue; do not replay those entries as user messages.
+    drop_queue_echo: bool,
+    /// Todo phases for the plan card, refreshed with get_state.
+    todo: Vec<TodoPhase>,
     title: String,
     cwd: String,
     path: Option<String>,
@@ -877,6 +906,12 @@ impl Tab {
             shared,
             msgs: Vec::new(),
             busy: false,
+            queue: Vec::new(),
+            steering: Vec::new(),
+            live_steered: 0,
+            remove_echo: None,
+            drop_queue_echo: false,
+            todo: Vec::new(),
             title: "New chat".into(),
             cwd: cwd.into(),
             path: None,
@@ -912,6 +947,12 @@ impl Tab {
             shared,
             msgs: history_messages(&p),
             busy: false,
+            queue: Vec::new(),
+            steering: Vec::new(),
+            live_steered: 0,
+            remove_echo: None,
+            drop_queue_echo: false,
+            todo: Vec::new(),
             title: session_title(&p).unwrap_or_else(|| display_title(&p)),
             cwd,
             path: Some(path.into()),
@@ -969,6 +1010,8 @@ struct AppState {
     folder: String,
     renaming: Option<String>,
     rename_text: String,
+    /// Title shown in the rename dialog so the old name stays visible.
+    rename_old: String,
     panel: Option<Panel>,
     search: String,
     /// Model panel's search box (server-side picker query).
@@ -1044,6 +1087,7 @@ impl Default for AppState {
             save_cd: 0,
             renaming: None,
             rename_text: String::new(),
+            rename_old: String::new(),
             panel: None,
             search: String::new(),
             model_query: String::new(),
@@ -1448,6 +1492,71 @@ fn last_tool_mut(tab: &mut Tab) -> Option<&mut Msg> {
     tab.msgs.iter_mut().rev().find(|m| m.kind == Kind::Tool)
 }
 
+/// Replace the queue from omp's `queue_update`/`get_state`. An entry that left
+/// the queue was delivered (append its bubble) or withdrawn by this UI/abort
+/// (drop it silently).
+fn queue_leavers(old: &[String], new: &[String]) -> Vec<String> {
+    old.iter().filter(|msg| !new.contains(msg)).cloned().collect()
+}
+
+fn sync_queue(tab: &mut Tab, steering: Vec<String>, follow_up: Vec<String>, live: usize) {
+    let old = std::mem::take(&mut tab.queue);
+    let drop_echo = std::mem::take(&mut tab.drop_queue_echo);
+    for msg in queue_leavers(&old, &follow_up) {
+        if tab.remove_echo.as_deref() == Some(msg.as_str()) {
+            tab.remove_echo = None;
+            continue;
+        }
+        if !drop_echo && !tab.msgs.iter().any(|m| m.kind == Kind::User && m.text == msg) {
+            tab.msgs.push(Msg::line(Kind::User, msg.clone()));
+            tab.scroll_to = Some(tab.msgs.len() - 1);
+        }
+    }
+    tab.queue = follow_up;
+    tab.steering = steering;
+    tab.live_steered = live;
+}
+
+fn todo_phases(data: &Value) -> Vec<TodoPhase> {
+    data["todoPhases"]
+        .as_array()
+        .map(|phases| {
+            phases
+                .iter()
+                .map(|p| TodoPhase {
+                    name: p["name"].as_str().unwrap_or_default().to_string(),
+                    tasks: p["tasks"]
+                        .as_array()
+                        .map(|tasks| {
+                            tasks
+                                .iter()
+                                .map(|t| TodoItem {
+                                    content: t["content"].as_str().unwrap_or_default().to_string(),
+                                    status: t["status"].as_str().unwrap_or("pending").to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn queue_fields(data: &Value) -> (Vec<String>, Vec<String>, usize) {
+    let list = |v: &Value| {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    (
+        list(&data["queuedMessages"]["steering"]),
+        list(&data["queuedMessages"]["followUp"]),
+        data["queuedMessages"]["liveSteered"].as_u64().unwrap_or(0) as usize,
+    )
+}
+
+
 fn ingest(tab: &mut Tab, rows: &mut Vec<Sess>, line: &str) {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return;
@@ -1534,6 +1643,8 @@ fn ingest(tab: &mut Tab, rows: &mut Vec<Sess>, line: &str) {
                     m.detail = clip(&strip_ansi(result), 20_000);
                 }
             }
+            // The todo tool has no event of its own; get_state carries the plan.
+            tab.request_state();
         }
         "response" => {
             if v["command"] == "get_state" {
@@ -1556,6 +1667,9 @@ fn ingest(tab: &mut Tab, rows: &mut Vec<Sess>, line: &str) {
                 if tokens > 0 && window > 0 {
                     tab.context = (tokens, window);
                 }
+                tab.todo = todo_phases(d);
+                let (steering, follow_up, live) = queue_fields(d);
+                sync_queue(tab, steering, follow_up, live);
                 if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
                     if let Some(t) = session_title(Path::new(p)).filter(|t| !t.trim().is_empty()) {
                         tab.title = t;
@@ -1652,6 +1766,22 @@ fn ingest(tab: &mut Tab, rows: &mut Vec<Sess>, line: &str) {
                 })
                 .unwrap_or_default();
         }
+        "queue_update" => {
+            // queue_update carries the lists at the top level; get_state nests
+            // them under `queuedMessages`.
+            let list = |key: &str| {
+                v[key]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default()
+            };
+            sync_queue(
+                tab,
+                list("steering"),
+                list("followUp"),
+                v["liveSteered"].as_u64().unwrap_or(0) as usize,
+            );
+        }
         _ => {}
     }
 }
@@ -1704,38 +1834,6 @@ fn notify_done(title: &str) {
                 .status();
         }
     });
-}
-
-/// Markdown code blocks render with `WordBreak::Normal`, so a long unbroken
-/// token (path, JSON, one-line bash) paints past its box. Insert zero-width
-/// spaces at safe boundaries inside fences so Parley can break those lines;
-/// surrounding prose is untouched (and links keep working).
-fn soft_break_code(text: &str) -> String {
-    const RUN: usize = 32;
-    let mut out = String::with_capacity(text.len() + text.len() / RUN);
-    let mut in_fence = false;
-    for line in text.split_inclusive('\n') {
-        let fence = line.trim_start().starts_with("```");
-        if fence {
-            in_fence = !in_fence;
-            out.push_str(line);
-            continue;
-        }
-        if !in_fence {
-            out.push_str(line);
-            continue;
-        }
-        let mut run = 0usize;
-        for ch in line.chars() {
-            run = if ch.is_whitespace() { 0 } else { run + 1 };
-            if run == RUN + 1 {
-                out.push('\u{200b}');
-                run = 1;
-            }
-            out.push(ch);
-        }
-    }
-    out
 }
 
 /// Drop terminal control sequences (colour, cursor moves, OSC titles) so tool
@@ -1888,6 +1986,12 @@ struct ToggleActivity(pub usize);
 
 #[fission_action]
 struct CopyMsg(pub usize);
+
+#[fission_action]
+struct CopyText(pub String);
+
+#[fission_action]
+struct RemoveQueued(pub String);
 
 #[fission_action]
 struct Slash;
@@ -2081,10 +2185,19 @@ fn dispatch_prompt(state: &mut AppState) {
     if !tab.shared.alive.load(Ordering::SeqCst) {
         return;
     }
-    tab.shared.rpc(json!({"type": "prompt", "message": text}));
-    tab.scroll_to = Some(tab.msgs.len());
-    tab.msgs.push(Msg::line(Kind::User, text));
-    tab.busy = true;
+    if tab.busy {
+        // omp queues follow-ups itself; the queue_update event renders a chip.
+        tab.shared.rpc(json!({
+            "type": "prompt",
+            "message": text,
+            "streamingBehavior": "followUp",
+        }));
+    } else {
+        tab.shared.rpc(json!({"type": "prompt", "message": text}));
+        tab.scroll_to = Some(tab.msgs.len());
+        tab.msgs.push(Msg::line(Kind::User, text));
+        tab.busy = true;
+    }
     tab.done_unseen = false;
     tab.draft.clear();
     if let Some(p) = tab.path.clone() {
@@ -2184,6 +2297,7 @@ fn abort_turn(state: &mut AppState, _: Abort, _: &mut ReducerContext<AppState>) 
     let tab = state.tab_mut();
     tab.shared.rpc(json!({"type": "abort"}));
     tab.busy = false;
+    tab.drop_queue_echo = true;
     // Menu actions close their popup.
     state.panel = None;
     state.anchor = None;
@@ -2294,6 +2408,7 @@ fn stop_turn(state: &mut AppState, action: StopTurn, _: &mut ReducerContext<AppS
         t.shared.rpc(json!({"type": "abort"}));
         t.busy = false;
         t.done_unseen = false;
+        t.drop_queue_echo = true;
     }
     state.panel = None;
     state.anchor = None;
@@ -2301,8 +2416,9 @@ fn stop_turn(state: &mut AppState, action: StopTurn, _: &mut ReducerContext<AppS
 
 
 fn start_rename(state: &mut AppState, action: StartRename, _: &mut ReducerContext<AppState>) {
-    state.rename_text = session_title(Path::new(&action.0))
+    state.rename_old = session_title(Path::new(&action.0))
         .unwrap_or_else(|| display_title(Path::new(&action.0)));
+    state.rename_text = state.rename_old.clone();
     state.renaming = Some(action.0);
     state.panel = None;
     state.anchor = None;
@@ -2539,9 +2655,39 @@ fn copy_msg(state: &mut AppState, action: CopyMsg, ctx: &mut ReducerContext<AppS
     }
 }
 
-fn toggle_tool(state: &mut AppState, action: ToggleTool, _: &mut ReducerContext<AppState>) {
+fn copy_text(_state: &mut AppState, action: CopyText, ctx: &mut ReducerContext<AppState>) {
+    ctx.effects
+        .clipboard()
+        .write_text(ClipboardWriteTextRequest { text: action.0 });
+}
+
+fn remove_queued(state: &mut AppState, action: RemoveQueued, _: &mut ReducerContext<AppState>) {
+    let tab = state.tab_mut();
+    tab.remove_echo = Some(action.0.clone());
+    tab.shared.rpc(json!({
+        "type": "remove_queued_message",
+        "message": action.0,
+        "queue": "followUp",
+    }));
+}
+
+fn toggle_tool(state: &mut AppState, action: ToggleTool, ctx: &mut ReducerContext<AppState>) {
+    let mut opened_thinking = false;
     if let Some(m) = state.tab_mut().msgs.get_mut(action.0) {
         m.expanded = !m.expanded;
+        opened_thinking = m.expanded && m.kind == Kind::Thinking;
+    }
+    if opened_thinking {
+        // Newest reasoning sits at the bottom of the capped pane.
+        ctx.effects.scroll_into_view(ScrollIntoViewRequest {
+            container: Some(WidgetId::explicit(&format!("omp.think.{}", action.0))),
+            target: WidgetId::explicit(&format!("omp.think.end.{}", action.0)),
+            axis: ScrollAxis::Vertical,
+            alignment: ScrollAlignment::End,
+            padding: [0.0; 4],
+            behavior: ScrollBehavior::Instant,
+            if_needed: false,
+        });
     }
 }
 
@@ -2623,7 +2769,7 @@ fn shortcuts(state: &mut AppState, code: &fission::KeyCode, mods: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_messages, strip_ansi, Kind};
+    use super::{history_messages, queue_leavers, strip_ansi, todo_phases, Kind};
     use std::io::Write;
 
     #[test]
@@ -2632,6 +2778,29 @@ mod tests {
         assert_eq!(strip_ansi("a\r\nb"), "a\nb");
         assert_eq!(strip_ansi("\x1b]0;title\x07ok"), "ok");
         assert_eq!(strip_ansi("ắ ộ ữ → ✓ 🐴"), "ắ ộ ữ → ✓ 🐴");
+    }
+
+    #[test]
+    fn queue_delivery_only_reports_entries_that_left() {
+        let old = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let new = vec!["b".to_string(), "d".to_string()];
+        assert_eq!(queue_leavers(&old, &new), vec!["a".to_string(), "c".to_string()]);
+        assert!(queue_leavers(&old, &old).is_empty());
+    }
+
+    #[test]
+    fn todo_phases_read_names_and_statuses() {
+        let v: super::Value = serde_json::from_str(
+            r#"{"todoPhases":[{"name":"Phase","tasks":[
+                {"content":"one","status":"completed"},
+                {"content":"two","status":"in_progress"}]}]}"#,
+        )
+        .unwrap();
+        let phases = todo_phases(&v);
+        assert_eq!(phases.len(), 1);
+        assert_eq!(phases[0].name, "Phase");
+        assert_eq!(phases[0].tasks[1].content, "two");
+        assert_eq!(phases[0].tasks[1].status, "in_progress");
     }
 
     #[test]
