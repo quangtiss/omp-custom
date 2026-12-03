@@ -9,6 +9,8 @@ import { join } from "node:path"
 
 const RAW = "https://raw.githubusercontent.com/quangtiss/omp-custom/main"
 const CHECK_EVERY_MS = 12 * 60 * 60 * 1000
+// Keep reminding while an update is pending, even after the user ignored it.
+const RENOTIFY_MS = 24 * 60 * 60 * 1000
 
 function agentDir(): string {
   return (
@@ -60,10 +62,14 @@ export default function (pi: ExtensionAPI) {
 
     const fresh = Date.now() - (cache.checked_at || 0) < CHECK_EVERY_MS
     if (!fresh) {
+      const previous = cache
       cache = {
         checked_at: Date.now(),
         latest: await latestVersion(),
         installed: await installedVersion(),
+        // Preserve the reminder clock so a 12h check cannot become spam.
+        notified: previous.notified,
+        notified_at: previous.notified_at,
       }
       try {
         await mkdir(join(agentDir(), "cache"), { recursive: true })
@@ -71,20 +77,21 @@ export default function (pi: ExtensionAPI) {
       } catch {}
     }
 
-    if (
-      cache.latest &&
-      cache.installed &&
-      newer(cache.latest, cache.installed) &&
-      cache.notified !== cache.latest
-    ) {
-      cache.notified = cache.latest
-      try {
-        await writeFile(cacheFile, JSON.stringify(cache))
-      } catch {}
-      ctx?.ui?.notify?.(
-        `omp-custom ${cache.latest} có bản cập nhật (đang dùng ${cache.installed}). Gõ /update để cập nhật.`,
-        "info"
-      )
+    if (cache.latest && cache.installed && newer(cache.latest, cache.installed)) {
+      const neverTold = cache.notified !== cache.latest
+      const staleReminder = Date.now() - (cache.notified_at || 0) >= RENOTIFY_MS
+      if (neverTold || staleReminder) {
+        cache.notified = cache.latest
+        cache.notified_at = Date.now()
+        try {
+          await writeFile(cacheFile, JSON.stringify(cache))
+        } catch {}
+        ctx?.ui?.notify?.(
+          `omp-custom ${cache.latest} có bản cập nhật (đang dùng ${cache.installed}). ` +
+            `Cập nhật bằng /update hoặc chạy: omp-custom-update`,
+          "info"
+        )
+      }
     }
   })
 
