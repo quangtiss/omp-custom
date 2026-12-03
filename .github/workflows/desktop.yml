@@ -58,6 +58,8 @@ jobs:
           mkdir -p "$APP/Contents/MacOS"
           cp "target/${{ matrix.target }}/release/omp-fission" "$APP/Contents/MacOS/"
           cp Info.plist "$APP/Contents/"
+          mkdir -p "$APP/Contents/Resources"
+          cp Resources/AppIcon.icns "$APP/Contents/Resources/"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
           codesign --force --sign - "$APP"
           mkdir -p ../../dist
@@ -67,7 +69,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p ../../dist
-          tar -C "target/${{ matrix.target }}/release" -czf "../../dist/${{ matrix.artifact }}.tar.gz" omp-fission
+          cp Resources/icon.png "target/${{ matrix.target }}/release/omp-fission.png"
+          tar -C "target/${{ matrix.target }}/release" -czf "../../dist/${{ matrix.artifact }}.tar.gz" \
+            omp-fission omp-fission.png
 
       - name: Package (Windows)
         if: runner.os == 'Windows'

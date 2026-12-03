@@ -182,6 +182,12 @@ if [ "${OMP_CUSTOM_DESKTOP:-1}" != 0 ] && [ "$VERSION" != unknown ]; then
           tar -xzf "$TMP/pkg" -C "$TMP"
           if [ -f "$TMP/omp-fission" ]; then
             install -m 755 "$TMP/omp-fission" "$BIN_DIR/omp-fission"
+            ICON_LINE="Icon=omp-fission"
+            if [ -f "$TMP/omp-fission.png" ]; then
+              mkdir -p "$HOME/.local/share/icons"
+              install -m 644 "$TMP/omp-fission.png" "$HOME/.local/share/icons/omp-fission.png"
+              ICON_LINE="Icon=$HOME/.local/share/icons/omp-fission.png"
+            fi
             mkdir -p "$HOME/.local/share/applications"
             cat > "$HOME/.local/share/applications/omp-fission.desktop" <<DESKTOP
 [Desktop Entry]
@@ -189,6 +195,7 @@ Type=Application
 Name=omp
 Comment=omp desktop UI
 Exec=$BIN_DIR/omp-fission
+$ICON_LINE
 Terminal=false
 Categories=Development;
 DESKTOP
