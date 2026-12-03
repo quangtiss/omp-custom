@@ -85,6 +85,9 @@
     slashOpen: false,
     modal: null,
     modalKind: null,
+    modalOpener: null,
+    menuAnchor: null,
+    pendingOpener: null,
     popover: null,
     menu: null,
     ghostTimer: 0,
@@ -406,6 +409,7 @@
             renderActivity();
             this.curTool = null;
             updatePending();
+            this.follow(false);
           }
           break;
         case 'prompt_result':
@@ -516,14 +520,15 @@
     return t;
   }
 
-  function activateTab(id) {
+  function activateTab(id, focusComposer = true) {
     if (S.activeId === id) return;
     S.activeId = id;
     const t = activeTab();
     if (t) t.unread = false;
+    closeMobileRail();
     closeOverlays();
     renderAll();
-    setTimeout(() => input.focus(), 0);
+    if (focusComposer) setTimeout(() => input.focus(), 0);
   }
 
   function closeTab(id, force = false) {
@@ -542,6 +547,7 @@
   }
 
   function openSession(s) {
+    closeMobileRail();
     const open = S.tabs.find((t) => sameSession(t, s));
     if (open) { activateTab(open.id); return; }
     const t = activeTab();
@@ -578,6 +584,7 @@
       b.className = `tab${t.id === S.activeId ? ' active' : ''}${t.busy ? ' running' : ''}${t.done && !t.busy ? ' done' : ''}`;
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', t.id === S.activeId ? 'true' : 'false');
+      b.tabIndex = t.id === S.activeId ? 0 : -1;
       b.title = `${t.title}${t.cwd ? ' — ' + t.cwd : ''}`;
       const dot = document.createElement('span');
       dot.className = 'tab-dot';
@@ -601,6 +608,16 @@
       }
       b.append(x);
       b.addEventListener('click', () => activateTab(t.id));
+      b.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activateTab(t.id); }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const i = S.tabs.findIndex((x) => x.id === t.id);
+          const next = S.tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + S.tabs.length) % S.tabs.length];
+          if (next) { activateTab(next.id, false); const el = $('tabstrip').querySelector(`[data-tab-id="${next.id}"]`); el && el.focus(); }
+        }
+      });
+      b.dataset.tabId = t.id;
       root.appendChild(b);
     }
     const add = document.createElement('button');
@@ -611,6 +628,8 @@
     add.appendChild(svgEl('plus'));
     add.addEventListener('click', () => createTab({}));
     root.appendChild(add);
+    const activeEl = root.querySelector('.tab.active');
+    if (activeEl) requestAnimationFrame(() => activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
     const running = S.tabs.filter((t) => t.busy).length;
     const badge = $('railLive');
     badge.textContent = running ? `${running} live` : '';
@@ -666,8 +685,6 @@
     const collapsed = new Set(S.prefs.collapsedFolders || []);
     const recent = S.sessions.filter((s) => !archived.has(s.path) && match(s));
     const parked = S.sessions.filter((s) => archived.has(s.path) && match(s));
-    const active = activeTab();
-
     const label = (text, action) => {
       const d = document.createElement('div');
       d.className = 'rail-label';
@@ -759,16 +776,18 @@
   }
 
   function sessionRow(s, isArchived, archived) {
-    const active = activeTab();
     const b = document.createElement('div');
     b.className = 'session';
-    b.setAttribute('role', 'button');
-    b.tabIndex = 0;
     const openTab = S.tabs.find((t) => sameSession(t, s));
     if (openTab && openTab.id === S.activeId) b.classList.add('active');
     if (openTab && openTab.busy) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
     b.title = s.title || '';
+    const main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'session-main';
+    main.title = s.title || '';
+    main.setAttribute('aria-label', `${s.title || 'Untitled'} — ${s.age || ''} ${basename(s.cwd)}`.trim());
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     const body = document.createElement('span');
@@ -779,9 +798,12 @@
     const sub = document.createElement('span');
     sub.className = 'session-sub';
     const replying = !!(openTab && openTab.busy);
-    sub.textContent = `${s.age || ''}${s.age && s.cwd ? ' · ' : ''}${basename(s.cwd)}${replying ? ' · replying' : ''}`;
+    const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
+    sub.textContent = `${s.age || ''}${folderHint}${replying ? ' · replying' : ''}`;
     sub.classList.toggle('live', replying);
     body.append(title, sub);
+    main.append(dot, body);
+    main.addEventListener('click', () => openSession(s));
     const more = document.createElement('button');
     more.className = 'session-more';
     more.type = 'button';
@@ -789,10 +811,7 @@
     more.setAttribute('aria-label', 'Session actions');
     more.appendChild(svgEl('more'));
     more.addEventListener('click', (e) => { e.stopPropagation(); sessionMenu(s, more, isArchived); });
-    b.append(dot, body, more);
-    const open = () => openSession(s);
-    b.addEventListener('click', open);
-    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+    b.append(main, more);
     b.addEventListener('contextmenu', (e) => { e.preventDefault(); sessionMenu(s, b, isArchived); });
     return b;
   }
@@ -995,6 +1014,7 @@
       } else if (m.streamingDone) {
         m.streaming = false;
         paintMsg(m);
+        t.follow(false);
       }
     }
     if (more) {
@@ -1287,10 +1307,17 @@
       b.type = 'button';
       b.setAttribute('role', 'menuitem');
       b.innerHTML = `${icon(it.icon || 'chevron-right')}<span>${esc(it.label)}</span>${it.shortcut ? `<span class="shortcut">${esc(it.shortcut)}</span>` : ''}`;
-      b.addEventListener('click', () => { closeMenu(); it.action(); });
+      b.addEventListener('click', () => {
+        const opener = S.menuAnchor || anchor;
+        S.pendingOpener = opener;
+        closeMenu();
+        it.action();
+        setTimeout(() => { if (S.pendingOpener === opener) S.pendingOpener = null; }, 0);
+      });
       menu.appendChild(b);
     }
     root.appendChild(menu);
+    S.menuAnchor = anchor;
     const r = anchor.getBoundingClientRect();
     menu.style.left = `${Math.min(r.left, innerWidth - menu.offsetWidth - 8)}px`;
     menu.style.top = `${Math.min(r.bottom + 5, innerHeight - menu.offsetHeight - 8)}px`;
@@ -1521,7 +1548,7 @@
         <div class="field" style="margin-top:12px"><label>Sound volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><span id="setVolVal">${Math.round(p.soundVolume * 100)}%</span></div></div>
         <div class="row" style="margin-bottom:12px"><button class="btn" id="testSound" type="button">Test sound</button><span class="muted" style="font-size:calc(11px * var(--font-scale))">Play a chime now</span></div>
         <div class="field"><label>Desktop notifications</label><div class="row"><span class="muted" id="notifyState" style="font-size:calc(11px * var(--font-scale))"></span><button class="btn" id="enableNotify" type="button" style="margin-left:auto">Enable</button></div></div>
-        <p class="muted" style="font-size:11px;margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
+        <p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">Saved in this browser. Session archive and drafts persist locally.</p>`,
       footer: `<button class="btn" id="setReset">Reset</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
         const update = () => {
@@ -1610,7 +1637,7 @@
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
         <div class="row"><span class="grow">Slash commands</span><kbd>Alt /</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
-      </div><p class="muted" style="font-size:11px;margin:12px 0 0">Browser-reserved shortcuts like Cmd+T cannot be captured by a page, so the web build uses Alt.</p>`,
+      </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">Browser-reserved shortcuts like Cmd+T cannot be captured by a page, so the web build uses Alt.</p>`,
       footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
       onMount: () => { $('shortcutsDone').onclick = closeModal; },
     });
@@ -1619,13 +1646,18 @@
   /* ── modals ──────────────────────────────────────────────────── */
 
   function openModal({ title, body, footer = '', small = false, kind, onMount }) {
+    const ae = document.activeElement;
+    S.modalOpener = S.pendingOpener && S.pendingOpener.isConnected
+      ? S.pendingOpener
+      : (ae && ae !== document.body ? ae : null);
+    S.pendingOpener = null;
     closePopover();
     closeMenu();
     S.modal = title;
     S.modalKind = kind || title;
     $('scrim').classList.remove('hidden');
     const root = $('modalRoot');
-    root.innerHTML = `<div class="modal-wrap"><div class="modal${small ? ' small' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    root.innerHTML = `<div class="modal-wrap"><div class="modal${small ? ' small' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
       <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" id="modalX" type="button" aria-label="Close">${icon('x')}</button></div>
       <div class="modal-body">${body}</div>${footer ? `<div class="modal-foot">${footer}</div>` : ''}
     </div></div>`;
@@ -1634,6 +1666,11 @@
       if (e.target === e.currentTarget) closeModal();
     });
     if (onMount) onMount();
+    const rootEl = root.querySelector('.modal');
+    if (rootEl && !rootEl.contains(document.activeElement)) {
+      const first = rootEl.querySelector('input:not([type="hidden"]), textarea, select, button');
+      (first || rootEl).focus();
+    }
   }
 
   function closeModal() {
@@ -1641,6 +1678,9 @@
     $('scrim').classList.add('hidden');
     S.modal = null;
     S.modalKind = null;
+    const opener = S.modalOpener;
+    S.modalOpener = null;
+    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
   }
 
   function closeOverlays() {
@@ -1812,6 +1852,20 @@
   }, true);
 
   document.addEventListener('keydown', (e) => {
+    if (S.modal && e.key === 'Tab') {
+      const root = $('modalRoot').querySelector('.modal');
+      if (!root) return;
+      const items = [...root.querySelectorAll('input:not([type="hidden"]), textarea, select, button, [href], [tabindex]:not([tabindex="-1"])')]
+        .filter((el) => !el.disabled && el.offsetParent !== null);
+      if (!items.length) { e.preventDefault(); root.focus(); return; }
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+        e.preventDefault(); first.focus();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (S.modal) { closeModal(); return; }
       if (S.popover) { closePopover(); return; }
@@ -1903,10 +1957,26 @@
     if (t) { t.stick = true; t.follow(true); updateJump(); }
   });
 
+  function openMobileRail() {
+    app.classList.remove('rail-hidden');
+    app.classList.add('mobile-rail-open');
+    $('railScrim').classList.remove('hidden');
+    $('mobileRail')?.setAttribute('aria-expanded', 'true');
+  }
+  function closeMobileRail() {
+    app.classList.remove('mobile-rail-open');
+    $('railScrim').classList.add('hidden');
+    $('mobileRail')?.setAttribute('aria-expanded', 'false');
+    applyPrefs();
+  }
+
   /* ── wire buttons ────────────────────────────────────────────── */
 
   $('newBtn').addEventListener('click', () => createTab({}));
-  $('railToggle').addEventListener('click', toggleRail);
+  $('railToggle').addEventListener('click', () => { if (innerWidth <= 760) closeMobileRail(); else toggleRail(); });
+  $('mobileRail').addEventListener('click', openMobileRail);
+  $('railScrim').addEventListener('click', closeMobileRail);
+  addEventListener('resize', () => { if (innerWidth > 760) closeMobileRail(); });
   $('refreshBtn').addEventListener('click', refreshSessions);
   $('moreBtn').addEventListener('click', openMoreMenu);
   $('folderBtn').addEventListener('click', openFolderModal);

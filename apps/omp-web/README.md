@@ -57,8 +57,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 `Esc` close overlay.
 
 Browser-reserved shortcuts such as Cmd+T cannot be captured by a page, so the
-web build uses Alt. Native app shortcuts remain documented in
-`apps/omp-fission`.
+web build uses Alt.
 
 ## Limits
 

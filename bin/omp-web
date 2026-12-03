@@ -256,8 +256,13 @@ case "$cmd" in
     ;;
   restart)
     port=${1:-$DEFAULT_PORT}
+    cwd=${OMP_WEB_CWD:-$PWD}
+    if [ -f "$(state_file "$port")" ]; then
+      saved=$(sed -n 's/^cwd=//p' "$(state_file "$port")" | head -n 1)
+      [ -n "$saved" ] && cwd=$saved
+    fi
     cmd_stop "$port" || true
-    start_instance "$port" "${OMP_WEB_CWD:-$PWD}" 1
+    start_instance "$port" "$cwd" 1
     ;;
   logs)
     port=${1:-$DEFAULT_PORT}

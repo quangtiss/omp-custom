@@ -116,12 +116,16 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .folder-group .folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-group .folder-count { margin-left: auto; color: var(--border-strong); font-family: var(--mono); font-size: calc(9px * var(--font-scale)); }
 .folder-group .folder-live { color: var(--info); font-size: calc(9px * var(--font-scale)); }
-.session.nested { padding-left: 12px; }
+.session.nested { padding-left: 10px; }
 .session {
-  position: relative; display: flex; gap: 8px; align-items: flex-start;
-  width: 100%; border: 0; background: transparent; text-align: left;
-  padding: 7px 5px 7px 8px; border-radius: 8px; margin: 1px 0;
+  position: relative; display: flex; gap: 2px; align-items: flex-start;
+  width: 100%; padding: 0 2px 0 0; border-radius: 8px; margin: 1px 0;
   transition: background .13s;
+}
+.session-main {
+  flex: 1; min-width: 0; display: flex; gap: 8px; align-items: flex-start;
+  border: 0; background: transparent; color: inherit; text-align: left;
+  padding: 7px 3px 7px 8px; border-radius: 8px;
 }
 .session:hover { background: var(--selected); }
 .session.active { background: var(--bg3); box-shadow: inset 2px 0 0 var(--accent); }
@@ -196,6 +200,8 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .tab-live i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; animation: typing 1.15s infinite ease-in-out; }
 .tab-live i:nth-child(2) { animation-delay: .15s; }
 .tab-live i:nth-child(3) { animation-delay: .3s; }
+.mobile-rail-btn { display: none; }
+.rail-scrim { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 46; }
 .update-badge { display: flex; align-items: center; gap: 5px; border: 1px solid rgba(139,124,255,.4); background: rgba(139,124,255,.13); color: var(--accent-bright); border-radius: 99px; padding: 3px 8px; font-size: calc(10.5px * var(--font-scale)); }
 .pill { display: flex; align-items: center; gap: 5px; max-width: 215px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 99px; background: var(--bg2); color: var(--text2); font-size: calc(11px * var(--font-scale)); transition: border-color .14s, background .14s; }
 .pill:hover { border-color: var(--border-strong); background: var(--bg3); }
@@ -356,11 +362,11 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .modal-root { position: fixed; inset: 0; z-index: 51; pointer-events: none; }
 .modal-wrap { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; pointer-events: auto; }
 .modal {
-  width: min(620px, 94vw); max-height: 86vh; display: flex; flex-direction: column;
+  width: min(620px, 100%); max-height: 86vh; display: flex; flex-direction: column;
   background: var(--bg2); border: 1px solid var(--border); border-radius: 13px;
   box-shadow: 0 24px 70px rgba(0,0,0,.55); animation: pop .14s ease-out;
 }
-.modal.small { width: min(420px, 92vw); }
+.modal.small { width: min(420px, 100%); }
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border-muted); }
 .modal-head h2 { margin: 0; font-size: calc(14px * var(--font-scale)); font-weight: 600; flex: 1; }
 .modal-body { padding: 15px 16px; overflow-y: auto; }
@@ -418,12 +424,21 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 @media (max-width: 1100px) { .activity { display: none; } }
+@media (hover: none), (max-width: 760px) { .session-more { opacity: 1; } }
 @media (max-width: 760px) {
-  .rail { width: 218px; flex-basis: 218px; }
+  .mobile-rail-btn { display: grid; }
+  .rail { position: fixed; left: 0; top: 0; bottom: 0; z-index: 47; width: min(86vw, 320px); flex-basis: auto; transform: translateX(-102%); transition: transform .18s ease-out; box-shadow: 12px 0 40px rgba(0,0,0,.45); }
+  .app.mobile-rail-open .rail { transform: none; }
   .transcript, .composer-wrap { padding-left: 16px; padding-right: 16px; }
   .topbar { padding: 0 10px 0 13px; }
   .crumb-btn { max-width: 28vw; }
   .chat-title { max-width: 30vw; }
   .ctx { display: none; }
   .pill.subtle { display: none; }
+}
+@media (max-width: 520px) {
+  .crumb-btn, .sep { display: none; }
+  .chat-title { max-width: 46vw; }
+  .top-right .pill { display: none; }
+  .topbar { gap: 6px; }
 }
