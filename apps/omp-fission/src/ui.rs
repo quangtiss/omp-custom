@@ -1093,7 +1093,8 @@ fission_component! {
                 child: Widget::from(
                     Icon::svg(fission::icons::material::content::copy_all::regular())
                         .size(13.0)
-                        .color(c(DIM)),
+                        .color(c(DIM))
+                        .semantic_label("Copy answer as plain text"),
                 ),
                 variant: ButtonVariant::Ghost,
                 style: Some(hover(ButtonStyleOverride {
@@ -2981,6 +2982,24 @@ mod rich_md {
         copy: F,
     }
 
+    /// Markdown source as plain text, for the whole-message Copy button.
+    pub fn plain(markdown: &str) -> String {
+        let parser = Parser::with_extensions(
+            parser::Options::default(),
+            parser::gfm(parser::GfmOptions::default()),
+        );
+        let mut reader = BasicReader::new(markdown);
+        let (arena, document) = parser.parse(&mut reader);
+        let r = Renderer {
+            arena: &arena,
+            source: markdown,
+            copy: |_: &str| unreachable!(),
+        };
+        let mut out = String::new();
+        r.collect_plain(document, &mut out);
+        out.trim_end().to_string()
+    }
+
     pub fn render<F: Fn(&str) -> ActionEnvelope>(markdown: &str, copy: F) -> Widget {
         let parser = Parser::with_extensions(
             parser::Options::default(),
@@ -3525,6 +3544,11 @@ mod rich_md {
             _ => None,
         }
     }
+}
+
+/// Plain-text form of an assistant markdown answer.
+pub fn markdown_plain(markdown: &str) -> String {
+    rich_md::plain(markdown)
 }
 
 fission_component! {
