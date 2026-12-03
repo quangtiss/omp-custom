@@ -246,7 +246,7 @@
         case 'sessions':
           S.sessions = Array.isArray(v.items) ? v.items : [];
           for (const t of S.tabs) {
-            const hit = S.sessions.find((s) => s.path === t.path);
+            const hit = S.sessions.find((s) => s.path === t.path || (!!t.thread && s.thread === t.thread));
             if (hit && hit.thread) t.thread = hit.thread;
           }
           renderSessions();
@@ -280,6 +280,7 @@
           if (v.path) this.path = v.path;
           if (v.title) this.title = v.title;
           if (v.cwd) this.cwd = v.cwd;
+          if (v.thread) this.thread = v.thread;
           if (v.model) this.model = v.model;
           if (v.modelId) this.modelId = v.modelId;
           if (Array.isArray(v.efforts)) this.efforts = v.efforts;
@@ -508,7 +509,7 @@
   }
 
   function openSession(s) {
-    const open = S.tabs.find((t) => t.path === s.path || (s.thread && t.thread && t.thread === s.thread));
+    const open = S.tabs.find((t) => sameSession(t, s));
     if (open) { activateTab(open.id); return; }
     const t = activeTab();
     if (t && t.isUntouched()) {
@@ -601,7 +602,12 @@
   }
 
   function sameSession(t, s) {
-    return t.path === s.path || (!!s.thread && !!t.thread && t.thread === s.thread);
+    if (!t || !s) return false;
+    if (t.path === s.path) return true;
+    if (!s.thread) return false;
+    if (t.thread === s.thread) return true;
+    const own = S.sessions.find((x) => x.path === t.path);
+    return !!own && own.thread === s.thread;
   }
 
   function renderSessions() {

@@ -22,6 +22,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 
 - multi-tab chats, tab strip, per-tab draft
 - session rail: search, archive group, rename, delete, resume/rebuild history
+- refuses duplicate resumes: another omp-web tab/window or external omp lease is reported, not forked
 - streaming assistant text and thinking blocks
 - tool cards with collapsible output, activity rail, plan/todo card
 - Markdown, GFM tables, code blocks with copy buttons

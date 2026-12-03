@@ -25,6 +25,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 struct App {
     token: Arc<String>,
     cwd: Arc<String>,
+    owners: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +65,7 @@ async fn main() {
     let app = App {
         token: Arc::new(token.clone()),
         cwd: Arc::new(cwd),
+        owners: Arc::new(Mutex::new(HashMap::new())),
     };
     let router = Router::new()
         .route("/", get(index))
@@ -153,6 +155,8 @@ async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, app: App) {
+    static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+    let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = unbounded_channel::<Value>();
     let mut session: Option<Session> = None;
@@ -184,7 +188,7 @@ async fn handle_socket(socket: WebSocket, app: App) {
             incoming = receiver.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        handle_command(text.as_str(), &app, &mut session, &tx);
+                        handle_command(text.as_str(), &app, conn, &mut session, &tx);
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     _ => {}
@@ -193,9 +197,17 @@ async fn handle_socket(socket: WebSocket, app: App) {
         }
     }
     drop(session);
+    let mut owners = app.owners.lock().unwrap();
+    owners.retain(|_, owner| *owner != conn);
 }
 
-fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &UnboundedSender<Value>) {
+fn handle_command(
+    cmd: &str,
+    app: &App,
+    conn: u64,
+    session: &mut Option<Session>,
+    tx: &UnboundedSender<Value>,
+) {
     let Ok(v) = serde_json::from_str::<Value>(cmd) else {
         let _ = tx.send(json!({"type": "error", "message": "bad json"}));
         return;
@@ -204,7 +216,7 @@ fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &Unbo
         "new" => {
             *session = None;
             let cwd = v["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&app.cwd);
-            match spawn_session(cwd, None, None, tx.clone()) {
+            match spawn_session(cwd, None, None, tx.clone(), app.owners.clone(), conn) {
                 Ok(s) => {
                     let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd}));
                     *session = Some(s);
@@ -223,6 +235,16 @@ fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &Unbo
                 return;
             }
             let p = PathBuf::from(path);
+            let thread = session_thread(&p);
+            if let Some(owner) = app.owners.lock().unwrap().get(&thread).copied() {
+                let msg = if owner == conn {
+                    "Session này đang mở trong một tab khác của cửa sổ omp-web. Chuyển sang tab đó rồi đóng nó nếu muốn mở lại."
+                } else {
+                    "Session này đang mở trong một cửa sổ omp-web khác. Đóng tab đó rồi mở lại để tránh tạo bản sao."
+                };
+                let _ = tx.send(json!({"type": "error", "message": msg}));
+                return;
+            }
             let sid = session_id(&p);
             if !sid.is_empty() && held_ids(std::slice::from_ref(&sid)).contains(&sid) {
                 let _ = tx.send(json!({
@@ -241,7 +263,7 @@ fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &Unbo
                 "title": title,
             }));
             *session = None;
-            match spawn_session(&cwd, Some(path), None, tx.clone()) {
+            match spawn_session(&cwd, Some(path), None, tx.clone(), app.owners.clone(), conn) {
                 Ok(mut s) => {
                     s.path = Some(path.into());
                     s.title = title.clone();
@@ -250,6 +272,7 @@ fn handle_command(cmd: &str, app: &App, session: &mut Option<Session>, tx: &Unbo
                         "path": path,
                         "title": title,
                         "cwd": cwd,
+                        "thread": session_thread(&p),
                     }));
                     *session = Some(s);
                 }
@@ -377,6 +400,9 @@ struct Session {
     path: Option<String>,
     title: String,
     busy: bool,
+    owners: Arc<Mutex<HashMap<String, u64>>>,
+    conn: u64,
+    owner_key: Option<String>,
 }
 
 impl Session {
@@ -391,10 +417,29 @@ impl Session {
     fn request_state(&self) {
         self.rpc(json!({"id": "state", "type": "get_state"}));
     }
+
+    fn claim(&mut self, key: &str) {
+        if self.owner_key.as_deref() == Some(key) {
+            return;
+        }
+        self.release();
+        self.owners.lock().unwrap().insert(key.to_string(), self.conn);
+        self.owner_key = Some(key.to_string());
+    }
+
+    fn release(&mut self) {
+        if let Some(key) = self.owner_key.take() {
+            let mut owners = self.owners.lock().unwrap();
+            if owners.get(&key) == Some(&self.conn) {
+                owners.remove(&key);
+            }
+        }
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.release();
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -408,6 +453,8 @@ fn spawn_session(
     resume: Option<&str>,
     model: Option<&str>,
     tx: UnboundedSender<Value>,
+    owners: Arc<Mutex<HashMap<String, u64>>>,
+    conn: u64,
 ) -> Result<Session, String> {
     let bin = omp_bin();
     let mut cmd = Command::new(&bin);
@@ -454,6 +501,9 @@ fn spawn_session(
         path: resume.map(str::to_string),
         title: String::new(),
         busy: false,
+        owners,
+        conn,
+        owner_key: None,
     };
     Ok(session)
 }
@@ -474,6 +524,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let d = &v["data"];
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
                 session.path = Some(p.to_string());
+                session.claim(&session_thread(Path::new(p)));
                 if let Some(t) = session_title(Path::new(p)).filter(|t| !t.trim().is_empty()) {
                     session.title = t;
                 }
@@ -492,6 +543,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 "path": session.path,
                 "title": if session.title.is_empty() { "New chat" } else { &session.title },
                 "cwd": session.cwd,
+                "thread": session.path.as_deref().map(|p| session_thread(Path::new(p))).unwrap_or_default(),
                 "model": model,
                 "modelId": model_id,
                 "tokens": d["contextUsage"]["tokens"].as_i64().unwrap_or(0),
