@@ -2,6 +2,44 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const T = (key, vars) => window.I18N ? window.I18N.t(key, vars) : key;
+
+  // Default titles come from omp and must follow the UI language; real titles are user content.
+  function titleText(title, path) {
+    if (!title) return path ? T('Untitled') : T('New chat');
+    if (title === 'New chat') return T('New chat');
+    if (title === 'Untitled') return T('Untitled');
+    return title;
+  }
+
+  // One-line tail of the live reasoning, so the status shows what omp is on.
+  function latestLine(text) {
+    const line = String(text || '').split('\n').map((s) => s.trim()).filter(Boolean).pop() || '';
+    return line.length > 110 ? `…${line.slice(-110)}` : line;
+  }
+
+  // Shell-like split for the session-options field; quotes group a value.
+  function parseArgs(text) {
+    const out = [];
+    let cur = '', quote = '';
+    for (const ch of String(text || '')) {
+      if (quote) {
+        if (ch === quote) quote = '';
+        else cur += ch;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ''; } }
+      else cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  function sessionFlags() {
+    const flags = parseArgs(S.prefs.extraFlags);
+    if (S.prefs.approvalMode) flags.push('--approval-mode', S.prefs.approvalMode);
+    return flags;
+  }
+
   const app = $('app');
   const transcript = $('transcript');
   const emptyRoot = $('empty');
@@ -65,9 +103,12 @@
     collapsedFolders: [],
     drafts: {},
     lastFolder: '',
+    language: 'vi',
     sound: true,
     soundVolume: 0.9,
     shortcuts: {},
+    approvalMode: '',
+    extraFlags: '',
   };
   const PREFS_KEY = 'omp-web-prefs-v1';
   const INITIAL_HISTORY = 220;
@@ -112,6 +153,7 @@
 
   function applyPrefs() {
     const p = S.prefs;
+    if (window.I18N && window.I18N.language !== (p.language || 'vi')) window.I18N.setLanguage(p.language || 'vi');
     document.documentElement.style.setProperty('--font-scale', String(p.fontScale));
     document.documentElement.style.setProperty('--rail-w', `${p.railWidth}px`);
     document.documentElement.style.setProperty('--activity-w', `${p.activityWidth}px`);
@@ -158,8 +200,9 @@
       this.id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       this.cwd = opts.cwd || S.prefs.lastFolder || S.helloCwd || '';
       this.path = opts.path || null;
+      this.flags = Array.isArray(opts.flags) ? opts.flags.slice() : [];
       this.thread = opts.thread || null;
-      this.title = opts.title || 'New chat';
+      this.title = opts.title || '';
       this.msgs = [];
       this.msgStart = null;
       this.busy = false;
@@ -195,10 +238,11 @@
       this.curA = null;
       this.curT = null;
       this.curTool = null;
-      this._activityEl = null;
-      this._activityBody = null;
-      this._activityLive = null;
-      this._activityStick = true;
+      this.turnStart = 0;
+      this.turnStep = '';
+      this.turnPreview = '';
+      this.turnUser = null;
+      this._pinTurn = false;
       this.draft = S.prefs.drafts[this.draftKey()] || '';
       this.streamEl = null;
       this.closed = false;
@@ -215,7 +259,7 @@
       ws.onopen = () => {
         this.connected = true;
         if (this.path) this.send({ type: 'resume', path: this.path });
-        else this.send({ type: 'new', cwd: this.cwd });
+        else this.send({ type: 'new', cwd: this.cwd, args: this.flags });
         if (!S.updateChecked) { S.updateChecked = true; this.send({ type: 'update_check' }); }
         this.send({ type: 'commands' });
         renderAll();
@@ -245,16 +289,17 @@
     load(path, cwd, title) {
       this.path = path;
       this.cwd = cwd || this.cwd;
-      this.title = title || 'Untitled';
+      this.title = title || '';
       this.msgs = [];
       this.msgStart = null;
+      this.flags = [];
       this.busy = false;
       this.ready = false;
       this.done = false;
       this.unread = false;
+      this.turnUser = null;
+      this._pinTurn = false;
       this.curA = this.curT = this.curTool = null;
-      this._activityEl = this._activityBody = this._activityLive = null;
-      this._activityStick = true;
       this.stick = true;
       this.scrollTop = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
@@ -274,6 +319,10 @@
       this.msgs.push(m);
       if (this === activeTab()) {
         ensureStream();
+        if (m.role === 'user') {
+          const old = document.getElementById('turnStatus');
+          if (old) old.remove();
+        }
         appendMsgEl(m);
         updatePending();
         this.follow(false);
@@ -285,10 +334,10 @@
       if (this !== activeTab()) return;
       if (force) this.stick = true;
       if (!this.stick) { updateJump(); return; }
-      const before = transcript.scrollTop;
-      this.programmaticScroll = true;
-      transcript.scrollTop = transcript.scrollHeight;
-      if (transcript.scrollTop === before) this.programmaticScroll = false;
+      // Transcript follows the real bottom every frame. Easing here lags behind
+      // growing tool/thinking rows and reads as the page jumping upward.
+      const max = transcript.scrollHeight - transcript.clientHeight;
+      if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
       this.scrollTop = transcript.scrollTop;
       updateJump();
     }
@@ -309,7 +358,7 @@
           this.msgs = [];
           this.msgStart = null;
           this.path = null;
-          this.title = 'New chat';
+          this.title = '';
           this.busy = false;
           this.ready = false;
           this.offline = false;
@@ -328,9 +377,11 @@
             this.msgs = v.messages.map((m) => ({ ...m }));
             this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
-            this._activityEl = this._activityBody = this._activityLive = null;
-            this._activityStick = true;
             this.stick = true;
+            this._pinTurn = false;
+            this.turnUser = null;
+            this._historyOpen = true;
+            this._userInteracted = false;
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
             if (this === activeTab()) renderTranscript();
@@ -399,7 +450,7 @@
           const a = this.attachments.find((x) => x.id === v.id);
           if (a) { a.status = 'error'; a.error = v.message || 'upload failed'; }
           if (this === activeTab()) renderAttachments();
-          ghost(v.message || 'Upload thất bại');
+          ghost(v.message || T('Upload failed'));
           break;
         }
         case 'commands':
@@ -418,7 +469,7 @@
           break;
         case 'prompt_failed':
           this.busy = false;
-          this.addMsg({ role: 'notice', text: v.message || 'omp không chạy được lệnh này.' });
+          this.addMsg({ role: 'notice', text: v.message || T('omp cannot run this command.') });
           renderAll();
           setTimeout(() => drainPending(this), 0);
           break;
@@ -428,7 +479,7 @@
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.closeText();
           if (this === activeTab()) renderTranscript();
-          ghost('Đã xoá context');
+          ghost(T('Context cleared'));
           break;
         case 'session_info_update':
           if (v.title) { this.title = v.title; renderTabs(); renderHeader(); renderSessions(); }
@@ -457,15 +508,21 @@
               if (this.curT) paintMsg(this.curT);
               finishStreaming(this.curA);
               this.curA = null;
-              this.curT = this.addMsg({ role: 'thinking', text: '', key, open: true });
+              this.turnStep = T('Thinking…');
+              this.curT = this.addMsg({ role: 'thinking', text: '', key, live: true });
             }
             if (content != null) this.curT.text = String(content);
             else if (delta != null) this.curT.text += delta;
+            this.turnPreview = latestLine(this.curT.text);
             schedulePaint(this.curT);
+            updatePending();
           } else if (kind === 'text') {
             const key = `${idx}:text`;
             if (!this.curA || this.curA.key !== key) {
-              if (this.curT) { this.curT.open = false; paintMsg(this.curT); }
+              if (this.curT) { this.curT.live = false; this.curT.open = false; paintMsg(this.curT); }
+              closeOpenActivity(this);
+              this.turnStep = T('Writing…');
+              this.turnPreview = '';
               this.curA = this.addMsg({ role: 'assistant', text: '', key, streaming: true, _shown: 0 });
             }
             if (content != null) this.curA.text = String(content);
@@ -473,6 +530,7 @@
             scheduleStreamTick();
             updatePending();
           } else if (kind === 'thinking_end' && this.curT) {
+            this.curT.live = false;
             this.curT.open = false;
             paintMsg(this.curT);
             this.curT = null;
@@ -484,6 +542,8 @@
           const a = v.args || {};
           const hint = ['command', 'path', 'pattern', 'query', 'description']
             .map((k) => a[k]).find((x) => typeof x === 'string') || '';
+          this.turnStep = T('Running {0}…', { 0: v.toolName || 'tool' });
+          this.turnPreview = hint;
           this.curTool = this.addMsg({
             role: 'tool',
             name: v.toolName || 'tool',
@@ -499,7 +559,9 @@
         case 'tool_execution_update':
           if (this.curTool && v.partialResult != null) {
             this.curTool.detail = toolText(v.partialResult);
+            this.turnPreview = latestLine(this.curTool.detail) || this.turnPreview;
             schedulePaint(this.curTool);
+            updatePending();
           }
           break;
         case 'tool_execution_end':
@@ -507,6 +569,8 @@
             this.curTool.done = true;
             this.curTool.failed = !!v.isError;
             if (v.result != null && v.result !== '') this.curTool.detail = toolText(v.result);
+            this.turnStep = T('Thinking…');
+            this.turnPreview = '';
             paintMsg(this.curTool);
             renderActivity();
             this.curTool = null;
@@ -514,26 +578,36 @@
             this.follow(false);
           }
           break;
-        case 'prompt_result':
+        case 'prompt_result': {
           this.closeText();
+          // Keep the last activity open so its result stays readable; the next
+          // activity (or the next prompt's thinking) closes it.
+          if (this._openActivity) {
+            const m = this._openActivity._msg;
+            if (m) m.live = false;
+            this._openActivity.classList.remove('live');
+          }
           playDoneSound();
           this.busy = false;
+          if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
           this.ready = true;
           this.done = true;
           if (this !== activeTab() || document.hidden) {
             this.unread = true;
             maybeNotify(this);
-            if (!document.hidden && this !== activeTab()) ghost(`«${this.title}» đã trả lời xong`);
+            if (!document.hidden && this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
           }
           renderTabs();
           renderHeader();
           renderComposer();
+          if (this === activeTab()) this.follow(false);
           renderActivity();
           renderSessions();
           updatePending();
           this.send({ type: 'list' });
           setTimeout(() => drainPending(this), 50);
           break;
+        }
         case 'queue_update':
           this.queue = {
             steering: Array.isArray(v.steering) ? v.steering : [],
@@ -548,18 +622,19 @@
         case 'models':
           S.models = Array.isArray(v.rows) ? v.rows : [];
           S.modelTotal = Number(v.total) || S.models.length;
+          S.modelsLoading = false;
           S.modelIndex = Math.min(S.modelIndex, Math.max(0, S.models.length - 1));
           renderModelList();
           break;
         case 'update':
           S.update = v;
           renderHeader();
-          if (v.available) ghost(`Có bản mới v${v.latest}`);
+          if (v.available) ghost(T('Update available: v{0}', {0: v.latest}));
           if (S.modalKind === 'update') renderUpdateModal();
           break;
         case 'update_result':
           closeModal();
-          ghost(v.ok ? 'Cập nhật xong — đang tải lại…' : 'Cập nhật thất bại');
+          ghost(v.ok ? T('Updated — reloading…') : T('Update failed'));
           if (v.ok) setTimeout(() => location.reload(), 1200);
           break;
         case 'dirs':
@@ -584,7 +659,7 @@
           this.ready = false;
           this.busy = false;
           this.closeText();
-          this.addMsg({ role: 'notice', text: 'omp exited — start a new chat.' });
+          this.addMsg({ role: 'notice', text: T('omp exited — start a new chat.') });
           renderAll();
           break;
         case 'error':
@@ -604,10 +679,6 @@
       this.curA = null;
       this.curT = null;
       this.curTool = null;
-      this._activityEl = null;
-      this._activityBody = null;
-      this._activityLive = null;
-      this._activityStick = true;
     }
   }
 
@@ -618,6 +689,7 @@
   function createTab(opts = {}) {
     const existing = opts.path && S.tabs.find((t) => t.path === opts.path);
     if (existing) { activateTab(existing.id); return existing; }
+    if (!opts.path && !opts.flags) opts = { ...opts, flags: sessionFlags() };
     const t = new ChatTab(opts);
     S.tabs.push(t);
     if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
@@ -669,6 +741,52 @@
   /* ── rendering ────────────────────────────────────────────────── */
 
   let streamEl = null;
+  // Pin before paint when content height changes: this is what prevents a
+  // one-frame upward jump while activity rows grow or collapse.
+  const transcriptRO = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    const t = activeTab();
+    if (!t) return;
+    if (t._pinTurn) { pinTurn(t); return; }
+    if (!t.stick) return;
+    const max = transcript.scrollHeight - transcript.clientHeight;
+    if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
+    t.scrollTop = transcript.scrollTop;
+  });
+
+  // Keep the newest prompt at the top with one viewport of room for the reply.
+  // The spacer shrinks as the reply grows; once it is gone, normal follow takes over.
+  function pinTurn(t) {
+    const inner = streamEl;
+    if (!inner || !inner.isConnected) return;
+    const user = [...inner.querySelectorAll('.msg.user')].pop();
+    let spacer = document.getElementById('turnSpacer');
+    if (!user) { if (spacer) spacer.remove(); return; }
+    if (!spacer) {
+      spacer = document.createElement('div');
+      spacer.id = 'turnSpacer';
+      spacer.className = 'turn-spacer';
+      inner.appendChild(spacer);
+    }
+    const ir = inner.getBoundingClientRect();
+    const ur = user.getBoundingClientRect();
+    const top = ur.top - ir.top;
+    const current = parseFloat(spacer.style.height) || 0;
+    const below = inner.scrollHeight - current - (top + ur.height);
+    const need = Math.max(0, transcript.clientHeight - below - 24);
+    if (Math.abs(need - current) > 1) spacer.style.height = `${need}px`;
+    const next = Math.max(0, top - 16);
+    if (Math.abs(transcript.scrollTop - next) > 1) {
+      t.programmaticScroll = true;
+      transcript.scrollTop = next;
+    }
+    t.scrollTop = transcript.scrollTop;
+    updateJump();
+    if (need <= 0) {
+      t._pinTurn = false;
+      t.stick = true;
+      t.follow(true);
+    }
+  }
 
   function renderAll() {
     applyPrefs();
@@ -691,17 +809,17 @@
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', t.id === S.activeId ? 'true' : 'false');
       b.tabIndex = t.id === S.activeId ? 0 : -1;
-      b.title = `${t.title}${t.cwd ? ' — ' + t.cwd : ''}`;
+      b.title = `${titleText(t.title, t.path)}${t.cwd ? ' — ' + t.cwd : ''}`;
       const dot = document.createElement('span');
       dot.className = 'tab-dot';
       const title = document.createElement('span');
       title.className = 'tab-title';
-      title.textContent = t.title + (t.unread ? ' •' : '');
+      title.textContent = titleText(t.title, t.path) + (t.unread ? ' •' : '');
       const x = document.createElement('button');
       x.className = 'tab-close';
       x.type = 'button';
-      x.title = 'Close tab';
-      x.setAttribute('aria-label', 'Close tab');
+      x.title = T('Close tab');
+      x.setAttribute('aria-label', T('Close tab'));
       x.appendChild(svgEl('x'));
       x.addEventListener('click', (e) => { e.stopPropagation(); closeTab(t.id); });
       b.append(dot, title);
@@ -709,7 +827,7 @@
         const live = document.createElement('span');
         live.className = 'tab-live';
         live.innerHTML = '<i></i><i></i><i></i>';
-        live.title = 'replying';
+        live.title = T('replying');
         b.appendChild(live);
       }
       b.append(x);
@@ -729,16 +847,22 @@
     const add = document.createElement('button');
     add.className = 'icon-btn tab-new';
     add.type = 'button';
-    add.title = 'New chat';
-    add.setAttribute('aria-label', 'New chat');
+    add.title = T('New chat');
+    add.setAttribute('aria-label', T('New chat'));
     add.appendChild(svgEl('plus'));
     add.addEventListener('click', () => createTab({}));
     root.appendChild(add);
     const activeEl = root.querySelector('.tab.active');
-    if (activeEl) requestAnimationFrame(() => activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    if (activeEl) requestAnimationFrame(() => {
+      const left = activeEl.offsetLeft;
+      if (left < root.scrollLeft) root.scrollLeft = left;
+      else if (left + activeEl.offsetWidth > root.scrollLeft + root.clientWidth) {
+        root.scrollLeft = left + activeEl.offsetWidth - root.clientWidth;
+      }
+    });
     const running = S.tabs.filter((t) => t.busy).length;
     const badge = $('railLive');
-    badge.textContent = running ? `${running} live` : '';
+    badge.textContent = running ? `${running} ${T('live')}` : '';
     badge.classList.toggle('hidden', !running);
   }
 
@@ -751,13 +875,13 @@
   function renderHeader() {
     const t = activeTab();
     if (!t) return;
-    $('crumb').textContent = basename(t.cwd) || 'Projects';
+    $('crumb').textContent = basename(t.cwd) || T('Projects');
     $('crumb').title = t.cwd || '';
-    $('chatTitle').textContent = t.title || 'New chat';
-    $('modelText').textContent = t.model || 'default model';
-    $('modelBtn').title = t.modelId ? `${t.model} (${t.modelId})` : 'Choose model (Alt K)';
+    $('chatTitle').textContent = titleText(t.title, t.path);
+    $('modelText').textContent = t.model || T('default model');
+    $('modelBtn').title = t.modelId ? `${t.model} (${t.modelId})` : T('Choose model (Alt K)');
     $('modelBtn').style.setProperty('--prov', providerTone((t.modelId || '').split('/')[0] || t.model));
-    $('effortText').textContent = t.effort || 'effort';
+    $('effortText').textContent = t.effort ? T(t.effort) : T('effort');
     $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
     $('updateBadge').classList.toggle('hidden', !(S.update && S.update.available));
     if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
@@ -766,12 +890,12 @@
     $('factModel').textContent = t.model || '—';
     $('factModel').title = t.modelId || '';
     $('factCtx').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '—';
-    $('factState').textContent = t.busy ? 'running' : t.ready ? 'ready' : t.offline ? 'offline' : 'starting';
+    $('factState').textContent = t.busy ? T('running') : t.ready ? T('ready') : t.offline ? T('offline') : T('starting');
     $('liveStatus').classList.toggle('hidden', !t.busy);
-    $('liveText').textContent = t.busy ? 'replying' : '';
+    $('liveText').textContent = t.busy ? T('replying') : '';
     const pct = t.window ? Math.min(100, Math.round((t.tokens / t.window) * 100)) : 0;
     $('meterFill').style.width = `${pct}%`;
-    document.title = t.title && t.title !== 'New chat' ? `${t.title} · omp` : 'omp';
+    document.title = `${titleText(t.title, t.path)} · omp`;
   }
 
   function sameSession(t, s) {
@@ -791,13 +915,13 @@
       const d = document.createElement('div');
       d.className = 'rail-label';
       const s = document.createElement('span');
-      s.textContent = text;
+      s.textContent = T(text);
       d.appendChild(s);
       if (action) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.title = 'Refresh sessions';
-        b.setAttribute('aria-label', 'Refresh sessions');
+        b.title = T('Refresh sessions');
+        b.setAttribute('aria-label', T('Refresh sessions'));
         b.appendChild(svgEl('refresh'));
         b.addEventListener('click', (e) => { e.stopPropagation(); refreshSessions(); });
         d.appendChild(b);
@@ -808,7 +932,7 @@
     if (!recent.length) {
       const d = document.createElement('div');
       d.className = 'empty-note';
-      d.textContent = q ? 'No matches' : 'No sessions yet';
+      d.textContent = q ? T('No matches') : T('No sessions yet');
       root.appendChild(d);
     }
 
@@ -828,13 +952,13 @@
       const head = document.createElement('button');
       head.className = `folder-group${isOpen ? ' open' : ''}`;
       head.type = 'button';
-      head.title = cwd || 'Unknown folder';
+      head.title = cwd || T('Unknown folder');
       head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
       head.appendChild(svgEl('chevron-right'));
       head.appendChild(svgEl('folder'));
       const name = document.createElement('span');
       name.className = 'folder-name';
-      name.textContent = basename(cwd) || 'Unknown folder';
+      name.textContent = basename(cwd) || T('Unknown folder');
       head.appendChild(name);
       const count = document.createElement('span');
       count.className = 'folder-count';
@@ -844,7 +968,7 @@
         const live = document.createElement('span');
         live.className = 'folder-live';
         live.textContent = '●';
-        live.title = `${running} replying`;
+        live.title = T('{0} replying', {0: running});
         head.appendChild(live);
       }
       head.addEventListener('click', () => {
@@ -869,7 +993,7 @@
       toggle.type = 'button';
       toggle.appendChild(svgEl('chevron-right'));
       const txt = document.createElement('span');
-      txt.textContent = `Archived · ${parked.length}`;
+      txt.textContent = `${T('Archived')} · ${parked.length}`;
       toggle.appendChild(txt);
       toggle.addEventListener('click', () => { S.archivedOpen = !S.archivedOpen; renderSessions(); });
       root.appendChild(toggle);
@@ -884,26 +1008,26 @@
     if (openTab && openTab.id === S.activeId) b.classList.add('active');
     if (openTab && openTab.busy) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
-    const kind = s.fork ? 'forked continuation' : 'session';
-    b.title = `${s.title || 'Untitled'} · ${kind}`;
+    const kind = s.fork ? T('forked continuation') : T('session');
+    b.title = `${titleText(s.title, s.path)} · ${kind}`;
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'session-main';
     main.title = b.title;
-    main.setAttribute('aria-label', `${s.title || 'Untitled'} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
+    main.setAttribute('aria-label', `${titleText(s.title, s.path)} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     const body = document.createElement('span');
     body.className = 'session-body';
     const title = document.createElement('span');
     title.className = 'session-title';
-    title.textContent = s.title || 'Untitled';
+    title.textContent = titleText(s.title, s.path);
     const sub = document.createElement('span');
     sub.className = 'session-sub';
     const replying = !!(openTab && openTab.busy);
     const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
     const forkHint = s.fork ? ' · fork' : '';
-    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · replying' : ''}`;
+    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}`;
     sub.classList.toggle('live', replying);
     body.append(title, sub);
     main.append(dot, body);
@@ -911,8 +1035,8 @@
     const more = document.createElement('button');
     more.className = 'session-more';
     more.type = 'button';
-    more.title = 'Session actions';
-    more.setAttribute('aria-label', 'Session actions');
+    more.title = T('Session actions');
+    more.setAttribute('aria-label', T('Session actions'));
     more.appendChild(svgEl('more'));
     more.addEventListener('click', (e) => { e.stopPropagation(); sessionMenu(s, more, isArchived); });
     b.append(main, more);
@@ -924,11 +1048,13 @@
     if (!streamEl) {
       streamEl = document.createElement('div');
       streamEl.className = 'transcript-inner';
+      if (transcriptRO) transcriptRO.observe(streamEl);
     }
     if (!streamEl.isConnected) {
       emptyEl().hidden = true;
       transcript.textContent = '';
       transcript.appendChild(streamEl);
+      if (transcriptRO) transcriptRO.observe(streamEl);
     }
     return streamEl;
   }
@@ -963,18 +1089,20 @@
     }
     emptyEl().hidden = true;
     ensureStream();
-    t._activityEl = t._activityBody = t._activityLive = null;
-    t._activityStick = true;
+    // Re-rendering resets scrollTop; do not let that scroll event turn follow off.
+    t._scrollGuardUntil = performance.now() + 250;
+    t._openActivity = null;
     if (t.msgStart == null) t.msgStart = Math.max(0, t.msgs.length - INITIAL_HISTORY);
     t.msgStart = Math.max(0, Math.min(t.msgStart, t.msgs.length));
     if (t.msgStart > 0) {
       const more = document.createElement('button');
       more.type = 'button';
       more.className = 'history-more';
-      more.textContent = `Load earlier messages · ${t.msgStart} hidden`;
+      more.textContent = T('Load earlier messages · {0} hidden', {0: t.msgStart});
       more.addEventListener('click', loadEarlierMessages);
       ensureStream().appendChild(more);
     }
+    t._replayingHistory = true;
     for (let i = t.msgStart; i < t.msgs.length; i++) {
       const m = t.msgs[i];
       m._el = null;
@@ -984,19 +1112,25 @@
       }
       appendMsgEl(m);
     }
-    finalizeActivityGroups(t);
+    t._replayingHistory = false;
     if (t.stick) {
-      const before = transcript.scrollTop;
-      const behavior = transcript.style.scrollBehavior;
-      t.programmaticScroll = true;
-      transcript.style.scrollBehavior = 'auto';
-      transcript.scrollTop = transcript.scrollHeight;
-      transcript.style.scrollBehavior = behavior;
-      if (transcript.scrollTop === before) t.programmaticScroll = false;
+      scheduleStickScroll(transcript, () => activeTab() === t && t.stick, () => { t.scrollTop = transcript.scrollTop; });
     } else {
       transcript.scrollTop = t.scrollTop || 0;
     }
-    t.scrollTop = transcript.scrollTop;
+    if (t._historyOpen) {
+      t._historyOpen = false;
+      t.stick = true;
+      const settle = () => {
+        if (t._userInteracted || activeTab() !== t || !t.stick) return;
+        transcript.scrollTop = transcript.scrollHeight;
+        t.scrollTop = transcript.scrollTop;
+        updateJump();
+      };
+      requestAnimationFrame(() => { settle(); requestAnimationFrame(settle); });
+      setTimeout(settle, 120);
+      setTimeout(settle, 320);
+    }
     updatePending();
     updateJump();
   }
@@ -1004,88 +1138,81 @@
   function appendMsgEl(m) {
     const t = activeTab();
     const root = ensureStream();
-    const isActivity = m.role === 'thinking' || m.role === 'tool';
-    let mount = root;
-    if (isActivity) {
-      mount = ensureActivityGroup(t).body;
-    } else if (t) {
-      t._activityEl = t._activityBody = t._activityLive = null;
-    }
     const el = makeMsgEl(m);
     m._el = el;
-    mount.appendChild(el);
+    el._msg = m;
+    // The reply belongs directly under the prompt, not after the reserved space.
+    const spacer = document.getElementById('turnSpacer');
+    if (spacer && spacer.parentElement === root) root.insertBefore(el, spacer);
+    else root.appendChild(el);
+    if (m.role === 'user' && m.elapsedMs > 0) {
+      const done = document.createElement('div');
+      done.className = 'turn-status done';
+      done.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span>';
+      done.querySelector('.ts-time').textContent = T('Worked for {0}s', { 0: Math.max(1, Math.round(m.elapsedMs / 1000)) });
+      if (spacer && spacer.parentElement === root) root.insertBefore(done, spacer);
+      else root.appendChild(done);
+    }
     paintMsg(m);
-    if (isActivity) updateActivityGroup(t, true);
+    if (m.role === 'thinking' || m.role === 'tool') {
+      if (t && !t._replayingHistory) {
+        closeOpenActivity(t);
+        t._openActivity = el;
+        m.open = true;
+        setDetailsOpen(el, true);
+      }
+      if (t) t.follow(false);
+    }
     return el;
   }
 
-  function ensureActivityGroup(t) {
-    if (!t) return { body: ensureStream() };
-    if (t._activityEl && t._activityEl.isConnected) return { body: t._activityBody };
-    for (const old of transcript.querySelectorAll('.activity-run')) completeActivityGroup(old);
-    const group = document.createElement('details');
-    group.className = 'activity-run';
-    group.open = true;
-    const summary = document.createElement('summary');
-    const title = document.createElement('span');
-    title.className = 'activity-title';
-    title.textContent = 'Activity';
-    const live = document.createElement('span');
-    live.className = 'activity-live';
-    live.textContent = 'working…';
-    summary.append(title, live);
-    const body = document.createElement('div');
-    body.className = 'activity-body';
-    group.append(summary, body);
-    group.addEventListener('toggle', () => {
-      if (group.open) {
-        t._activityStick = true;
-        updateActivityGroup(t, true);
-      }
-    });
-    body.addEventListener('scroll', () => {
-      t._activityStick = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-    });
-    ensureStream().appendChild(group);
-    t._activityEl = group;
-    t._activityBody = body;
-    t._activityLive = live;
-    return { body };
-  }
-
-  function completeActivityGroup(group) {
-    if (!group) return;
-    const live = group.querySelector('.activity-live');
-    if (live) live.textContent = 'complete';
-    group.classList.remove('live');
-  }
-
-  function finalizeActivityGroups(t) {
-    const groups = [...transcript.querySelectorAll('.activity-run')];
-    groups.forEach((g, i) => {
-      if (i < groups.length - 1) completeActivityGroup(g);
-      else {
-        const live = g.querySelector('.activity-live');
-        if (live) live.textContent = t.busy ? 'working…' : 'complete';
-        g.classList.toggle('live', !!t.busy);
-      }
-    });
-  }
-
-  function updateActivityGroup(t = activeTab(), force = false) {
-    if (!t) return;
-    const groups = transcript.querySelectorAll('.activity-run');
-    const group = (t._activityEl && t._activityEl.isConnected) ? t._activityEl : groups[groups.length - 1];
-    if (!group) return;
-    const liveEl = group.querySelector('.activity-live');
-    const body = group.querySelector('.activity-body');
-    if (liveEl) {
-      liveEl.textContent = t.busy
-        ? (t.curTool ? `running ${t.curTool.name || 'tool'}…` : t.curT ? 'thinking…' : 'working…')
-        : 'complete';
+  function closeOpenActivity(t) {
+    if (!t || !t._openActivity) return;
+    const m = t._openActivity._msg;
+    if (m) {
+      m.open = false;
+      if (m.role === 'thinking') m.live = false;
     }
-    group.classList.toggle('live', !!t.busy);
-    if (body && (force || t._activityStick || t.busy)) body.scrollTop = body.scrollHeight;
+    t._openActivity.classList.remove('live');
+    setDetailsOpen(t._openActivity, false);
+    t._openActivity = null;
+  }
+
+  // Animate the single open activity row instead of snapping details open.
+  function setDetailsOpen(el, open) {
+    if (!el || !!el.open === !!open) return;
+    const body = el.querySelector('.think-body, .detail');
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!body || reduce) { el.open = open; return; }
+    clearTimeout(el._openTimer);
+    body.style.boxSizing = 'border-box';
+    if (open) {
+      el.open = true;
+      const target = Math.max(1, body.scrollHeight);
+      body.style.overflow = 'hidden';
+      body.style.height = '0px';
+      void body.offsetHeight;
+      body.style.transition = 'height .18s cubic-bezier(.2,.8,.2,1)';
+      body.style.height = `${target}px`;
+      el._openTimer = setTimeout(() => {
+        body.style.height = '';
+        body.style.overflow = '';
+        body.style.transition = '';
+      }, 200);
+    } else {
+      const start = body.offsetHeight;
+      body.style.overflow = 'hidden';
+      body.style.height = `${start}px`;
+      void body.offsetHeight;
+      body.style.transition = 'height .15s ease';
+      body.style.height = '0px';
+      el._openTimer = setTimeout(() => {
+        el.open = false;
+        body.style.height = '';
+        body.style.overflow = '';
+        body.style.transition = '';
+      }, 170);
+    }
   }
 
   function makeMsgEl(m) {
@@ -1138,11 +1265,26 @@
       d.className = 'thinking';
       d.open = !!m.open;
       const s = document.createElement('summary');
-      s.textContent = 'Thinking';
+      s.textContent = T('Thinking');
       const body = document.createElement('div');
       body.className = 'think-body';
       body.textContent = m.text || '';
       d.append(s, body);
+      if (m._thinkStick == null) m._thinkStick = true;
+      body._lastAutoTop = 0;
+      body.addEventListener('scroll', () => {
+        const near = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+        if (near) {
+          m._thinkStick = true;
+          scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
+        } else if (body._lastAutoTop != null && body.scrollTop < body._lastAutoTop - 2) {
+          m._thinkStick = false;
+        }
+      }, { passive: true });
+      d.addEventListener('toggle', () => {
+        m.open = d.open;
+        if (d.open) scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
+      });
       return d;
     }
     if (m.role === 'tool') {
@@ -1153,23 +1295,34 @@
       name.className = 'name';
       name.textContent = m.name || 'tool';
       const hint = document.createElement('span');
-      hint.className = 'hint';
+      hint.className = 'tool-hint';
       hint.textContent = m.hint || '';
       const badge = document.createElement('span');
       badge.className = 'badge';
-      badge.textContent = m.done ? (m.failed ? 'failed' : 'done') : 'running…';
+      badge.textContent = m.done ? (m.failed ? T('failed') : T('done')) : T('running…');
       if (m.done) badge.classList.add(m.failed ? 'fail' : 'ok');
       s.append(name, hint, badge);
       const pre = document.createElement('pre');
       pre.className = 'detail';
       pre.textContent = m.detail || '';
       d.append(s, pre);
+      if (m._toolStick == null) m._toolStick = true;
+      pre._lastAutoTop = 0;
+      pre.addEventListener('scroll', () => {
+        const near = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+        if (near) {
+          m._toolStick = true;
+          scheduleStickScroll(pre, () => !m.done && m._toolStick !== false);
+        } else if (pre._lastAutoTop != null && pre.scrollTop < pre._lastAutoTop - 2) {
+          m._toolStick = false;
+        }
+      }, { passive: true });
       return d;
     }
     if (m.role === 'command') {
       const box = document.createElement('div');
       box.className = 'msg command';
-      box.innerHTML = `<div class="command-output"><div class="command-label"><span class="command-dot"></span>omp output</div><pre></pre></div>`;
+      box.innerHTML = `<div class="command-output"><div class="command-label"><span class="command-dot"></span>${T('omp output')}</div><pre></pre></div>`;
       box.querySelector('pre').textContent = m.text || '';
       return box;
     }
@@ -1202,28 +1355,33 @@
         target.textContent = (m.text || '').slice(0, shown);
         return;
       }
+      const before = target.offsetHeight;
       target.classList.remove('streaming');
       const next = DOMPurify.sanitize(marked.parse(m.text || ''));
       if (target.dataset.html !== next) {
         target.dataset.html = next;
         target.innerHTML = next;
         decorate(target);
+        if (before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
       }
     } else if (m.role === 'thinking') {
       const text = m.text || '';
       m._el.style.display = text.trim() ? '' : 'none';
+      m._el.classList.toggle('live', !!m.live);
       const body = m._el.querySelector('.think-body');
       body.textContent = text;
-      if (m.open) body.scrollTop = body.scrollHeight;
+      if (m.open) scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
     } else if (m.role === 'tool') {
+      m._el.classList.toggle('live', !m.done);
+      m._el.classList.toggle('ok', !!m.done && !m.failed);
+      m._el.classList.toggle('fail', !!m.done && !!m.failed);
       const badge = m._el.querySelector('.badge');
-      badge.textContent = m.done ? (m.failed ? 'failed' : 'done') : 'running…';
+      badge.textContent = m.done ? (m.failed ? T('failed') : T('done')) : T('running…');
       badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
       const detail = m._el.querySelector('.detail');
       detail.textContent = m.detail || '';
-      if (!m.done) detail.scrollTop = detail.scrollHeight;
+      if (!m.done) scheduleStickScroll(detail, () => !m.done && m._toolStick !== false);
     }
-    if (m.role === 'thinking' || m.role === 'tool') updateActivityGroup(activeTab(), true);
   }
 
   function schedulePaint(m) {
@@ -1253,7 +1411,8 @@
       if (m._shown == null) m._shown = 0;
       if (m._shown < len) {
         const gap = len - m._shown;
-        const step = Math.min(gap, Math.max(1, Math.ceil(gap / 8)));
+        // Steady reveal; only burst when the backlog is large.
+        const step = Math.min(gap, gap > 240 ? 16 : 4);
         m._shown = Math.min(len, m._shown + step);
         paintMsg(m, true);
         more = true;
@@ -1273,6 +1432,7 @@
     if (!m || m.role !== 'assistant') return;
     m.streamingDone = true;
     if (!m.text) { m.streaming = false; paintMsg(m); }
+    else m._shown = m.text.length;
     scheduleStreamTick();
   }
 
@@ -1287,7 +1447,7 @@
       const b = document.createElement('button');
       b.className = 'copy-code';
       b.type = 'button';
-      b.textContent = 'Copy';
+      b.textContent = T('Copy');
       b.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1300,26 +1460,28 @@
           document.execCommand('copy');
           ta.remove();
         }
-        b.textContent = 'Copied';
-        setTimeout(() => { b.textContent = 'Copy'; }, 1200);
+        b.textContent = T('Copied');
+        setTimeout(() => { b.textContent = T('Copy'); }, 1200);
       });
       pre.appendChild(b);
     });
   }
 
-  function renderStarters() {
+  function renderStarters(force = false) {
     const root = $('starters');
-    if (root.childElementCount) return;
+    if (!root) return;
+    if (!force && root.childElementCount) return;
+    root.textContent = '';
     const items = [
-      'Tóm tắt dự án này trong 5 dòng',
-      'Kiểm tra lỗi build hiện tại',
-      'Review các thay đổi chưa commit',
+      T('Summarize this project in 5 lines'),
+      T('Check the current build for errors'),
+      T('Review uncommitted changes'),
     ];
     for (const text of items) {
       const b = document.createElement('button');
       b.className = 'starter';
       b.type = 'button';
-      b.textContent = text;
+      b.textContent = T(text);
       b.addEventListener('click', () => { input.value = text; const t = activeTab(); if (t) { t.draft = text; saveDraft(t); } autosize(); input.focus(); });
       root.appendChild(b);
     }
@@ -1329,14 +1491,17 @@
     const t = activeTab();
     if (!t) return;
     if (input.value !== t.draft) input.value = t.draft || '';
+    input.placeholder = t.busy ? T('Do something…') : T('Ask omp anything…');
     autosize();
-    $('composerFolder').title = t.cwd || 'Project folder';
+    $('composerFolder').title = t.cwd || T('Project folder');
     $('stop').classList.toggle('hidden', !t.busy);
     $('send').disabled = !t.ready;
     $('composer').classList.toggle('busy', t.busy);
     $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
-    $('busyHint').textContent = t.busy ? 'omp đang chạy…' : '';
-    $('hintText').textContent = t.ready ? 'Enter to send · Shift+Enter newline · paste or drop files' : (t.offline ? 'Mất kết nối — tải lại trang để thử lại' : 'omp đang khởi động…');
+    $('busyHint').textContent = t.busy ? T('omp is running…') : '';
+    $('hintText').textContent = t.ready
+      ? (t.busy ? T('Enter to queue · Alt+Enter to steer') : T('Enter to send · Shift+Enter newline · paste or drop files'))
+      : (t.offline ? T('Connection lost — reload the page to try again') : T('omp is starting…'));
     renderAttachments();
     renderQueue();
     updatePending();
@@ -1395,11 +1560,11 @@
     const files = [...list].filter(Boolean);
     if (!files.length) return;
     if (t.attachments.length + files.length > MAX_ATTACHMENTS) {
-      ghost(`Tối đa ${MAX_ATTACHMENTS} tệp mỗi lần gửi`);
+      ghost(T('Up to {0} files per message', {0: MAX_ATTACHMENTS}));
       return;
     }
     for (const file of files) {
-      if (file.size > MAX_UPLOAD) { ghost(`${file.name}: tệp vượt quá 20 MB`); continue; }
+      if (file.size > MAX_UPLOAD) { ghost(T('{0}: file exceeds 20 MB', {0: file.name})); continue; }
       const id = `a${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const image = IMAGE_TYPES.test(file.type);
       const item = {
@@ -1456,13 +1621,13 @@
       name.title = a.name;
       const sub = document.createElement('span');
       sub.className = 'attachment-sub';
-      sub.textContent = a.status === 'uploading' ? 'uploading…' : a.status === 'error' ? (a.error || 'upload failed') : attachmentSize(a.size);
+      sub.textContent = a.status === 'uploading' ? T('uploading…') : a.status === 'error' ? (a.error || T('upload failed')) : attachmentSize(a.size);
       meta.append(name, sub);
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'attachment-remove';
-      x.title = `Remove ${a.name}`;
-      x.setAttribute('aria-label', `Remove ${a.name}`);
+      x.title = T('Remove {0}', {0: a.name});
+      x.setAttribute('aria-label', T('Remove {0}', {0: a.name}));
       x.innerHTML = icon('x');
       x.addEventListener('click', () => removeAttachment(a.id));
       node.append(meta, x);
@@ -1485,20 +1650,20 @@
       chip.className = 'queue-chip queued';
       const kind = document.createElement('span');
       kind.className = 'queue-kind';
-      kind.textContent = 'queued';
+      kind.textContent = T('queued');
       const s = document.createElement('span');
-      s.textContent = item.text || `${item.attachments?.length || 0} attachment(s)`;
+      s.textContent = item.text || T('{0} attachment(s)', {0: item.attachments?.length || 0});
       s.title = s.textContent;
       const edit = document.createElement('button');
       edit.type = 'button';
-      edit.title = 'Edit queued message';
-      edit.setAttribute('aria-label', 'Edit queued message');
+      edit.title = T('Edit queued message');
+      edit.setAttribute('aria-label', T('Edit queued message'));
       edit.appendChild(svgEl('pencil'));
       edit.addEventListener('click', () => editQueued(item.id));
       const x = document.createElement('button');
       x.type = 'button';
-      x.title = 'Remove queued message';
-      x.setAttribute('aria-label', 'Remove queued message');
+      x.title = T('Remove queued message');
+      x.setAttribute('aria-label', T('Remove queued message'));
       x.appendChild(svgEl('x'));
       x.addEventListener('click', () => removeQueued(item.id));
       chip.append(kind, s, edit, x);
@@ -1509,14 +1674,14 @@
       chip.className = `queue-chip ${item.queue === 'steering' ? 'steering' : 'follow-up'}`;
       const kind = document.createElement('span');
       kind.className = 'queue-kind';
-      kind.textContent = item.queue === 'steering' ? 'steer' : 'next';
+      kind.textContent = item.queue === 'steering' ? T('steer') : T('next');
       const s = document.createElement('span');
       s.textContent = item.text;
       s.title = item.text;
       const x = document.createElement('button');
       x.type = 'button';
-      x.title = 'Remove queued message';
-      x.setAttribute('aria-label', 'Remove queued message');
+      x.title = T('Remove queued message');
+      x.setAttribute('aria-label', T('Remove queued message'));
       x.appendChild(svgEl('x'));
       x.addEventListener('click', () => { t.send({ type: 'remove_queued', message: item.text, queue: item.queue }); });
       chip.append(kind, s, x);
@@ -1534,7 +1699,7 @@
     if (!tools.length) {
       const s = document.createElement('span');
       s.className = 'muted';
-      s.textContent = 'No tools yet.';
+      s.textContent = T('No tools yet.');
       root.appendChild(s);
     } else {
       for (const tool of tools.slice(-8)) {
@@ -1551,14 +1716,13 @@
         root.appendChild(row);
       }
     }
-    updateActivityGroup(t);
     $('planSection').classList.toggle('hidden', !(t.todo && t.todo.length));
     const plan = $('plan');
     plan.textContent = '';
     for (const phase of t.todo || []) {
       const p = document.createElement('div');
       p.className = 'plan-phase';
-      p.textContent = phase.name || 'Plan';
+      p.textContent = phase.name || T('Plan');
       plan.appendChild(p);
       for (const task of phase.tasks || []) {
         const d = document.createElement('div');
@@ -1574,10 +1738,10 @@
   function renderConn() {
     const t = activeTab();
     const dot = $('connDot');
-    if (!t) { dot.className = 'dot off'; $('connText').textContent = 'no chat'; return; }
-    if (t.offline || !t.connected) { dot.className = 'dot off'; $('connText').textContent = 'disconnected'; }
-    else if (t.ready) { dot.className = 'dot on'; $('connText').textContent = 'connected'; }
-    else { dot.className = 'dot'; $('connText').textContent = 'starting'; }
+    if (!t) { dot.className = 'dot off'; $('connText').textContent = T('no chat'); return; }
+    if (t.offline || !t.connected) { dot.className = 'dot off'; $('connText').textContent = T('disconnected'); }
+    else if (t.ready) { dot.className = 'dot on'; $('connText').textContent = T('connected'); }
+    else { dot.className = 'dot'; $('connText').textContent = T('starting'); }
   }
 
   /* ── actions ──────────────────────────────────────────────────── */
@@ -1610,20 +1774,44 @@
     autosize();
     renderComposer();
     renderQueue();
-    ghost('Đã xếp vào hàng chờ');
+    ghost(T('Added to queue'));
+  }
+
+  function sendSteer(t, text, attachments) {
+    const payload = promptPayload(t, text, attachments);
+    payload.streamingBehavior = 'steer';
+    if (!t.send(payload)) { ghost(T('Connection lost')); return; }
+    t.addMsg({ role: 'user', text, attachments: attachments.map((a) => ({ ...a, status: 'ready' })) });
+    t.attachments = [];
+    input.value = '';
+    t.draft = '';
+    saveDraft(t);
+    autosize();
+    renderComposer();
+    t.stick = true;
+    t.follow(true);
+    ghost(T('Steered into the current turn'));
   }
 
   function sendNow(t, item) {
     const payload = promptPayload(t, item.text, item.attachments || []);
     ensureNotifyPermission();
     primeAudio();
-    if (!t.send(payload)) { ghost('Mất kết nối'); return false; }
-    t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
+    if (!t.send(payload)) { ghost(T('Connection lost')); return false; }
+    t.turnStart = Date.now();
+    t.turnStep = T('Thinking…');
+    t.turnPreview = '';
     t.busy = true;
     t.done = false;
-    t.stick = true;
+    t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
+    t.stick = false;
+    t._pinTurn = true;
     renderAll();
-    t.follow(true);
+    // Put the new prompt at the top and reserve a viewport for the reply.
+    requestAnimationFrame(() => {
+      if (t !== activeTab() || !t._pinTurn) return;
+      pinTurn(t);
+    });
     return true;
   }
 
@@ -1658,16 +1846,20 @@
     renderQueue();
   }
 
-  function sendPrompt() {
+  function sendPrompt(steer = false) {
     const t = activeTab();
     if (!t) return;
     const text = input.value.trim();
     const attachments = t.attachments || [];
     if (!text && !attachments.length) return;
-    if (!t.ready) { ghost('omp đang khởi động…'); return; }
-    if (attachments.some((a) => a.status === 'uploading')) { ghost('Đang tải file lên…'); return; }
-    if (attachments.some((a) => a.status === 'error')) { ghost('Có file tải lên lỗi — xoá rồi thử lại'); return; }
-    if (t.busy) { queuePrompt(t, text, attachments); return; }
+    if (!t.ready) { ghost(T('omp is starting…')); return; }
+    if (attachments.some((a) => a.status === 'uploading')) { ghost(T('Upload in progress')); return; }
+    if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
+    if (t.busy) {
+      if (steer) sendSteer(t, text, attachments);
+      else queuePrompt(t, text, attachments);
+      return;
+    }
     const item = {
       id: `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       text,
@@ -1707,7 +1899,7 @@
     const t = activeTab();
     if (!t) return;
     t.send({ type: 'abort' });
-    ghost('Đang dừng…');
+    ghost(T('Stopping…'));
   }
 
   /* ── session menus ───────────────────────────────────────────── */
@@ -1760,7 +1952,7 @@
     openModal({
       title: 'Delete session',
       small: true,
-      body: `<p>Delete <strong>${esc(s.title || 'this session')}</strong>?<br><span class="muted">The file is moved to ~/.Trash.</span></p><p class="modal-key-hint"><kbd>Enter</kbd> delete · <kbd>Esc</kbd> cancel</p>`,
+      body: `<p>${T('Delete {0}?', { 0: `<strong>${esc(s.title || T('this session'))}</strong>` })}<br><span class="muted">${T('The file is moved to ~/.Trash.')}</span></p><p class="modal-key-hint"><kbd>Enter</kbd> ${T('delete')} · <kbd>Esc</kbd> ${T('cancel')}</p>`,
       footer: `<button class="btn" id="trashCancel">Cancel</button><button class="btn danger" id="trashOk">Delete</button>`,
       onMount: () => {
         $('trashCancel').onclick = closeModal;
@@ -1808,6 +2000,7 @@
       menu.appendChild(b);
     }
     root.appendChild(menu);
+    if (window.I18N) I18N.localize(menu);
     menu.tabIndex = -1;
     const menuItems = [...menu.querySelectorAll('.menu-item')];
     menuItems[0]?.focus();
@@ -1846,13 +2039,57 @@
     node.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
     node.style.top = `${Math.min(r.bottom + 6, innerHeight - node.offsetHeight - 8)}px`;
     S.popover = node;
+    if (window.I18N) I18N.localize(node);
     setTimeout(() => node.querySelector('input')?.focus(), 0);
+  }
+
+  function openNewChatOptions() {
+    const p = S.prefs;
+    const approval = [
+      ['', 'Default'],
+      ['always-ask', 'Always ask'],
+      ['always-ask-cached', 'Always ask once'],
+      ['write', 'Before write'],
+      ['yolo', 'YOLO (no approval)'],
+    ].map(([v, label]) => `<option value="${v}" ${p.approvalMode === v ? 'selected' : ''}>${esc(T(label))}</option>`).join('');
+    openModal({
+      title: T('New chat options'),
+      kind: 'new-chat-options',
+      small: true,
+      body: `<div class="field"><label for="sessApproval">${T('Approval mode')}</label><select id="sessApproval">${approval}</select></div>
+        <div class="field"><label for="sessFlags">${T('Extra omp arguments')}</label><input id="sessFlags" type="text" value="${esc(p.extraFlags || '')}" placeholder="--add-dir /path --tools read,write --max-cost 2" autocomplete="off"></div>
+        <p class="settings-hint">${T('Applied when a new chat starts. Quote values that contain spaces.')}</p>`,
+      footer: `<button class="btn" id="newOptsCancel">${T('Cancel')}</button><button class="btn primary" id="newOptsSave">${T('Save')}</button>`,
+      onMount: () => {
+        $('newOptsCancel').onclick = closeModal;
+        $('newOptsSave').onclick = () => {
+          p.approvalMode = $('sessApproval').value;
+          p.extraFlags = $('sessFlags').value.trim();
+          savePrefs();
+          const flags = sessionFlags();
+          const t = activeTab();
+          if (t && t.isUntouched()) {
+            t.flags = flags;
+            t.msgs = [];
+            t.path = null;
+            t.title = '';
+            t.ready = false;
+            t.busy = false;
+            t.send({ type: 'new', cwd: t.cwd, args: flags });
+            renderAll();
+          }
+          closeModal();
+          ghost(T('Session options saved'));
+        };
+      },
+    });
   }
 
   function openMoreMenu() {
     openMenu($('moreBtn'), [
       { label: 'Refresh sessions', icon: 'refresh', shortcut: 'Alt R', action: refreshSessions },
       { label: 'Settings', icon: 'settings', shortcut: 'Alt ,', action: openSettings },
+      { label: 'New chat options', icon: 'settings', action: openNewChatOptions },
       { label: 'Choose folder', icon: 'folder', shortcut: 'Alt O', action: openFolderModal },
       { sep: true },
       { label: S.prefs.showRail ? 'Hide sidebar' : 'Show sidebar', icon: 'panel-left', action: toggleRail },
@@ -1886,7 +2123,12 @@
     S.modelIndex = 0;
     search.addEventListener('input', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { S.modelQuery = search.value; t.send({ type: 'models', query: search.value }); }, 160);
+      timer = setTimeout(() => {
+        S.modelQuery = search.value;
+        S.modelsLoading = true;
+        renderModelList();
+        t.send({ type: 'models', query: search.value });
+      }, 160);
     });
     search.addEventListener('keydown', (e) => {
       const rows = S.models || [];
@@ -1896,6 +2138,7 @@
       else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
     });
     S.modelQuery = '';
+    S.modelsLoading = true;
     t.send({ type: 'models', query: '' });
     renderModelList();
   }
@@ -1905,9 +2148,9 @@
     const ctx = fmtCtx(r.contextWindow);
     if (ctx) badges.push(`<span class="m-badge ctx">${esc(ctx)} ctx</span>`);
     const input = Array.isArray(r.input) ? r.input : [];
-    if (input.includes('image')) badges.push('<span class="m-badge vision">Vision</span>');
-    else if (input.length) badges.push('<span class="m-badge">Text</span>');
-    if (r.reasoning === true) badges.push('<span class="m-badge reasoning">Reasoning</span>');
+    if (input.includes('image')) badges.push(`<span class="m-badge vision">${T('Vision')}</span>`);
+    else if (input.length) badges.push(`<span class="m-badge">${T('Text')}</span>`);
+    if (r.reasoning === true) badges.push(`<span class="m-badge reasoning">${T('Reasoning')}</span>`);
     const cost = r.cost || {};
     const pin = fmtPrice(cost.input), pout = fmtPrice(cost.output);
     if (pin || pout) badges.push(`<span class="m-badge price">${esc(pin || '?')} / ${esc(pout || '?')} Mtok</span>`);
@@ -1919,7 +2162,7 @@
     if (!tab) return;
     tab.send({ type: 'model', provider: r.provider, modelId: r.id });
     closePopover();
-    ghost(`Đang dùng ${r.name || r.id}`);
+    ghost(T('Using {0}', {0: r.name || r.id}));
   }
 
   function renderModelList() {
@@ -1928,12 +2171,14 @@
     const rows = S.models || [];
     const total = S.modelTotal || rows.length;
     const meta = $('modelMeta');
-    if (meta) meta.textContent = `${rows.length}${total > rows.length ? ` / ${total}` : ''} models · ↑↓ Enter`;
+    if (meta) meta.textContent = S.modelsLoading
+      ? T('Loading catalog…')
+      : T('{0} models · ↑↓ Enter', { 0: `${rows.length}${total > rows.length ? ` / ${total}` : ''}` });
     root.textContent = '';
     if (!rows.length) {
       const d = document.createElement('div');
       d.className = 'empty-note';
-      d.textContent = 'No models match this search';
+      d.textContent = S.modelsLoading ? T('Loading catalog…') : T('No models match this search');
       root.appendChild(d);
       return;
     }
@@ -1956,7 +2201,7 @@
         b.type = 'button';
         b.className = 'model-row' + (i === S.modelIndex ? ' active' : '') + (r.current ? ' current' : '');
         b.style.setProperty('--prov', providerTone(provider));
-        b.innerHTML = `<span class="model-rail"></span><span class="model-main"><span class="model-top"><span class="m-name">${esc(r.name || r.id || 'model')}</span>${r.current ? '<span class="m-badge current">Current</span>' : ''}${(r.roles || []).map((x) => `<span class="m-badge role">${esc(x.label || x.role || '')}</span>`).join('')}</span><span class="m-idline"><span class="m-id">${esc(r.id || '')}</span><span class="m-provider">${esc(provider)}</span></span><span class="m-meta">${modelBadges(r)}</span></span><span class="model-check">${i === S.modelIndex ? icon('check') : ''}</span>`;
+        b.innerHTML = `<span class="model-rail"></span><span class="model-main"><span class="model-top"><span class="m-name">${esc(r.name || r.id || 'model')}</span>${r.current ? `<span class="m-badge current">${T('Current')}</span>` : ''}${(r.roles || []).map((x) => `<span class="m-badge role">${esc(x.label || x.role || '')}</span>`).join('')}</span><span class="m-idline"><span class="m-id">${esc(r.id || '')}</span><span class="m-provider">${esc(provider)}</span></span><span class="m-meta">${modelBadges(r)}</span></span><span class="model-check">${i === S.modelIndex ? icon('check') : ''}</span>`;
         b.addEventListener('click', () => selectModel(r));
         root.appendChild(b);
       }
@@ -1975,11 +2220,12 @@
       const b = document.createElement('button');
       b.className = 'level-row' + (t.effort === level ? ' current' : '');
       b.type = 'button';
-      b.innerHTML = `${icon('brain')}<span>${esc(level)}</span>`;
+      const label = T(level);
+      b.innerHTML = `${icon('brain')}<span>${esc(label)}</span>`;
       b.addEventListener('click', () => {
         t.send({ type: 'effort', level });
         closePopover();
-        ghost(`Effort: ${level}`);
+        ghost(T('Effort: {0}', { 0: label }));
       });
       list.appendChild(b);
     }
@@ -1993,7 +2239,7 @@
     const t = activeTab();
     const start = (t && t.cwd) || S.prefs.lastFolder || S.helloCwd || '';
     S.folderPath = start;
-    const body = `<div class="dir-path"><input id="dirInput" type="text" value="${esc(start)}" spellcheck="false"><button class="btn" id="dirGo">Go</button></div><div class="dir-list" id="dirList"><div class="empty-note">Loading…</div></div>`;
+    const body = `<div class="dir-path"><input id="dirInput" type="text" value="${esc(start)}" spellcheck="false"><button class="btn" id="dirGo">${T('Go')}</button></div><div class="dir-list" id="dirList"><div class="empty-note">${T('Loading…')}</div></div>`;
     openModal({
       title: 'Project folder',
       body,
@@ -2012,11 +2258,12 @@
           if (current && current.isUntouched()) {
             current.cwd = path;
             current.path = null;
-            current.title = 'New chat';
+            current.title = '';
             current.msgs = [];
             current.ready = false;
             current.busy = false;
-            current.send({ type: 'new', cwd: path });
+            current.flags = sessionFlags();
+            current.send({ type: 'new', cwd: path, args: current.flags });
             renderAll();
           } else {
             createTab({ cwd: path });
@@ -2044,7 +2291,7 @@
     if (!entries.length) {
       const d = document.createElement('div');
       d.className = 'empty-note';
-      d.textContent = 'No folders';
+      d.textContent = T('No folders');
       root.appendChild(d);
     }
     for (const e of entries) {
@@ -2075,15 +2322,18 @@
     closeModal();
     const t = activeTab();
     if (!t) return;
-    if (!t.ready) { ghost('omp đang khởi động…'); return; }
+    if (!t.ready) { ghost(T('omp is starting…')); return; }
     const text = `/${name}${args ? ` ${args}` : ''}`;
     if (t.busy) { queuePrompt(t, text, []); return; }
-    if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
+    if (!t.send({ type: 'prompt', text })) { ghost(T('Connection lost')); return; }
+    t.turnStart = Date.now();
+    t.turnStep = T('Thinking…');
+    t.turnPreview = '';
     t.busy = true;
     t.done = false;
     t.stick = true;
     renderAll();
-    ghost(`Đang chạy ${name}…`);
+    ghost(T('Running {0}…', {0: name}));
   }
 
   function configureCommand(c) {
@@ -2092,7 +2342,7 @@
       title: c.name,
       kind: 'command-config',
       small: true,
-      body: `<p>${esc(c.description || '')}</p><div class="field"><label for="commandArgs">${esc(hint || 'Arguments')}</label><input id="commandArgs" type="text" placeholder="${esc(hint)}" autocomplete="off"></div><p class="settings-hint">Để trống nếu lệnh không cần tham số.</p>`,
+      body: `<p>${esc(c.description || '')}</p><div class="field"><label for="commandArgs">${esc(hint || T('Arguments'))}</label><input id="commandArgs" type="text" placeholder="${esc(hint)}" autocomplete="off"></div><p class="settings-hint">${T('Leave blank if the command takes no arguments.')}</p>`,
       footer: '<button class="btn" id="commandCancel">Cancel</button><button class="btn primary" id="commandRun">Run</button>',
       onMount: () => {
         const el = $('commandArgs');
@@ -2118,17 +2368,17 @@
     const list = settingsCommandRows(t);
     root.textContent = '';
     if (!t?.commands?.length) {
-      root.innerHTML = '<div class="empty-note">Đang tải command catalog từ omp…</div>';
+      root.innerHTML = `<div class="empty-note">${T('Loading command catalog from omp…')}</div>`;
       t?.send({ type: 'commands' });
       return;
     }
     if (!list.length) {
-      root.innerHTML = '<div class="empty-note">Không có command khớp.</div>';
+      root.innerHTML = `<div class="empty-note">${T('No matching commands.')}</div>`;
       return;
     }
     let group = '';
     for (const c of list) {
-      const g = COMMAND_GROUPS[c.source] || c.source || 'Commands';
+      const g = T(COMMAND_GROUPS[c.source] || c.source || 'Commands');
       if (g !== group) {
         group = g;
         const h = document.createElement('div');
@@ -2139,17 +2389,18 @@
       const row = document.createElement('div');
       row.className = 'settings-command';
       const hint = c.input?.hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
-      row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>${esc(c.name)}</code>${hint}</div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? 'Configure' : 'Run'}</button>`;
+      row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>${esc(c.name)}</code>${hint}</div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? T('Configure') : T('Run')}</button>`;
       row.querySelector('button').addEventListener('click', () => c.input?.hint ? configureCommand(c) : runOmpCommand(c.name));
       root.appendChild(row);
     }
+    if (window.I18N) I18N.localize(root);
   }
 
   function openSettings() {
     const p = S.prefs;
     const t = activeTab();
     const commands = t?.commands || [];
-    const modelLabel = t?.model || 'No model yet';
+    const modelLabel = t?.model || T('No model yet');
     const body = `
       <div class="settings-shell">
         <nav class="settings-nav" role="tablist" aria-label="Settings sections">
@@ -2167,16 +2418,16 @@
               <button class="btn" id="settingsModel" type="button">Change model…</button>
             </div>
             <h3 class="settings-title">Reasoning effort</h3>
-            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${(t?.efforts?.length ? t.efforts : ['auto','off','low','medium','high']).map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>
+            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${(t?.efforts?.length ? t.efforts : ['auto','off','low','medium','high']).map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>
             <h3 class="settings-title">Runtime</h3>
             <div class="settings-toggles">
-              <label class="settings-toggle"><span><strong>Fast mode</strong><small>Priority service tier${t?.fastEnabled ? '' : ' · unavailable for this model'}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
-              <label class="settings-toggle"><span><strong>Slow mode</strong><small>Low-priority lane${t?.slowSupported ? '' : ' · unavailable for this model'}</small></span><input id="setSlow" type="checkbox" ${t?.slow ? 'checked' : ''} ${t?.slowSupported ? '' : 'disabled'}></label>
+              <label class="settings-toggle"><span><strong>Fast mode</strong><small>${esc(T('Priority service tier'))}${t?.fastEnabled ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
+              <label class="settings-toggle"><span><strong>Slow mode</strong><small>${esc(T('Low-priority lane'))}${t?.slowSupported ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setSlow" type="checkbox" ${t?.slow ? 'checked' : ''} ${t?.slowSupported ? '' : 'disabled'}></label>
               <label class="settings-toggle"><span><strong>Auto-compaction</strong><small>Compact when context fills up</small></span><input id="setAutoCompaction" type="checkbox" ${t?.autoCompaction ? 'checked' : ''}></label>
               <label class="settings-toggle"><span><strong>Auto-retry</strong><small>Retry transient provider failures</small></span><input id="setAutoRetry" type="checkbox" ${t?.autoRetry ? 'checked' : ''}></label>
             </div>
             <h3 class="settings-title">Queue</h3>
-            <p class="settings-note">Khi omp đang trả lời, tin nhắn mới luôn vào hàng chờ và chỉ được gửi sau khi lượt hiện tại xong. Chip trong composer cho phép sửa hoặc xoá trước khi tới lượt.</p>
+            <p class="settings-note">${T('While omp is replying, new messages are queued and sent only after the current turn ends. Composer chips let you edit or remove them before they are sent.')}</p>
             <h3 class="settings-title">Quick commands</h3>
             <div class="settings-actions">
               <button type="button" class="btn" data-cmd="compact">Compact context</button>
@@ -2187,10 +2438,12 @@
               <button type="button" class="btn" data-cmd="export">Export HTML</button>
               <button type="button" class="btn danger" id="setClearContext">Clear context</button>
             </div>
-            <p class="settings-hint">Các command có tham số sẽ được đưa vào composer để anh nhập tiếp.</p>
+            <p class="settings-hint">${T('Commands with arguments open in the composer for you to finish.')}</p>
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="appearance">
+            <h3 class="settings-title">Language</h3>
+            <div class="settings-field"><label for="setLanguage">Interface language</label><select id="setLanguage">${I18N.languages.map((l) => `<option value="${esc(l.code)}" ${p.language === l.code ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
             <h3 class="settings-title">Density & layout</h3>
             <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><output id="setFontVal">${Math.round(p.fontScale * 100)}%</output></div></div>
             <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><output id="setRailVal">${p.railWidth}px</output></div></div>
@@ -2200,11 +2453,11 @@
               <label class="settings-toggle"><span><strong>Activity rail</strong><small>Plan, context, tool activity</small></span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
             </div>
             <h3 class="settings-title">Motion</h3>
-            <p class="settings-note">Hiệu ứng tôn trọng <code>prefers-reduced-motion</code>; không có animation nào là bắt buộc để hiểu trạng thái.</p>
+            <p class="settings-note">${T('Motion respects <code>prefers-reduced-motion</code>; no animation is required to understand state.')}</p>
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="commands">
-            <div class="settings-command-head"><div><h3 class="settings-title">Actions</h3><p class="settings-hint">Mọi năng lực của omp ở đây dưới dạng nút — không cần nhớ lệnh.</p></div><button type="button" class="btn" id="settingsRefreshCommands">Refresh</button></div>
+            <div class="settings-command-head"><div><h3 class="settings-title">Actions</h3><p class="settings-hint">${T('Every omp capability is a button here — no command syntax to remember.')}</p></div><button type="button" class="btn" id="settingsRefreshCommands">${T('Refresh')}</button></div>
             <div class="settings-search">${icon('search')}<input id="settingsCommandSearch" type="search" placeholder="Search commands and capabilities" autocomplete="off" aria-label="Search commands"></div>
             <div id="settingsCommands" class="settings-commands"></div>
           </section>
@@ -2216,7 +2469,7 @@
             <button class="btn" id="testSound" type="button">Test sound</button>
             <h3 class="settings-title">Desktop notifications</h3>
             <div class="settings-field"><span class="muted" id="notifyState">Checking…</span><button class="btn mini" id="enableNotify" type="button">Enable</button></div>
-            <p class="settings-note">Notification chỉ hiện khi tab đang ẩn; nội dung không chứa transcript.</p>
+            <p class="settings-note">${T('Notifications appear only when the tab is hidden and never include transcript content.')}</p>
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="shortcuts">
@@ -2231,9 +2484,10 @@
             <div class="shortcut-grid">
               <div><span>Confirm delete</span><kbd>Enter</kbd></div><div><span>Cancel dialog</span><kbd>Esc</kbd></div>
               <div><span>Send</span><kbd>Enter</kbd></div><div><span>New line</span><kbd>Shift Enter</kbd></div>
-              <div><span>New line</span><kbd>Shift Enter</kbd></div><div><span>Close overlay</span><kbd>Esc</kbd></div>
+              <div><span>Queue message</span><kbd>Enter</kbd></div><div><span>Steer current turn</span><kbd>Alt Enter</kbd></div>
+              <div><span>Close overlay</span><kbd>Esc</kbd></div>
             </div>
-            <p class="settings-hint">Cmd+T và Cmd+W do trình duyệt giữ; bản web dùng Alt để không đụng phím hệ thống.</p>
+            <p class="settings-hint">${T('Cmd+T and Cmd+W stay with the browser; the web app uses Alt to avoid system keys.')}</p>
           </section>
         </div>
       </div>`;
@@ -2241,7 +2495,7 @@
       title: 'Settings',
       kind: 'settings',
       body,
-      footer: `<span class="settings-foot-note">Thay đổi được lưu tự động</span><button class="btn" id="setReset">Reset appearance</button><button class="btn primary" id="setDone">Done</button>`,
+      footer: `<span class="settings-foot-note">${T('Changes are saved automatically')}</span><button class="btn" id="setReset">Reset appearance</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
         document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => settingsTab(b.dataset.settingsTab)));
         const update = () => {
@@ -2259,14 +2513,24 @@
           if ($('setVolVal')) $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
           applyPrefs(); savePrefs();
         };
+        $('setLanguage').onchange = (e) => {
+          p.language = e.target.value;
+          savePrefs();
+          I18N.setLanguage(p.language, true);
+          closeModal();
+          renderAll();
+          renderStarters(true);
+          setTimeout(openSettings, 0);
+        };
         ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
         ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
         $('settingsModel').onclick = () => { closeModal(); setTimeout(openModelPicker, 0); };
-        $('setEffort').onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(`Effort: ${e.target.value}`); };
+        $('setEffort').onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(T('Effort: {0}', { 0: T(e.target.value) })); };
+        const toggleLabel = { fast: 'Fast mode', slow: 'Slow mode', auto_compaction: 'Auto-compaction', auto_retry: 'Auto-retry' };
         const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
           if (!t) return;
           t.send({ type: 'agent_setting', key, value: e.target.checked });
-          ghost(`${key.replace('_', ' ')}: ${e.target.checked ? 'on' : 'off'}`);
+          ghost(`${T(toggleLabel[key] || key)}: ${T(e.target.checked ? 'on' : 'off')}`);
         });
         agentToggle('setFast', 'fast');
         agentToggle('setSlow', 'slow');
@@ -2279,7 +2543,7 @@
             title: 'Clear context',
             kind: 'clear-context',
             small: true,
-            body: '<p>Xoá toàn bộ ngữ cảnh hội thoại hiện tại? Transcript trên đĩa vẫn được giữ.</p><p class="muted">Press Enter to confirm · Esc to cancel</p>',
+            body: `<p>${T('Clear the current conversation context? The transcript on disk is kept.')}</p><p class="muted">${T('Press Enter to confirm · Esc to cancel')}</p>`,
             footer: '<button class="btn" id="clearCancel">Cancel</button><button class="btn danger" id="clearOk">Clear context</button>',
             onMount: () => {
               $('clearCancel').onclick = closeModal;
@@ -2300,7 +2564,7 @@
           savePrefs(); applyPrefs(); settingsTab('appearance'); openSettings();
         };
         $('setDone').onclick = closeModal;
-        $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost('Đang tải command catalog…'); });
+        $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost(T('Loading command catalog from omp…')); });
         $('settingsCommandSearch')?.addEventListener('input', renderSettingsCommands);
         renderSettingsCommands();
       },
@@ -2310,7 +2574,7 @@
   function checkUpdates() {
     const t = activeTab() || S.tabs[0];
     if (t) t.send({ type: 'update_check' });
-    ghost('Đang kiểm tra cập nhật…');
+    ghost(T('Checking for updates…'));
   }
 
   function openUpdateModal() {
@@ -2331,7 +2595,7 @@
           const t = activeTab() || S.tabs[0];
           if (t) t.send({ type: 'update_run' });
           closeModal();
-          ghost('Đang cập nhật…');
+          ghost(T('Updating…'));
         };
       },
     });
@@ -2339,8 +2603,8 @@
 
   function renderUpdateBody() {
     const u = S.update;
-    if (!u) return '<p class="muted">Chưa kiểm tra.</p>';
-    return `<p>Installed: <strong>${esc(u.current || '—')}</strong></p><p>Latest: <strong>${esc(u.latest || '—')}</strong></p><p class="muted">${u.available ? 'Có bản mới.' : 'Bạn đang dùng bản mới nhất.'}</p>`;
+    if (!u) return `<p class="muted">${T('Not checked yet.')}</p>`;
+    return `<p>${T('Installed')}: <strong>${esc(u.current || '—')}</strong></p><p>${T('Latest')}: <strong>${esc(u.latest || '—')}</strong></p><p class="muted">${u.available ? T('A new version is available.') : T('You are on the latest version.')}</p>`;
   }
 
   function renderUpdateModal() {
@@ -2359,7 +2623,7 @@
         <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
-      </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">Browser-reserved shortcuts like Cmd+T cannot be captured by a page, so the web build uses Alt.</p>`,
+      </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">${T('Cmd+T and Cmd+W are reserved by the browser; the web build uses Alt.')}</p>`,
       footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
       onMount: () => { $('shortcutsDone').onclick = closeModal; },
     });
@@ -2387,6 +2651,7 @@
     $('modalRoot').querySelector('.modal-wrap').addEventListener('pointerdown', (e) => {
       if (e.target === e.currentTarget) closeModal();
     });
+    if (window.I18N) I18N.localize(root);
     if (onMount) onMount();
     const rootEl = root.querySelector('.modal');
     if (rootEl && !rootEl.contains(document.activeElement)) {
@@ -2483,16 +2748,16 @@
     const el = $('notifyState');
     if (!el) return;
     const p = notifyPermission();
-    el.textContent = p === 'granted' ? 'Allowed' : p === 'denied' ? 'Blocked in browser settings' : p === 'unsupported' ? 'Not supported' : 'Not enabled';
+    el.textContent = T(p === 'granted' ? 'Allowed' : p === 'denied' ? 'Blocked in browser settings' : p === 'unsupported' ? 'Not supported' : 'Not enabled');
     const b = $('enableNotify');
-    if (b) b.textContent = p === 'granted' ? 'Allowed' : 'Enable';
+    if (b) b.textContent = T(p === 'granted' ? 'Allowed' : 'Enable');
   }
 
   function maybeNotify(tab) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
       new Notification('omp', {
-        body: `${tab.title || 'Chat'} — đã trả lời xong`,
+        body: T('{0} — turn complete', {0: titleText(tab.title)}),
         silent: true,
         tag: `omp-${tab.id}`,
       });
@@ -2510,7 +2775,7 @@
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      sendPrompt();
+      sendPrompt(!!e.altKey);
     }
   });
 
@@ -2574,40 +2839,108 @@
 
   function updatePending() {
     const t = activeTab();
-    let p = document.getElementById('pending');
-    if (!t || !t.busy || !streamEl || !streamEl.isConnected) {
-      if (p) p.remove();
+    const el = document.getElementById('turnStatus');
+    if (!t) { if (el) el.remove(); return; }
+
+    if (t.busy) {
+      if (!streamEl || !streamEl.isConnected) return;
+      if (!t.turnStart) t.turnStart = Date.now();
+      let node = el;
+      if (!node) {
+        node = document.createElement('div');
+        node.id = 'turnStatus';
+        node.className = 'turn-status';
+        node.setAttribute('role', 'status');
+        node.setAttribute('aria-live', 'polite');
+        node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-step"></span>';
+      }
+      node.classList.add('live');
+      node.classList.remove('done');
+      const secs = Math.max(0, Math.floor((Date.now() - t.turnStart) / 1000));
+      node.querySelector('.ts-time').textContent = T('Working for {0}s', { 0: secs });
+      const step = t.turnStep || T('Thinking…');
+      node.querySelector('.ts-step').textContent = t.turnPreview ? `${step} · ${t.turnPreview}` : step;
+      if (!node.isConnected) {
+        const users = streamEl.querySelectorAll('.msg.user');
+        const anchor = users[users.length - 1];
+        if (anchor && anchor.nextSibling) streamEl.insertBefore(node, anchor.nextSibling);
+        else streamEl.appendChild(node);
+      }
+      if (t.stick) t.follow(false);
       return;
     }
-    const last = t.msgs[t.msgs.length - 1];
-    const waiting = !last || last.role === 'user' || last.role === 'notice' ||
-      (last.role === 'tool' && !!last.done);
-    if (!waiting) {
-      if (p) p.remove();
-      return;
+
+    t._pinTurn = false;
+    const spacer = document.getElementById('turnSpacer');
+    if (spacer) spacer.remove();
+
+    if (el && el.classList.contains('live')) {
+      const secs = t.turnStart ? Math.max(1, Math.round((Date.now() - t.turnStart) / 1000)) : 0;
+      el.classList.remove('live');
+      el.classList.add('done');
+      el.querySelector('.ts-time').textContent = secs ? T('Worked for {0}s', { 0: secs }) : T('Done');
+      el.querySelector('.ts-step').textContent = '';
+      t.turnStart = 0;
+      t.turnStep = '';
+      t.turnPreview = '';
+      t._pinTurn = false;
+      const spacer = document.getElementById('turnSpacer');
+      if (spacer) spacer.remove();
+      if (t.stick) t.follow(false);
     }
-    if (!p) {
-      p = document.createElement('div');
-      p.id = 'pending';
-      p.className = 'pending';
-      p.setAttribute('role', 'status');
-      p.setAttribute('aria-live', 'polite');
-      p.innerHTML = '<span class="typing"><i></i><i></i><i></i></span><span>omp đang trả lời…</span>';
-    }
-    streamEl.appendChild(p);
-    if (t.stick) t.follow(false);
+  }
+
+  function scheduleStickScroll(el, allowed, after) {
+    if (!el || el._stickRaf || !allowed()) return;
+    const tick = () => {
+      el._stickRaf = 0;
+      if (!el.isConnected || !allowed()) return;
+      const target = el.scrollHeight - el.clientHeight;
+      const diff = target - el.scrollTop;
+      if (diff > 1) {
+        // Ease toward the newest content instead of snapping; 35% per frame
+        // keeps up with streaming while still looking continuous.
+        const move = Math.max(6, diff * 0.35);
+        el.scrollTop = Math.min(target, el.scrollTop + move);
+        el._lastAutoTop = el.scrollTop;
+      }
+      if (after) after();
+      if (el.scrollHeight - el.clientHeight - el.scrollTop > 1) {
+        el._stickRaf = requestAnimationFrame(tick);
+      }
+    };
+    el._stickRaf = requestAnimationFrame(tick);
+  }
+
+  function animateHeight(el, from, to) {
+    if (!el || !el.isConnected || from === to || from < 1) return;
+    clearTimeout(el._heightTimer);
+    el.style.transition = 'none';
+    el.style.height = `${from}px`;
+    void el.offsetHeight;
+    el.style.transition = 'height .18s ease';
+    el.style.height = `${to}px`;
+    el._heightTimer = setTimeout(() => {
+      if (!el.isConnected) return;
+      el.style.height = '';
+      el.style.transition = '';
+    }, 200);
   }
 
   function updateJump() {
     const t = activeTab();
     if (!t) { $('jump').classList.add('hidden'); return; }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-    $('jump').classList.toggle('hidden', near);
+    $('jump').classList.toggle('hidden', t.stick || near);
   }
 
   transcript.addEventListener('scroll', () => {
     const t = activeTab();
     if (!t) return;
+    if (performance.now() < (t._scrollGuardUntil || 0)) {
+      t.scrollTop = transcript.scrollTop;
+      return;
+    }
     if (t.programmaticScroll) {
       t.programmaticScroll = false;
       t.scrollTop = transcript.scrollTop;
@@ -2615,7 +2948,7 @@
     }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     const prev = t.scrollTop || 0;
-    if (transcript.scrollTop < prev - 1) t.stick = false;
+    if (transcript.scrollTop < prev - 1) { t.stick = false; t._pinTurn = false; }
     else if (near) t.stick = true;
     t.scrollTop = transcript.scrollTop;
     updateJump();
@@ -2624,12 +2957,18 @@
   transcript.addEventListener('wheel', (e) => {
     const t = activeTab();
     if (!t) return;
-    if (e.deltaY < 0) { t.stick = false; t.programmaticScroll = false; updateJump(); }
+    t._userInteracted = true;
+    if (e.deltaY < 0) { t.stick = false; t._pinTurn = false; t.programmaticScroll = false; updateJump(); }
+  }, { passive: true });
+
+  transcript.addEventListener('pointerdown', () => {
+    const t = activeTab();
+    if (t) { t._userInteracted = true; t.stick = false; t._pinTurn = false; }
   }, { passive: true });
 
   transcript.addEventListener('touchstart', () => {
     const t = activeTab();
-    if (t) { t.stick = false; t.programmaticScroll = false; }
+    if (t) { t._userInteracted = true; t.stick = false; t._pinTurn = false; t.programmaticScroll = false; }
   }, { passive: true });
 
   transcript.addEventListener('keydown', (e) => {
@@ -2675,7 +3014,7 @@
   $('send').addEventListener('click', sendPrompt);
   $('stop').addEventListener('click', abortTurn);
   $('search').addEventListener('input', () => { S.search = $('search').value; renderSessions(); });
-  $('conn').addEventListener('click', () => { refreshSessions(); ghost('Đang làm mới…'); });
+  $('conn').addEventListener('click', () => { refreshSessions(); ghost(T('Refreshing…')); });
   $('scrim').addEventListener('click', closeModal);
 
   /* ── boot ────────────────────────────────────────────────────── */
@@ -2685,15 +3024,19 @@
   renderStarters();
   if (!token) {
     openModal({
-      title: 'Missing token',
+      title: T('Missing token'),
       small: true,
-      body: '<p class="muted">Open the URL printed by <code>omp-web</code> (it contains <code>?token=…</code>).</p>',
-      footer: '<button class="btn primary" id="tokenClose">Close</button>',
+      body: `<p class="muted">${T('Open the URL printed by <code>omp-web</code> (it contains <code>?token=…</code>).')}</p>`,
+      footer: `<button class="btn primary" id="tokenClose">${T('Close')}</button>`,
       onMount: () => { $('tokenClose').onclick = closeModal; },
     });
     $('connDot').className = 'dot off';
-    $('connText').textContent = 'missing token';
+    $('connText').textContent = T('Missing token');
     return;
   }
+  setInterval(() => {
+    const t = activeTab();
+    if (t && t.busy) updatePending();
+  }, 1000);
   createTab({ cwd: S.prefs.lastFolder || '' });
 })();

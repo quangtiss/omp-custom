@@ -9,16 +9,16 @@
 </head>
 <body>
 <div class="app" id="app">
-  <aside class="rail" id="rail" aria-label="Sessions">
+  <aside class="rail" id="rail" aria-label="Sessions" data-i18n-aria="Sessions">
     <div class="rail-head">
       <div class="brand"><span class="brand-mark" data-icon="hex"></span><span class="brand-name">omp</span><span class="brand-tag">web</span></div>
       <span class="rail-live hidden" id="railLive" aria-live="polite"></span>
-      <button class="icon-btn" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" data-icon="panel-left"></button>
+      <button class="icon-btn" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" data-i18n-title="Toggle sidebar" data-i18n-aria="Toggle sidebar" data-icon="panel-left"></button>
     </div>
-    <button class="new-btn" id="newBtn" data-icon="plus"><span>New chat</span><kbd>Alt N</kbd></button>
+    <button class="new-btn" id="newBtn" data-icon="plus"><span data-i18n="New chat">New chat</span><kbd>Alt N</kbd></button>
     <label class="search-box">
       <span class="search-icon" data-icon="search"></span>
-      <input id="search" type="search" placeholder="Search sessions" autocomplete="off" aria-label="Search sessions">
+      <input id="search" type="search" placeholder="Search sessions" data-i18n-placeholder="Search sessions" autocomplete="off" aria-label="Search sessions" data-i18n-aria="Search sessions">
     </label>
     <div class="rail-scroll" id="sessionList"></div>
     <button class="conn" id="conn" type="button" title="Connection status">
@@ -27,72 +27,72 @@
   </aside>
 
   <main class="main">
-    <div class="tabstrip" id="tabstrip" role="tablist" aria-label="Open chats"></div>
+    <div class="tabstrip" id="tabstrip" role="tablist" aria-label="Open chats" data-i18n-aria="Open chats"></div>
 
     <header class="topbar">
       <div class="top-left">
-        <button class="icon-btn mobile-rail-btn" id="mobileRail" type="button" title="Sessions" aria-label="Sessions" aria-expanded="false" data-icon="panel-left"></button>
-        <button class="crumb-btn" id="folderBtn" title="Choose project folder (Alt O)">
+        <button class="icon-btn mobile-rail-btn" id="mobileRail" type="button" title="Sessions" aria-label="Sessions" data-i18n-title="Sessions" data-i18n-aria="Sessions" aria-expanded="false" data-icon="panel-left"></button>
+        <button class="crumb-btn" id="folderBtn" title="Choose project folder (Alt O)" data-i18n-title="Choose project folder (Alt O)">
           <span class="crumb" id="crumb">Projects</span>
           <span class="chev" data-icon="chevron-down"></span>
         </button>
         <span class="sep">/</span>
         <div class="chat-title" id="chatTitle">New chat</div>
         <span class="live-status hidden" id="liveStatus" aria-live="polite"><span class="typing"><i></i><i></i><i></i></span><span id="liveText">replying</span></span>
-        <button class="update-badge hidden" id="updateBadge" type="button" title="Update available"><span data-icon="refresh"></span><span id="updateText">Update</span></button>
+        <button class="update-badge hidden" id="updateBadge" type="button" title="Update available" data-i18n-title="Update available"><span data-icon="refresh"></span><span id="updateText">Update</span></button>
       </div>
       <div class="top-right">
         <button class="pill" id="modelBtn" title="Choose model (Alt K)"><span class="pill-icon" data-icon="cpu"></span><span id="modelText">default model</span><span class="chev" data-icon="chevron-down"></span></button>
-        <button class="pill subtle" id="effortBtn" title="Thinking effort"><span class="pill-icon" data-icon="brain"></span><span id="effortText">effort</span></button>
+        <button class="pill subtle" id="effortBtn" title="Thinking effort" data-i18n-title="Thinking effort"><span class="pill-icon" data-icon="brain"></span><span id="effortText">effort</span></button>
         <span class="ctx" id="ctxText"></span>
-        <button class="icon-btn" id="refreshBtn" title="Refresh sessions (Alt R)" aria-label="Refresh sessions" data-icon="refresh"></button>
-        <button class="icon-btn" id="moreBtn" title="More" aria-label="More" aria-haspopup="menu" data-icon="more"></button>
+        <button class="icon-btn" id="refreshBtn" title="Refresh sessions (Alt R)" aria-label="Refresh sessions" data-i18n-title="Refresh sessions (Alt R)" data-i18n-aria="Refresh sessions" data-icon="refresh"></button>
+        <button class="icon-btn" id="moreBtn" title="More" aria-label="More" data-i18n-title="More" data-i18n-aria="More" aria-haspopup="menu" data-icon="more"></button>
       </div>
     </header>
 
-    <div class="transcript" id="transcript" tabindex="0" aria-label="Transcript">
+    <div class="transcript" id="transcript" tabindex="0" aria-label="Transcript" data-i18n-aria="Transcript">
       <div class="empty" id="empty">
         <div class="empty-mark" data-icon="hex"></div>
-        <h1>Bắt đầu chat với omp</h1>
-        <p>Hỏi về dự án, sửa code, chạy lệnh — tool call, kế hoạch và Markdown hiển thị trực tiếp tại đây.</p>
+        <h1 data-i18n="Start chatting with omp">Start chatting with omp</h1>
+        <p data-i18n="Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.">Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.</p>
         <div class="starters" id="starters"></div>
       </div>
     </div>
-    <button class="jump hidden" id="jump" type="button" title="Jump to latest"><span data-icon="arrow-down"></span> Latest</button>
+    <button class="jump hidden" id="jump" type="button" title="Jump to latest" data-i18n-title="Jump to latest"><span data-icon="arrow-down"></span> <span data-i18n="Latest">Latest</span></button>
 
     <div class="composer-wrap" id="composerWrap">
       <div class="attachments" id="attachments" aria-live="polite"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
       <div class="composer" id="composer">
-        <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder"><span data-icon="folder"></span></button>
-        <textarea id="input" rows="1" placeholder="Ask omp anything…" spellcheck="false" aria-label="Message"></textarea>
-        <button class="composer-btn" id="attachBtn" type="button" title="Attach files (paste or drop too)" aria-label="Attach files"><span data-icon="paperclip"></span></button>
+        <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder" data-i18n-aria="Project folder"><span data-icon="folder"></span></button>
+        <textarea id="input" rows="1" placeholder="Ask omp anything…" data-i18n-placeholder="Ask omp anything…" spellcheck="false" aria-label="Message" data-i18n-aria="Message"></textarea>
+        <button class="composer-btn" id="attachBtn" type="button" title="Attach files (paste or drop too)" aria-label="Attach files" data-i18n-title="Attach files (paste or drop too)" data-i18n-aria="Attach files"><span data-icon="paperclip"></span></button>
         <input id="fileInput" type="file" multiple hidden accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.sh">
-        <button class="stop hidden" id="stop" type="button" title="Stop" aria-label="Stop"><span data-icon="stop"></span></button>
-        <button class="send" id="send" type="button" title="Send" aria-label="Send"><span data-icon="arrow-up"></span></button>
+        <button class="stop hidden" id="stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="Stop" data-i18n-aria="Stop"><span data-icon="stop"></span></button>
+        <button class="send" id="send" type="button" title="Send" aria-label="Send" data-i18n-title="Send" data-i18n-aria="Send"><span data-icon="arrow-up"></span></button>
       </div>
       <div class="hint"><span id="hintText">Enter to send · Shift+Enter newline</span><kbd id="busyHint"></kbd></div>
     </div>
   </main>
 
-  <aside class="activity" id="activity" aria-label="Activity">
+  <aside class="activity" id="activity" aria-label="Activity" data-i18n-aria="Activity">
     <section>
-      <div class="side-title">Session</div>
+      <div class="side-title" data-i18n="Session">Session</div>
       <dl class="facts">
-        <dt>Folder</dt><dd id="factCwd">—</dd>
-        <dt>Model</dt><dd id="factModel">—</dd>
-        <dt>Context</dt><dd id="factCtx">—</dd>
-        <dt>State</dt><dd id="factState">—</dd>
+        <dt data-i18n="Folder">Folder</dt><dd id="factCwd">—</dd>
+        <dt data-i18n="Model">Model</dt><dd id="factModel">—</dd>
+        <dt data-i18n="Context">Context</dt><dd id="factCtx">—</dd>
+        <dt data-i18n="State">State</dt><dd id="factState">—</dd>
       </dl>
-      <div class="meter" aria-label="Context usage"><span id="meterFill"></span></div>
+      <div class="meter" aria-label="Context usage" data-i18n-aria="Context usage"><span id="meterFill"></span></div>
     </section>
     <section id="planSection" class="hidden">
-      <div class="side-title">Plan</div>
+      <div class="side-title" data-i18n="Plan">Plan</div>
       <div class="plan" id="plan"></div>
     </section>
     <section>
-      <div class="side-title">Activity <span id="activityCount" class="side-count"></span></div>
-      <div class="tools" id="tools"><span class="muted">No tools yet.</span></div>
+      <div class="side-title"><span data-i18n="Activity">Activity</span> <span id="activityCount" class="side-count"></span></div>
+      <div class="tools" id="tools"><span class="muted" data-i18n="No tools yet.">No tools yet.</span></div>
     </section>
   </aside>
 </div>
@@ -103,8 +103,16 @@
 <div class="menu-root" id="menuRoot"></div>
 <div class="ghost" id="ghost" role="status" aria-live="polite"></div>
 
+<svg class="svg-defs" aria-hidden="true" focusable="false">
+  <filter id="liquid-border" x="-25%" y="-40%" width="150%" height="180%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.016 0.028" numOctaves="2" seed="4" result="noise" />
+    <feDisplacementMap in="SourceGraphic" in2="noise" scale="7" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+</svg>
+
 <script src="/marked.min.js"></script>
 <script src="/purify.min.js"></script>
+<script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
