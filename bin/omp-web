@@ -116,6 +116,13 @@ start_instance() {
     return 1
   fi
   bin=$(find_bin)
+  # A source-build binary gets live UI assets automatically; a shipped binary
+  # elsewhere keeps the embedded assets. OMP_WEB_DEV_ASSETS=0 opts out.
+  if [ -z "${OMP_WEB_DEV_ASSETS+x}" ]; then
+    case "$bin" in
+      */apps/omp-web/target/*/omp-web) OMP_WEB_DEV_ASSETS=1; export OMP_WEB_DEV_ASSETS ;;
+    esac
+  fi
   log=$(log_file "$port")
   : > "$log"
   oldpwd=$PWD

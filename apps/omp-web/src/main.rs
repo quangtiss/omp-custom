@@ -6,7 +6,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use base64::Engine as _;
 use axum::extract::{Path as AxPath, Query, State};
 use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
@@ -62,7 +62,7 @@ async fn main() {
         }
         i += 1;
     }
-    let token = std::env::var("OMP_WEB_TOKEN").unwrap_or_else(|_| make_token());
+    let token = resolve_token();
     let app = App {
         token: Arc::new(token.clone()),
         cwd: Arc::new(cwd),
@@ -72,6 +72,7 @@ async fn main() {
         .route("/", get(index))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
+        .route("/i18n.js", get(i18n))
         .route("/marked.min.js", get(marked))
         .route("/purify.min.js", get(purify))
         .route("/fonts/{name}", get(font))
@@ -94,24 +95,46 @@ async fn main() {
     }
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../web/index.html"))
+// Dev mode: serve web assets from disk so a browser refresh picks up UI edits
+// without rebuilding or restarting the process. Production keeps include_str!.
+fn dev_web_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("OMP_WEB_ASSETS_DIR") {
+        return Some(PathBuf::from(dir));
+    }
+    match std::env::var("OMP_WEB_DEV_ASSETS") {
+        Ok(v) if v != "0" && !v.eq_ignore_ascii_case("false") => {
+            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
+        }
+        _ => None,
+    }
+}
+
+fn web_asset(name: &str, mime: &'static str, embedded: &'static str) -> Response {
+    let body = match dev_web_dir() {
+        Some(dir) => std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| {
+            eprintln!("dev asset {name}: {e}");
+            embedded.to_string()
+        }),
+        None => embedded.to_string(),
+    };
+    // Local UI: stale JS/CSS after a restart is worse than re-reading a few KB.
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")], body).into_response()
+}
+
+async fn index() -> Response {
+    web_asset("index.html", "text/html; charset=utf-8", include_str!("../web/index.html"))
 }
 
 async fn css() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("../web/app.css"),
-    )
-        .into_response()
+    web_asset("app.css", "text/css; charset=utf-8", include_str!("../web/app.css"))
 }
 
 async fn js() -> Response {
-    (
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        include_str!("../web/app.js"),
-    )
-        .into_response()
+    web_asset("app.js", "application/javascript; charset=utf-8", include_str!("../web/app.js"))
+}
+
+async fn i18n() -> Response {
+    web_asset("i18n.js", "application/javascript; charset=utf-8", include_str!("../web/i18n.js"))
 }
 
 async fn marked() -> Response {
@@ -217,7 +240,20 @@ fn handle_command(
         "new" => {
             *session = None;
             let cwd = v["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&app.cwd);
-            match spawn_session(cwd, None, None, tx.clone(), app.owners.clone(), conn) {
+            // Extra omp startup arguments from the web session-options dialog,
+            // in order (a flag is followed by its value when it takes one).
+            let extra: Vec<String> = v["args"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str())
+                        .filter(|s| !s.is_empty() && s.len() < 512)
+                        .take(64)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            match spawn_session(cwd, None, None, &extra, tx.clone(), app.owners.clone(), conn) {
                 Ok(s) => {
                     let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd}));
                     *session = Some(s);
@@ -264,7 +300,7 @@ fn handle_command(
                 "title": title,
             }));
             *session = None;
-            match spawn_session(&cwd, Some(path), None, tx.clone(), app.owners.clone(), conn) {
+            match spawn_session(&cwd, Some(path), None, &[], tx.clone(), app.owners.clone(), conn) {
                 Ok(mut s) => {
                     s.path = Some(path.into());
                     s.title = title.clone();
@@ -526,6 +562,7 @@ fn spawn_session(
     cwd: &str,
     resume: Option<&str>,
     model: Option<&str>,
+    extra: &[String],
     tx: UnboundedSender<Value>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
     conn: u64,
@@ -538,6 +575,9 @@ fn spawn_session(
     }
     if let Some(m) = model.filter(|m| !m.is_empty()) {
         cmd.arg("--model").arg(m);
+    }
+    for flag in extra {
+        cmd.arg(flag);
     }
     cmd.env("PWD", if cwd.is_empty() { "/" } else { cwd })
         .current_dir(if cwd.is_empty() { "/" } else { cwd })
@@ -932,6 +972,9 @@ fn scan_sessions() -> Vec<Value> {
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
+    let mut turn_user: Option<usize> = None;
+    let mut turn_start = 0i64;
+    let mut turn_last = 0i64;
     let Ok(file) = std::fs::File::open(path) else {
         return out;
     };
@@ -943,13 +986,27 @@ fn history_messages(path: &Path) -> Vec<Value> {
             continue;
         }
         let m = &v["message"];
-        match m["role"].as_str().unwrap_or_default() {
-            "user" => {
-                let text = text_of(&m["content"]);
-                if !text.trim().is_empty() {
-                    out.push(json!({"role": "user", "text": text}));
-                }
+        let ts = v["timestamp"].as_str().and_then(iso_ms);
+        let role = m["role"].as_str().unwrap_or_default();
+        if role == "user" {
+            let text = text_of(&m["content"]);
+            if text.trim().is_empty() {
+                continue;
             }
+            mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
+            out.push(json!({"role": "user", "text": text}));
+            turn_user = Some(out.len() - 1);
+            turn_start = ts.unwrap_or(0);
+            turn_last = turn_start;
+            continue;
+        }
+        if let Some(t) = ts {
+            if t > turn_last {
+                turn_last = t;
+            }
+        }
+        match role {
+            "user" => {}
             "assistant" => {
                 let mut text = String::new();
                 let flush = |out: &mut Vec<Value>, text: &mut String| {
@@ -1025,7 +1082,51 @@ fn history_messages(path: &Path) -> Vec<Value> {
             _ => {}
         }
     }
+    mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
     out
+}
+
+fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64) {
+    if let Some(i) = idx {
+        let ms = last - start;
+        if ms > 0 {
+            out[i]["elapsedMs"] = json!(ms);
+        }
+    }
+}
+
+// Top-level session records carry RFC3339 UTC timestamps; no chrono needed.
+fn iso_ms(s: &str) -> Option<i64> {
+    let s = s.trim().trim_end_matches('Z');
+    let (date, time) = s.split_once('T')?;
+    let mut dp = date.split('-');
+    let y: i64 = dp.next()?.parse().ok()?;
+    let mo: i64 = dp.next()?.parse().ok()?;
+    let d: i64 = dp.next()?.parse().ok()?;
+    let mut tp = time.split(':');
+    let h: i64 = tp.next()?.parse().ok()?;
+    let mi: i64 = tp.next()?.parse().ok()?;
+    let sec = tp.next()?;
+    let (sec, frac) = sec.split_once('.').unwrap_or((sec, ""));
+    let se: i64 = sec.parse().ok()?;
+    let mut f = frac.to_string();
+    f.truncate(3);
+    while f.len() < 3 {
+        f.push('0');
+    }
+    let ms: i64 = f.parse().ok()?;
+    let days = days_from_civil(y, mo, d);
+    Some(((days * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn text_of(content: &Value) -> String {
@@ -1238,7 +1339,57 @@ fn run_update(tx: &UnboundedSender<Value>) {
 }
 
 fn omp_bin() -> String {
-    std::env::var("OMP_BIN").unwrap_or_else(|_| "omp".into())
+    if let Ok(bin) = std::env::var("OMP_BIN") {
+        if !bin.is_empty() && Path::new(&bin).is_file() {
+            return bin;
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("omp"))
+            .find(|candidate| candidate.is_file())
+    }) {
+        return path.display().to_string();
+    }
+    for path in [
+        home().join(".local/bin/omp"),
+        PathBuf::from("/opt/homebrew/bin/omp"),
+        PathBuf::from("/usr/local/bin/omp"),
+        PathBuf::from("/usr/bin/omp"),
+    ] {
+        if path.is_file() {
+            return path.display().to_string();
+        }
+    }
+    "omp".into()
+}
+
+// Keep one token across restarts so a bookmarked URL keeps working.
+fn resolve_token() -> String {
+    if let Ok(t) = std::env::var("OMP_WEB_TOKEN") {
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    let path = home().join(".local/share/omp-web/token");
+    if let Ok(saved) = std::fs::read_to_string(&path) {
+        let saved = saved.trim();
+        if saved.len() >= 16 {
+            return saved.to_string();
+        }
+    }
+    let token = make_token();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::write(&path, format!("{token}\n")).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    token
 }
 
 fn make_token() -> String {
