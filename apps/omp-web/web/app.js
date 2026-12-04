@@ -238,6 +238,10 @@
       this.curA = null;
       this.curT = null;
       this.curTool = null;
+      this.curTools = new Map();
+      this.turnPlan = null;
+      this.turnPlanSig = '';
+      this.todoSig = '';
       this.turnStart = 0;
       this.turnStep = '';
       this.turnPreview = '';
@@ -300,6 +304,10 @@
       this.turnUser = null;
       this._pinTurn = false;
       this.curA = this.curT = this.curTool = null;
+      this.curTools = new Map();
+      this.turnPlan = null;
+      this.turnPlanSig = '';
+      this.todoSig = '';
       this.stick = true;
       this.scrollTop = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
@@ -369,6 +377,10 @@
           this.pending = [];
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.curA = this.curT = this.curTool = null;
+          this.curTools = new Map();
+          this.turnPlan = null;
+          this.turnPlanSig = '';
+          this.todoSig = '';
           if (this === activeTab()) renderAll();
           else renderTabs();
           break;
@@ -377,6 +389,10 @@
             this.msgs = v.messages.map((m) => ({ ...m }));
             this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
+            this.curTools = new Map();
+            this.turnPlan = null;
+            this.turnPlanSig = '';
+            this.todoSig = '';
             this.stick = true;
             this._pinTurn = false;
             this.turnUser = null;
@@ -409,7 +425,27 @@
           if ('goal' in v) this.goal = v.goal;
           this.tokens = Number(v.tokens) || 0;
           this.window = Number(v.window) || 0;
-          if (Array.isArray(v.todo)) this.todo = v.todo;
+          if (Array.isArray(v.todo)) {
+            const sig = JSON.stringify(v.todo);
+            if (sig !== this.todoSig) {
+              this.todoSig = sig;
+              if (this.busy && v.todo.length) {
+                const struct = planStruct(v.todo);
+                if (!this.turnPlan) {
+                  this.turnPlan = this.addMsg({ role: 'plan', phases: v.todo, open: true });
+                  this.turnPlanSig = struct;
+                } else if (struct !== this.turnPlanSig) {
+                  if (this.turnPlan._el) this.turnPlan._el.open = false;
+                  this.turnPlan = this.addMsg({ role: 'plan', phases: v.todo, open: true });
+                  this.turnPlanSig = struct;
+                } else {
+                  this.turnPlan.phases = v.todo;
+                  paintMsg(this.turnPlan);
+                }
+              }
+            }
+            this.todo = v.todo;
+          }
           if (v.queue) {
             this.queue = {
               steering: Array.isArray(v.queue.steering) ? v.queue.steering : [],
@@ -464,11 +500,13 @@
           this.busy = false;
           this.ready = true;
           this.done = true;
+          this.finishTools();
           renderAll();
           setTimeout(() => drainPending(this), 0);
           break;
         case 'prompt_failed':
           this.busy = false;
+          this.finishTools();
           this.addMsg({ role: 'notice', text: v.message || T('omp cannot run this command.') });
           renderAll();
           setTimeout(() => drainPending(this), 0);
@@ -544,8 +582,10 @@
             .map((k) => a[k]).find((x) => typeof x === 'string') || '';
           this.turnStep = T('Running {0}…', { 0: v.toolName || 'tool' });
           this.turnPreview = hint;
-          this.curTool = this.addMsg({
+          const toolId = v.toolCallId || `tool-${this.msgs.length}`;
+          const tool = this.addMsg({
             role: 'tool',
+            id: toolId,
             name: v.toolName || 'tool',
             hint,
             detail: '',
@@ -553,40 +593,52 @@
             done: false,
             failed: false,
           });
+          this.curTools.set(toolId, tool);
+          this.curTool = tool;
           if (this === activeTab()) { renderActivity(); updatePending(); this.follow(false); }
           renderTabs();
           break;
         }
-        case 'tool_execution_update':
-          if (this.curTool && v.partialResult != null) {
-            this.curTool.detail = toolText(v.partialResult);
+        case 'tool_execution_update': {
+          const tool = (v.toolCallId && this.curTools.get(v.toolCallId)) || this.curTool;
+          if (tool && v.partialResult != null) {
+            tool.detail = toolText(v.partialResult);
             const imgs = toolImages(v.partialResult);
-            if (imgs.length) this.curTool.images = imgs;
-            this.turnPreview = latestLine(this.curTool.detail) || this.turnPreview;
-            schedulePaint(this.curTool);
+            if (imgs.length) tool.images = imgs;
+            this.turnPreview = latestLine(tool.detail) || this.turnPreview;
+            schedulePaint(tool);
             updatePending();
           }
           break;
-        case 'tool_execution_end':
-          if (this.curTool) {
-            this.curTool.done = true;
-            this.curTool.failed = !!v.isError;
+        }
+        case 'tool_execution_end': {
+          const key = v.toolCallId;
+          const tool = (key && this.curTools.get(key))
+            || [...this.curTools.values()].find((m) => m.name === v.toolName)
+            || this.curTool;
+          if (tool) {
+            tool.done = true;
+            tool.failed = !!v.isError;
             if (v.result != null && v.result !== '') {
-              this.curTool.detail = toolText(v.result);
+              tool.detail = toolText(v.result);
               const imgs = toolImages(v.result);
-              if (imgs.length) this.curTool.images = imgs;
+              if (imgs.length) tool.images = imgs;
             }
+            if (key) this.curTools.delete(key);
+            for (const [id, m] of this.curTools) if (m === tool) this.curTools.delete(id);
+            if (this.curTool === tool) this.curTool = null;
             this.turnStep = T('Thinking…');
             this.turnPreview = '';
-            paintMsg(this.curTool);
+            paintMsg(tool);
             renderActivity();
-            this.curTool = null;
             updatePending();
             this.follow(false);
           }
           break;
+        }
         case 'prompt_result': {
           this.closeText();
+          this.finishTools();
           // Keep the last activity open so its result stays readable; the next
           // activity (or the next prompt's thinking) closes it.
           if (this._openActivity) {
@@ -666,6 +718,7 @@
           this.ready = false;
           this.busy = false;
           this.closeText();
+          this.finishTools();
           this.addMsg({ role: 'notice', text: T('omp exited — start a new chat.') });
           renderAll();
           break;
@@ -685,6 +738,17 @@
       finishStreaming(this.curA);
       this.curA = null;
       this.curT = null;
+      this.curTool = null;
+    }
+
+    finishTools() {
+      for (const m of this.msgs) {
+        if (m.role === 'tool' && !m.done) {
+          m.done = true;
+          paintMsg(m);
+        }
+      }
+      this.curTools.clear();
       this.curTool = null;
     }
   }
@@ -1222,6 +1286,47 @@
     }
   }
 
+  function planScore(phases) {
+    let done = 0;
+    let total = 0;
+    for (const phase of phases || []) {
+      for (const task of phase.tasks || []) {
+        total += 1;
+        if (task.status === 'completed') done += 1;
+      }
+    }
+    return { done, total };
+  }
+
+  function planLabel(phases) {
+    const { done, total } = planScore(phases);
+    return `${T('Plan')} · ${done}/${total}`;
+  }
+
+  function planStruct(phases) {
+    return (phases || [])
+      .map((p) => `${p.name || ''}:${(p.tasks || []).map((t) => t.content || '').join('|')}`)
+      .join('||');
+  }
+
+  function fillPlan(box, phases) {
+    box.textContent = '';
+    for (const phase of phases || []) {
+      const p = document.createElement('div');
+      p.className = 'plan-phase';
+      p.textContent = phase.name || T('Plan');
+      box.appendChild(p);
+      for (const task of phase.tasks || []) {
+        const d = document.createElement('div');
+        d.className = 'plan-task';
+        if (task.status === 'completed') d.classList.add('done');
+        else if (task.status === 'in_progress' || task.status === 'in-progress') d.classList.add('active');
+        d.textContent = task.content || '';
+        box.appendChild(d);
+      }
+    }
+  }
+
   function makeMsgEl(m) {
     if (m.role === 'user') {
       const wrap = document.createElement('div');
@@ -1327,6 +1432,18 @@
       }, { passive: true });
       return d;
     }
+    if (m.role === 'plan') {
+      const d = document.createElement('details');
+      d.className = 'plan-card';
+      d.open = m.open !== false;
+      const s = document.createElement('summary');
+      s.textContent = planLabel(m.phases);
+      const body = document.createElement('div');
+      body.className = 'plan plan-body';
+      fillPlan(body, m.phases);
+      d.append(s, body);
+      return d;
+    }
     if (m.role === 'command') {
       const box = document.createElement('div');
       box.className = 'msg command';
@@ -1357,11 +1474,12 @@
     const parts = x.content || x.result || x.partialResult;
     const list = Array.isArray(parts) ? parts : Array.isArray(x.images) ? x.images : [];
     return list
-      .filter((p) => p && (p.type === 'image' || p.data) && (p.data || p.source?.data))
+      .filter((p) => p && (p.type === 'image' || p.data || p.url) && (p.data || p.url || p.source?.data))
       .slice(0, 4)
       .map((p) => ({
         mimeType: p.mimeType || p.source?.media_type || 'image/png',
-        data: p.data || p.source.data,
+        data: p.data || p.source?.data,
+        url: p.url,
       }));
   }
 
@@ -1391,12 +1509,12 @@
       box.className = 'tool-images';
       d.append(box);
     }
-    const sig = `${imgs.length}:${imgs[0].data.slice(0, 24)}`;
+    const sig = `${imgs.length}:${imgs[0].url || imgs[0].data.slice(0, 24)}`;
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     box.replaceChildren(...imgs.map((im) => {
       const el = document.createElement('img');
-      el.src = `data:${im.mimeType};base64,${im.data}`;
+      el.src = im.url || `data:${im.mimeType};base64,${im.data}`;
       el.alt = m.name || 'tool output';
       el.loading = 'lazy';
       el.addEventListener('click', () => openLightbox(el.src, el.alt));
@@ -1431,6 +1549,11 @@
       const body = m._el.querySelector('.think-body');
       body.textContent = text;
       if (m.open) scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
+    } else if (m.role === 'plan') {
+      const s = m._el.querySelector('summary');
+      if (s) s.textContent = planLabel(m.phases);
+      const body = m._el.querySelector('.plan-body');
+      if (body) fillPlan(body, m.phases);
     } else if (m.role === 'tool') {
       m._el.classList.toggle('live', !m.done);
       m._el.classList.toggle('ok', !!m.done && !m.failed);
@@ -1777,23 +1900,10 @@
         root.appendChild(row);
       }
     }
-    $('planSection').classList.toggle('hidden', !(t.todo && t.todo.length));
-    const plan = $('plan');
-    plan.textContent = '';
-    for (const phase of t.todo || []) {
-      const p = document.createElement('div');
-      p.className = 'plan-phase';
-      p.textContent = phase.name || T('Plan');
-      plan.appendChild(p);
-      for (const task of phase.tasks || []) {
-        const d = document.createElement('div');
-        d.className = 'plan-task';
-        if (task.status === 'completed') d.classList.add('done');
-        else if (task.status === 'in_progress' || task.status === 'in-progress') d.classList.add('active');
-        d.textContent = task.content || '';
-        plan.appendChild(d);
-      }
-    }
+    // The turn's inline plan card carries the live plan; the rail is the
+    // fallback for a resumed session whose turn snapshots are not in history.
+    $('planSection').classList.toggle('hidden', !(t.todo && t.todo.length) || !!t.turnPlan);
+    fillPlan($('plan'), t.todo);
   }
 
   function renderConn() {
@@ -1864,6 +1974,9 @@
     t.turnPreview = '';
     t.busy = true;
     t.done = false;
+    t.turnPlan = null;
+    t.turnPlanSig = '';
+    t.todoSig = '';
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
     t.stick = false;
     t._pinTurn = true;
@@ -1960,6 +2073,7 @@
     const t = activeTab();
     if (!t) return;
     t.send({ type: 'abort' });
+    t.finishTools();
     ghost(T('Stopping…'));
   }
 
@@ -2392,6 +2506,9 @@
     t.turnPreview = '';
     t.busy = true;
     t.done = false;
+    t.turnPlan = null;
+    t.turnPlanSig = '';
+    t.todoSig = '';
     t.stick = true;
     renderAll();
     ghost(T('Running {0}…', {0: name}));

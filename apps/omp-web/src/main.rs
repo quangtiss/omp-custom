@@ -13,6 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -76,6 +77,7 @@ async fn main() {
         .route("/marked.min.js", get(marked))
         .route("/purify.min.js", get(purify))
         .route("/fonts/{name}", get(font))
+        .route("/tool-image/{name}", get(tool_image))
         .route("/ws", get(ws_handler))
         .with_state(app);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -149,6 +151,32 @@ async fn purify() -> Response {
     (
         [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
         include_str!("../web/purify.min.js"),
+    )
+        .into_response()
+}
+
+async fn tool_image(AxPath(name): AxPath<String>) -> Response {
+    // Hashed names only; never let the URL walk outside the cache.
+    if name.contains('/') || name.contains('\\') || name.starts_with('.') || name.len() > 80 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let path = home().join(".cache/omp-web/tool-images").join(&name);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or_default() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => "image/png",
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
     )
         .into_response()
 }
@@ -723,8 +751,15 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(v.clone());
         }
         "tool_execution_end" => {
-            let _ = tx.send(v.clone());
+            let mut v = v;
+            externalize_tool_images(&mut v);
+            let _ = tx.send(v);
             session.request_state();
+        }
+        "tool_execution_update" => {
+            let mut v = v;
+            externalize_tool_images(&mut v);
+            let _ = tx.send(v);
         }
         "prompt_result" => {
             session.busy = false;
@@ -1146,8 +1181,8 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-// Tool results can carry screenshots (computer use, image reads). Keep them
-// inline so the web transcript matches what the TUI showed.
+// Tool results can carry screenshots (computer use, image reads). Store them
+// once under ~/.cache/omp-web/tool-images and send a URL, not base64.
 fn images_of(content: &Value) -> Vec<Value> {
     let Value::Array(parts) = content else {
         return Vec::new();
@@ -1161,10 +1196,65 @@ fn images_of(content: &Value) -> Vec<Value> {
                 .as_str()
                 .or_else(|| p["source"]["media_type"].as_str())
                 .unwrap_or("image/png");
-            Some(json!({"mimeType": mime, "data": data}))
+            let url = store_tool_image(data, mime)?;
+            Some(json!({"mimeType": mime, "url": url}))
         })
         .take(4)
         .collect()
+}
+
+// Never put base64 screenshots in the WebSocket history: write once under a
+// content hash and send the browser a cached URL.
+fn store_tool_image(data: &str, mime: &str) -> Option<String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+        return None;
+    }
+    let ext = match mime {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        _ => "png",
+    };
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    let name = format!("{:016x}.{ext}", h.finish());
+    let dir = home().join(".cache/omp-web/tool-images");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(&name);
+    if !path.exists() {
+        std::fs::write(&path, &bytes).ok()?;
+    }
+    Some(format!("/tool-image/{name}"))
+}
+
+fn externalize_tool_images(v: &mut Value) {
+    for key in ["result", "partialResult"] {
+        let Some(parts) = v.get_mut(key).and_then(|x| x.get_mut("content")).and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for p in parts {
+            if p.get("type").and_then(Value::as_str) != Some("image") {
+                continue;
+            }
+            let data = p.get("data").and_then(Value::as_str).map(str::to_string);
+            let mime = p
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .or_else(|| p.get("source").and_then(|s| s.get("media_type")).and_then(Value::as_str))
+                .unwrap_or("image/png")
+                .to_string();
+            let Some(url) = data.and_then(|data| store_tool_image(&data, &mime)) else {
+                continue;
+            };
+            if let Some(obj) = p.as_object_mut() {
+                obj.remove("data");
+                obj.insert("url".into(), json!(url));
+            }
+        }
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1480,7 +1570,11 @@ mod tests {
         assert_eq!(msgs[2]["hint"], "ls -la");
         assert_eq!(msgs[2]["detail"], "total 0");
         assert_eq!(msgs[2]["images"][0]["mimeType"], "image/png");
-        assert_eq!(msgs[2]["images"][0]["data"], "aGk=");
+        assert!(msgs[2]["images"][0]["url"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("/tool-image/"));
+        assert!(msgs[2]["images"][0]["data"].is_null());
         assert_eq!(msgs[3]["text"], "done");
     }
 

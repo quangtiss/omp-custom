@@ -90,6 +90,13 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
   làm được trên CLI phải có đường trên web:
   - **Runtime**: tab Actions chạy mọi command omp (`/tools`, `/mcp`, `/computer`,
     `/skill:*`, `/update`, …); thiếu command thì bổ sung ở omp/RPC trước.
+  - **Tool**: theo dõi tool song song bằng `toolCallId`; khi lượt kết thúc
+    (`prompt_result`, lỗi, `eof`) phải đóng mọi row còn “running”.
+  - **Plan**: mỗi lượt có card kế hoạch inline; cập nhật tiến độ thì sửa card hiện tại,
+    plan bị thay thế thì mở card mới và collapse card cũ. Rail chỉ hiện plan khi
+    transcript chưa có snapshot (resume).
+  - **Ảnh tool**: ghi một lần vào `~/.cache/omp-web/tool-images` theo content hash,
+    gửi URL `/tool-image/...`; không nhét base64 vào history WebSocket.
   - **Startup**: "New chat options" truyền mọi flag khởi động omp (`--thinking`,
     `--approval-mode`, `--tools`, `--add-dir`, `--profile`, `--max-cost`, …).
   - **Session**: new/resume/fork-list/rename/archive/delete/search, model, effort,

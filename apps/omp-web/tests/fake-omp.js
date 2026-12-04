@@ -75,22 +75,43 @@ async function answerPrompt() {
   await sleep(350);
   send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } });
 
-  send({
-    type: 'tool_execution_start',
-    toolName: 'bash',
-    args: { command: 'echo fake-output' },
-  });
-  for (const chunk of ['fake-output\n', 'line-two\n']) {
-    await sleep(300);
-    send({ type: 'tool_execution_update', partialResult: chunk });
-  }
+  state.data.todoPhases = [{
+    name: 'Fake plan',
+    tasks: [
+      { content: 'Think about the task', status: 'completed' },
+      { content: 'Run two tools in parallel', status: 'in_progress' },
+      { content: 'Write the answer', status: 'pending' },
+    ],
+  }];
+  send(state);
+  await sleep(250);
+
+  state.data.todoPhases = [{
+    name: 'Plan revision',
+    tasks: [{ content: 'Use the revised plan', status: 'in_progress' }],
+  }];
+  send(state);
+  await sleep(200);
+
+  send({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'bash', args: { command: 'echo parallel-a' } });
+  send({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: '/tmp/fake-b' } });
   await sleep(300);
   const shot = 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMjAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjEyMCIgcng9IjEyIiBmaWxsPSIjMWIyMjMzIi8+PHRleHQgeD0iMTYwIiB5PSI2NiIgZmlsbD0iI2IzYThmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmZha2Ugc2NyZWVuc2hvdDwvdGV4dD48L3N2Zz4=';
-  send({ type: 'tool_execution_end', result: { content: [
-    { type: 'text', text: 'fake-output\nline-two\n' },
+  send({ type: 'tool_execution_end', toolCallId: 'a', result: { content: [
+    { type: 'text', text: 'parallel-a\n' },
     { type: 'image', data: shot, mimeType: 'image/svg+xml' },
   ] } });
+  await sleep(300);
+  send({ type: 'tool_execution_end', toolCallId: 'b', result: { content: [
+    { type: 'text', text: 'fake-b\n' },
+  ] } });
+  // Deliberately leave this one without an end event: the turn must still
+  // settle it when prompt_result arrives.
+  send({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'glob', args: { pattern: '**/*' } });
   await sleep(250);
+
+  state.data.todoPhases[0].tasks[0].status = 'completed';
+  send(state);
 
   const text = [
     'Fake response line one.\n',

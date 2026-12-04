@@ -51,7 +51,9 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   follows automatically once the reply fills that space
 - scroll lock while replying plus a jump-to-latest button
 - tool cards with collapsible output, activity rail, plan/todo card
-- image tool results (computer-use screenshots, image reads) render as a strip and open full-size on click, in live turns and reloaded history
+- image tool results (computer-use screenshots, image reads) are cached under `~/.cache/omp-web/tool-images` and served as `/tool-image/...` URLs, so history carries no base64; click opens full size
+- parallel tool calls are tracked by call id; once a turn ends every unfinished row is settled, so nothing stays “running” after the reply
+- each turn shows inline plan snapshots: progress updates that plan card, a genuinely new plan opens another card and collapses the previous one
 - Markdown, GFM tables, code blocks with copy buttons
 - follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
   `Alt+Enter` steers the running turn
