@@ -85,7 +85,11 @@ async function answerPrompt() {
     send({ type: 'tool_execution_update', partialResult: chunk });
   }
   await sleep(300);
-  send({ type: 'tool_execution_end', result: 'fake-output\nline-two\n' });
+  const shot = 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMjAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjEyMCIgcng9IjEyIiBmaWxsPSIjMWIyMjMzIi8+PHRleHQgeD0iMTYwIiB5PSI2NiIgZmlsbD0iI2IzYThmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmZha2Ugc2NyZWVuc2hvdDwvdGV4dD48L3N2Zz4=';
+  send({ type: 'tool_execution_end', result: { content: [
+    { type: 'text', text: 'fake-output\nline-two\n' },
+    { type: 'image', data: shot, mimeType: 'image/svg+xml' },
+  ] } });
   await sleep(250);
 
   const text = [

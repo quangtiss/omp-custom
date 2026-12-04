@@ -549,6 +549,7 @@
             name: v.toolName || 'tool',
             hint,
             detail: '',
+            images: [],
             done: false,
             failed: false,
           });
@@ -559,6 +560,8 @@
         case 'tool_execution_update':
           if (this.curTool && v.partialResult != null) {
             this.curTool.detail = toolText(v.partialResult);
+            const imgs = toolImages(v.partialResult);
+            if (imgs.length) this.curTool.images = imgs;
             this.turnPreview = latestLine(this.curTool.detail) || this.turnPreview;
             schedulePaint(this.curTool);
             updatePending();
@@ -568,7 +571,11 @@
           if (this.curTool) {
             this.curTool.done = true;
             this.curTool.failed = !!v.isError;
-            if (v.result != null && v.result !== '') this.curTool.detail = toolText(v.result);
+            if (v.result != null && v.result !== '') {
+              this.curTool.detail = toolText(v.result);
+              const imgs = toolImages(v.result);
+              if (imgs.length) this.curTool.images = imgs;
+            }
             this.turnStep = T('Thinking…');
             this.turnPreview = '';
             paintMsg(this.curTool);
@@ -1306,6 +1313,7 @@
       pre.className = 'detail';
       pre.textContent = m.detail || '';
       d.append(s, pre);
+      setToolImages(d, m);
       if (m._toolStick == null) m._toolStick = true;
       pre._lastAutoTop = 0;
       pre.addEventListener('scroll', () => {
@@ -1344,6 +1352,58 @@
     return JSON.stringify(x, null, 2);
   }
 
+  function toolImages(x) {
+    if (!x || typeof x !== 'object') return [];
+    const parts = x.content || x.result || x.partialResult;
+    const list = Array.isArray(parts) ? parts : Array.isArray(x.images) ? x.images : [];
+    return list
+      .filter((p) => p && (p.type === 'image' || p.data) && (p.data || p.source?.data))
+      .slice(0, 4)
+      .map((p) => ({
+        mimeType: p.mimeType || p.source?.media_type || 'image/png',
+        data: p.data || p.source.data,
+      }));
+  }
+
+  function openLightbox(src, alt) {
+    const ov = document.createElement('div');
+    ov.className = 'lightbox';
+    const im = document.createElement('img');
+    im.src = src;
+    im.alt = alt || '';
+    const close = () => {
+      ov.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    ov.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
+    ov.append(im);
+    document.body.append(ov);
+  }
+
+  function setToolImages(d, m) {
+    const imgs = m.images || [];
+    let box = d.querySelector('.tool-images');
+    if (!imgs.length) { if (box) box.remove(); return; }
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'tool-images';
+      d.append(box);
+    }
+    const sig = `${imgs.length}:${imgs[0].data.slice(0, 24)}`;
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(...imgs.map((im) => {
+      const el = document.createElement('img');
+      el.src = `data:${im.mimeType};base64,${im.data}`;
+      el.alt = m.name || 'tool output';
+      el.loading = 'lazy';
+      el.addEventListener('click', () => openLightbox(el.src, el.alt));
+      return el;
+    }));
+  }
+
   function paintMsg(m, streamTick = false) {
     if (!m._el) return;
     if (m.role === 'assistant') {
@@ -1380,6 +1440,7 @@
       badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
       const detail = m._el.querySelector('.detail');
       detail.textContent = m.detail || '';
+      setToolImages(m._el, m);
       if (!m.done) scheduleStickScroll(detail, () => !m.done && m._toolStick !== false);
     }
   }

@@ -1077,6 +1077,10 @@ fn history_messages(path: &Path) -> Vec<Value> {
                     if !text.is_empty() {
                         out[i]["detail"] = json!(truncate(&text, 20_000));
                     }
+                    let images = images_of(&m["content"]);
+                    if !images.is_empty() {
+                        out[i]["images"] = json!(images);
+                    }
                 }
             }
             _ => {}
@@ -1140,6 +1144,27 @@ fn text_of(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+// Tool results can carry screenshots (computer use, image reads). Keep them
+// inline so the web transcript matches what the TUI showed.
+fn images_of(content: &Value) -> Vec<Value> {
+    let Value::Array(parts) = content else {
+        return Vec::new();
+    };
+    parts
+        .iter()
+        .filter(|p| p["type"] == "image")
+        .filter_map(|p| {
+            let data = p["data"].as_str().or_else(|| p["source"]["data"].as_str())?;
+            let mime = p["mimeType"]
+                .as_str()
+                .or_else(|| p["source"]["media_type"].as_str())
+                .unwrap_or("image/png");
+            Some(json!({"mimeType": mime, "data": data}))
+        })
+        .take(4)
+        .collect()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1439,7 +1464,7 @@ mod tests {
             r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
             r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}"#,
             r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"pondering"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls -la"}}]}}"#,
-            r#"{"type":"message","message":{"role":"toolResult","toolCallId":"c1","isError":false,"content":[{"type":"text","text":"total 0"}]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","toolCallId":"c1","isError":false,"content":[{"type":"text","text":"total 0"},{"type":"image","data":"aGk=","mimeType":"image/png"}]}}"#,
             r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
         ] {
             writeln!(f, "{line}").unwrap();
@@ -1454,6 +1479,8 @@ mod tests {
         assert_eq!(msgs[2]["role"], "tool");
         assert_eq!(msgs[2]["hint"], "ls -la");
         assert_eq!(msgs[2]["detail"], "total 0");
+        assert_eq!(msgs[2]["images"][0]["mimeType"], "image/png");
+        assert_eq!(msgs[2]["images"][0]["data"], "aGk=");
         assert_eq!(msgs[3]["text"], "done");
     }
 

@@ -51,6 +51,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   follows automatically once the reply fills that space
 - scroll lock while replying plus a jump-to-latest button
 - tool cards with collapsible output, activity rail, plan/todo card
+- image tool results (computer-use screenshots, image reads) render as a strip and open full-size on click, in live turns and reloaded history
 - Markdown, GFM tables, code blocks with copy buttons
 - follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
   `Alt+Enter` steers the running turn
