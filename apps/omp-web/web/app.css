@@ -245,7 +245,6 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .notice { color: var(--warning); font-size: calc(12px * var(--font-scale)); text-align: center; margin: 0 0 14px; }
 
 .md { overflow-wrap: anywhere; color: var(--text2); font-size: calc(13.6px * var(--font-scale)); }
-.md.streaming { white-space: pre-wrap; }
 .md.streaming::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; margin-left: 1px; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
@@ -310,7 +309,6 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .turn-status.done .ts-mark { background: var(--success); box-shadow: none; }
 .turn-status.done .ts-time { color: var(--dim); }
 .turn-status.done .ts-step { display: none; }
-.md.streaming::after { content: "▍"; margin-left: 1px; color: var(--accent-bright); animation: blink 1s steps(1) infinite; }
 
 .jump { position: fixed; left: 50%; transform: translateX(-50%); bottom: 118px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 99px; background: var(--elev); color: var(--text2); font-size: calc(11px * var(--font-scale)); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
 

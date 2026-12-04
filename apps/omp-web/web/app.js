@@ -1616,10 +1616,16 @@
     if (m.role === 'assistant') {
       const target = m._el.querySelector('.md');
       if (m.streaming) {
+        const now = performance.now();
+        if (streamTick && m._mdAt && now - m._mdAt < 50) return;
+        m._mdAt = now;
         const shown = m._shown == null ? (m.text || '').length : m._shown;
         target.classList.add('streaming');
-        target.dataset.html = '';
-        target.textContent = (m.text || '').slice(0, shown);
+        const next = DOMPurify.sanitize(marked.parse((m.text || '').slice(0, shown)));
+        if (target.dataset.html !== next) {
+          target.dataset.html = next;
+          target.innerHTML = next;
+        }
         return;
       }
       const before = target.offsetHeight;

@@ -140,9 +140,10 @@ const answerPrompt = async () => {
   send(state);
 
   const text = [
-    'Fake response line one.\n',
-    'Fake response line two with more words to grow the bubble.\n',
-    'Fake response line three, staying completely offline.\n',
+    '## Fake response\n\n',
+    '**Bold** and `inline code` arrive formatted.\n\n',
+    '- first item\n- second item\n\n',
+    '```js\nconst fake = true;\n```\n',
   ];
   for (const chunk of text) {
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });

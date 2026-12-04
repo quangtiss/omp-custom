@@ -127,5 +127,7 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
   glow); chỉ chạy khi `.busy`, tắt theo `prefers-reduced-motion`.
 - Activity: chỉ row mới nhất mở nội dung; row trước tự đóng; row có chevron `›` để
   biết bấm mở/đóng. Lượt xong giữ row cuối mở để đọc kết quả.
+- Markdown của reply phải render ngay khi stream (parse phần đã nhận, sanitize,
+  throttle ~50 ms), không stream plain text rồi mới format một lần khi xong.
 - Không thêm animation chạy vĩnh viễn trên diện rộng; ưu tiên transform/opacity và
   giữ 60 fps trên máy yếu.

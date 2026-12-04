@@ -54,7 +54,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - image tool results (computer-use screenshots, image reads) are cached under `~/.cache/omp-web/tool-images` and served as `/tool-image/...` URLs, so history carries no base64; click opens full size
 - parallel tool calls are tracked by call id; once a turn ends every unfinished row is settled, so nothing stays “running” after the reply
 - each turn shows inline plan snapshots: progress updates that plan card, a genuinely new plan opens another card and collapses the previous one
-- Markdown, GFM tables, code blocks with copy buttons
+- Markdown, GFM tables, code blocks with copy buttons; markdown renders progressively while the reply streams
 - follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
   `Alt+Enter` steers the running turn
 - New chat options: approval mode plus any extra `omp` startup arguments
