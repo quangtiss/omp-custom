@@ -291,10 +291,6 @@
           break;
         case 'sessions':
           S.sessions = Array.isArray(v.items) ? v.items : [];
-          for (const t of S.tabs) {
-            const hit = S.sessions.find((s) => s.path === t.path || (!!t.thread && s.thread === t.thread));
-            if (hit && hit.thread) t.thread = hit.thread;
-          }
           renderSessions();
           break;
         case 'session_started':
@@ -593,8 +589,7 @@
   }
 
   function createTab(opts = {}) {
-    const existing = opts.path && S.tabs.find((t) =>
-      t.path === opts.path || (opts.thread && t.thread && t.thread === opts.thread));
+    const existing = opts.path && S.tabs.find((t) => t.path === opts.path);
     if (existing) { activateTab(existing.id); return existing; }
     const t = new ChatTab(opts);
     S.tabs.push(t);
@@ -638,11 +633,10 @@
     const t = activeTab();
     if (t && t.isUntouched()) {
       t.load(s.path, s.cwd, s.title);
-      if (s.thread) t.thread = s.thread;
       renderAll();
       return;
     }
-    createTab({ path: s.path, cwd: s.cwd, title: s.title, thread: s.thread });
+    createTab({ path: s.path, cwd: s.cwd, title: s.title });
   }
 
   /* ── rendering ────────────────────────────────────────────────── */
@@ -754,12 +748,7 @@
   }
 
   function sameSession(t, s) {
-    if (!t || !s) return false;
-    if (t.path === s.path) return true;
-    if (!s.thread) return false;
-    if (t.thread === s.thread) return true;
-    const own = S.sessions.find((x) => x.path === t.path);
-    return !!own && own.thread === s.thread;
+    return !!t && !!s && t.path === s.path;
   }
 
   function renderSessions() {
@@ -868,12 +857,13 @@
     if (openTab && openTab.id === S.activeId) b.classList.add('active');
     if (openTab && openTab.busy) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
-    b.title = s.title || '';
+    const kind = s.fork ? 'forked continuation' : 'session';
+    b.title = `${s.title || 'Untitled'} · ${kind}`;
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'session-main';
-    main.title = s.title || '';
-    main.setAttribute('aria-label', `${s.title || 'Untitled'} — ${s.age || ''} ${basename(s.cwd)}`.trim());
+    main.title = b.title;
+    main.setAttribute('aria-label', `${s.title || 'Untitled'} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     const body = document.createElement('span');
@@ -885,7 +875,8 @@
     sub.className = 'session-sub';
     const replying = !!(openTab && openTab.busy);
     const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
-    sub.textContent = `${s.age || ''}${folderHint}${replying ? ' · replying' : ''}`;
+    const forkHint = s.fork ? ' · fork' : '';
+    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · replying' : ''}`;
     sub.classList.toggle('live', replying);
     body.append(title, sub);
     main.append(dot, body);

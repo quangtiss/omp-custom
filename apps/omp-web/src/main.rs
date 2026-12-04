@@ -236,8 +236,8 @@ fn handle_command(
                 return;
             }
             let p = PathBuf::from(path);
-            let thread = session_thread(&p);
-            if let Some(owner) = app.owners.lock().unwrap().get(&thread).copied() {
+            let owner_key = session_owner_key(&p);
+            if let Some(owner) = app.owners.lock().unwrap().get(&owner_key).copied() {
                 let msg = if owner == conn {
                     "Session này đang mở trong một tab khác của cửa sổ omp-web. Chuyển sang tab đó rồi đóng nó nếu muốn mở lại."
                 } else {
@@ -598,7 +598,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let d = &v["data"];
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
                 session.path = Some(p.to_string());
-                session.claim(&session_thread(Path::new(p)));
+                session.claim(&session_owner_key(Path::new(p)));
                 if let Some(t) = session_title(Path::new(p)).filter(|t| !t.trim().is_empty()) {
                     session.title = t;
                 }
@@ -866,7 +866,7 @@ fn session_thread(path: &Path) -> String {
 }
 
 fn scan_sessions() -> Vec<Value> {
-    let mut rows: Vec<(SystemTime, String, Value)> = Vec::new();
+    let mut rows: Vec<(SystemTime, Value)> = Vec::new();
     let Ok(dirs) = std::fs::read_dir(sessions_root()) else {
         return Vec::new();
     };
@@ -906,46 +906,26 @@ fn scan_sessions() -> Vec<Value> {
             let title = session_title(&path)
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| "Untitled".into());
-            let thread = session_thread(&path);
-            let stamp = f
-                .file_name()
-                .to_string_lossy()
-                .split('_')
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let parent = session_parent(&path);
             rows.push((
                 modified,
-                thread,
                 json!({
                     "path": path.display().to_string(),
                     "title": title,
                     "cwd": session_cwd(&path),
                     "thread": session_thread(&path),
+                    "parent": parent,
+                    "fork": parent.is_some(),
                     "age": age,
-                    "stamp": stamp,
                 }),
             ));
         }
     }
-    // A resumed held session forks a continuation file. Show the whole chain
-    // as one conversation, keeping the newest fork.
-    let mut by_thread: HashMap<String, (SystemTime, Value)> = HashMap::new();
-    for (modified, thread, row) in rows {
-        match by_thread.get(&thread) {
-            Some((t, _)) if *t >= modified => {}
-            _ => {
-                by_thread.insert(thread, (modified, row));
-            }
-        }
-    }
-    let mut out: Vec<Value> = by_thread.into_values().map(|(_, row)| row).collect();
-    out.sort_by(|a, b| b["stamp"].as_str().cmp(&a["stamp"].as_str()));
-    for r in &mut out {
-        if let Some(obj) = r.as_object_mut() {
-            obj.remove("stamp");
-        }
-    }
+    // Keep every resumable file: CLI resume exposes each continuation branch.
+    // Forks share a cache key but are distinct conversations with their own transcript.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let out: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+
     out
 }
 
@@ -1156,6 +1136,21 @@ fn session_id(path: &Path) -> String {
     read_record(path, "session")
         .and_then(|v| v["id"].as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+fn session_owner_key(path: &Path) -> String {
+    let id = session_id(path);
+    if id.is_empty() { path.display().to_string() } else { id }
+}
+
+fn session_parent(path: &Path) -> Option<String> {
+    read_record(path, "session").and_then(|v| {
+        v["parentSession"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| v["continuationOf"].as_str().filter(|s| !s.is_empty()))
+            .map(str::to_string)
+    })
 }
 
 fn held_ids(ids: &[String]) -> Vec<String> {
