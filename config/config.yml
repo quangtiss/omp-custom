@@ -11,7 +11,7 @@ computer:
   maxWidth: 3840
   maxHeight: 2400
 modelRoles:
-  default: deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  default: commandcode/deepseek/deepseek-v4.1-flash
   task: omniroute/qwen-cld/deepseek-v4.1-flash-1017
   smol: omniroute/qwen-cld/deepseek-v4.1-flash-1017
   image: openrouter/google/gemini-3-pro-image

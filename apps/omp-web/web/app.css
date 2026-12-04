@@ -6,6 +6,8 @@
 @font-face { font-family: "Sono"; src: url("/fonts/Sono-500.ttf") format("truetype"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "Sono"; src: url("/fonts/Sono-600.ttf") format("truetype"); font-weight: 600; font-display: swap; }
 
+@property --spin { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+
 :root {
   --bg: #0d1017;
   --bg2: #141926;
@@ -291,7 +293,7 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
   box-shadow: 0 12px 32px rgba(0,0,0,.22); transition: border-color .15s;
 }
 .composer:focus-within { border-color: var(--border-strong); }
-.composer textarea { flex: 1; min-height: 26px; max-height: 180px; resize: none; border: 0; outline: none; background: transparent; color: var(--text); line-height: 1.5; padding: 5px 2px; font-size: calc(13.5px * var(--font-scale)); }
+.composer textarea { flex: 1; min-height: 26px; max-height: 40dvh; resize: none; border: 0; outline: none; background: transparent; color: var(--text); line-height: 1.5; padding: 5px 2px; font-size: calc(13.5px * var(--font-scale)); }
 .composer textarea::placeholder { color: var(--dim); }
 .composer-btn { flex: 0 0 29px; width: 29px; height: 29px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--dim); font-size: calc(15px * var(--font-scale)); }
 .composer-btn:hover { background: var(--selected); color: var(--text2); }
@@ -454,6 +456,30 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .hint { font-size: calc(10.5px * var(--font-scale)); align-items: center; }
 #busyHint { font-weight: 500; }
 
+
+
+/* activity run: one collapsible block per thinking/tool burst */
+.activity-run { border: 1px solid var(--border-muted); border-radius: 9px; background: rgba(20,25,38,.55); margin: 0 0 14px; overflow: hidden; }
+.activity-run > summary { display: flex; align-items: center; gap: 8px; padding: 8px 11px; color: var(--text2); cursor: pointer; list-style: none; user-select: none; }
+.activity-run > summary::-webkit-details-marker { display: none; }
+.activity-run > summary::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(139,124,255,.1); flex: 0 0 7px; }
+.activity-run.live > summary::before { animation: pulse 1.4s infinite; }
+.activity-run > summary::after { content: "⌄"; margin-left: 2px; color: var(--dim); font-size: 13px; transition: transform .15s; }
+.activity-run[open] > summary::after { transform: rotate(180deg); }
+.activity-title { color: var(--text); font-size: calc(12px * var(--font-scale)); font-weight: 500; }
+.activity-live { margin-left: auto; color: var(--accent-bright); font-family: var(--mono); font-size: calc(10px * var(--font-scale)); white-space: nowrap; }
+.activity-run:not(.live) .activity-live { color: var(--dim); }
+.activity-body { max-height: 48dvh; overflow-y: auto; padding: 3px 8px 8px; overscroll-behavior: contain; }
+.activity-body > .thinking, .activity-body > .tool { margin: 6px 0; }
+.activity-body > .thinking:first-child, .activity-body > .tool:first-child { margin-top: 4px; }
+.activity-body > .thinking:last-child, .activity-body > .tool:last-child { margin-bottom: 2px; }
+@media (max-width: 760px) { .activity-body { max-height: 40dvh; } }
+
+/* rotating border while omp is running */
+.composer.busy { border-color: transparent; }
+.composer.busy::before { content: ""; position: absolute; inset: 0; border-radius: 12px; padding: 2px; background: conic-gradient(from var(--spin), transparent 0 48%, var(--accent) 64%, var(--accent-bright) 74%, transparent 88% 100%); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; animation: border-spin 1.8s linear infinite; pointer-events: none; z-index: 2; }
+@keyframes border-spin { to { --spin: 360deg; } }
+@media (prefers-reduced-motion: reduce) { .composer.busy::before { animation: none; } }
 
 /* attachments */
 .composer-wrap { position: relative; }

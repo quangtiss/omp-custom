@@ -193,6 +193,10 @@
       this.curA = null;
       this.curT = null;
       this.curTool = null;
+      this._activityEl = null;
+      this._activityBody = null;
+      this._activityLive = null;
+      this._activityStick = true;
       this.draft = S.prefs.drafts[this.draftKey()] || '';
       this.streamEl = null;
       this.closed = false;
@@ -246,6 +250,10 @@
       this.done = false;
       this.unread = false;
       this.curA = this.curT = this.curTool = null;
+      this._activityEl = this._activityBody = this._activityLive = null;
+      this._activityStick = true;
+      this.stick = true;
+      this.scrollTop = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
       this.todo = [];
       this.attachments = [];
@@ -313,6 +321,9 @@
           if (Array.isArray(v.messages)) {
             this.msgs = v.messages.map((m) => ({ ...m }));
             this.curA = this.curT = this.curTool = null;
+            this._activityEl = this._activityBody = this._activityLive = null;
+            this._activityStick = true;
+            this.stick = true;
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
             if (this === activeTab()) renderTranscript();
@@ -581,6 +592,10 @@
       this.curA = null;
       this.curT = null;
       this.curTool = null;
+      this._activityEl = null;
+      this._activityBody = null;
+      this._activityLive = null;
+      this._activityStick = true;
     }
   }
 
@@ -922,6 +937,8 @@
     }
     emptyEl().hidden = true;
     ensureStream();
+    t._activityEl = t._activityBody = t._activityLive = null;
+    t._activityStick = true;
     for (const m of t.msgs) {
       m._el = null;
       if (m.role === 'assistant' && m.streaming) {
@@ -930,10 +947,14 @@
       }
       appendMsgEl(m);
     }
+    finalizeActivityGroups(t);
     if (t.stick) {
       const before = transcript.scrollTop;
+      const behavior = transcript.style.scrollBehavior;
       t.programmaticScroll = true;
+      transcript.style.scrollBehavior = 'auto';
       transcript.scrollTop = transcript.scrollHeight;
+      transcript.style.scrollBehavior = behavior;
       if (transcript.scrollTop === before) t.programmaticScroll = false;
     } else {
       transcript.scrollTop = t.scrollTop || 0;
@@ -944,12 +965,90 @@
   }
 
   function appendMsgEl(m) {
+    const t = activeTab();
     const root = ensureStream();
+    const isActivity = m.role === 'thinking' || m.role === 'tool';
+    let mount = root;
+    if (isActivity) {
+      mount = ensureActivityGroup(t).body;
+    } else if (t) {
+      t._activityEl = t._activityBody = t._activityLive = null;
+    }
     const el = makeMsgEl(m);
     m._el = el;
-    root.appendChild(el);
+    mount.appendChild(el);
     paintMsg(m);
+    if (isActivity) updateActivityGroup(t, true);
     return el;
+  }
+
+  function ensureActivityGroup(t) {
+    if (!t) return { body: ensureStream() };
+    if (t._activityEl && t._activityEl.isConnected) return { body: t._activityBody };
+    for (const old of transcript.querySelectorAll('.activity-run')) completeActivityGroup(old);
+    const group = document.createElement('details');
+    group.className = 'activity-run';
+    group.open = true;
+    const summary = document.createElement('summary');
+    const title = document.createElement('span');
+    title.className = 'activity-title';
+    title.textContent = 'Activity';
+    const live = document.createElement('span');
+    live.className = 'activity-live';
+    live.textContent = 'working…';
+    summary.append(title, live);
+    const body = document.createElement('div');
+    body.className = 'activity-body';
+    group.append(summary, body);
+    group.addEventListener('toggle', () => {
+      if (group.open) {
+        t._activityStick = true;
+        updateActivityGroup(t, true);
+      }
+    });
+    body.addEventListener('scroll', () => {
+      t._activityStick = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+    });
+    ensureStream().appendChild(group);
+    t._activityEl = group;
+    t._activityBody = body;
+    t._activityLive = live;
+    return { body };
+  }
+
+  function completeActivityGroup(group) {
+    if (!group) return;
+    const live = group.querySelector('.activity-live');
+    if (live) live.textContent = 'complete';
+    group.classList.remove('live');
+  }
+
+  function finalizeActivityGroups(t) {
+    const groups = [...transcript.querySelectorAll('.activity-run')];
+    groups.forEach((g, i) => {
+      if (i < groups.length - 1) completeActivityGroup(g);
+      else {
+        const live = g.querySelector('.activity-live');
+        if (live) live.textContent = t.busy ? 'working…' : 'complete';
+        g.classList.toggle('live', !!t.busy);
+      }
+    });
+  }
+
+  function updateActivityGroup(t = activeTab(), force = false) {
+    if (!t) return;
+    const groups = transcript.querySelectorAll('.activity-run');
+    const group = (t._activityEl && t._activityEl.isConnected) ? t._activityEl : groups[groups.length - 1];
+    if (!group) return;
+    const liveEl = group.querySelector('.activity-live');
+    const body = group.querySelector('.activity-body');
+    if (liveEl) {
+      liveEl.textContent = t.busy
+        ? (t.curTool ? `running ${t.curTool.name || 'tool'}…` : t.curT ? 'thinking…' : 'working…')
+        : 'complete';
+    }
+    group.classList.toggle('live', !!t.busy);
+    if (body && (force || t._activityStick)) body.scrollTop = body.scrollHeight;
   }
 
   function makeMsgEl(m) {
@@ -1083,6 +1182,7 @@
       badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
       m._el.querySelector('.detail').textContent = m.detail || '';
     }
+    if (m.role === 'thinking' || m.role === 'tool') updateActivityGroup(activeTab());
   }
 
   function schedulePaint(m) {
@@ -1385,6 +1485,7 @@
         root.appendChild(row);
       }
     }
+    updateActivityGroup(t);
     $('planSection').classList.toggle('hidden', !(t.todo && t.todo.length));
     const plan = $('plan');
     plan.textContent = '';
@@ -1463,7 +1564,9 @@
 
   function autosize() {
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 180) + 'px';
+    const max = Math.max(120, Math.round(window.innerHeight * 0.4));
+    input.style.height = `${Math.min(input.scrollHeight, max)}px`;
+    input.style.maxHeight = `${max}px`;
   }
 
   function abortTurn() {
@@ -2318,6 +2421,7 @@
     else if (k === ',') { e.preventDefault(); openSettings(); }
   });
 
+  window.addEventListener('resize', autosize);
   $('attachBtn').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
   input.addEventListener('paste', (e) => {
