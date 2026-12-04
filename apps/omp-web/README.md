@@ -121,3 +121,19 @@ those files from disk per request; all UI assets are served `Cache-Control:
 no-store`, so a normal reload never reuses stale JS/CSS. Rust source changes still
 need `cargo build --release`. Use `OMP_WEB_ASSETS_DIR=/path/to/web`
 when the binary is not run from this checkout.
+
+## Tests
+
+```sh
+apps/omp-web/tests/run.sh           # unit + cargo test + sh -n + e2e
+apps/omp-web/tests/run.sh --no-e2e  # skip the browser check
+```
+
+- `tests/unit.js` — node only, no dependencies. Guards the streaming-markdown
+  invariant: text already committed must render exactly like the final reply.
+- `tests/e2e.js` — boots the server against `tests/fake-omp.js` and checks the
+  rendered DOM in Chromium. Playwright is not a dependency; without it the check
+  prints a skip and exits 0. Point `PLAYWRIGHT_PATH` at an install outside
+  `npm root -g`.
+
+Development rules and known limits: `WEB.md`.

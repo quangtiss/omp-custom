@@ -76,10 +76,14 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 4. Đụng tới update/install phải sửa đồng thời: `VERSION`, `install.sh`, `install.ps1`,
    `update-check.ts`, logic update trong web, README/VERSIONS.
 5. Thêm API nền tảng mới phải có `#[cfg]` và đường build tương ứng trong CI.
-6. Kiểm tra tối thiểu: `sh -n install.sh`, `cargo test` + `cargo build --release`
-   trong `apps/omp-web`, và dry-run installer với `HOME` tạm.
-7. Không sửa thay đổi chưa commit của người dùng; không push khi chưa được yêu cầu.
-8. Web **không được gọi model trực tiếp** và không dùng model thật để test UI;
+6. Kiểm tra tối thiểu: `apps/omp-web/tests/run.sh` (unit + `cargo test` + `sh -n
+   install.sh` + e2e), và dry-run installer với `HOME` tạm. Đọc
+   `apps/omp-web/WEB.md` trước khi sửa web.
+7. Đụng logic markdown/scroll hoặc DOM/asset/route trong `apps/omp-web`: thêm case
+   vào `apps/omp-web/tests/unit.js` và giữ bất biến "text đã commit render y hệt
+   khi phần còn lại tới muộn".
+8. Không sửa thay đổi chưa commit của người dùng; không push khi chưa được yêu cầu.
+9. Web **không được gọi model trực tiếp** và không dùng model thật để test UI;
    dùng backend RPC giả (`apps/omp-web/tests/fake-omp.js` qua `OMP_BIN`). Chat mới
    kế thừa đúng model (`provider/id`) của chat hiện tại, không tự chọn model khác
    hay bật tính năng gọi model phụ.
