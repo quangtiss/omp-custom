@@ -2531,7 +2531,7 @@
     const node = document.createElement('div');
     node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
     node.classList.add('model-popover');
-    openPopover($('modelBtn'), node, 380);
+    openPopover($('modelBtn'), node, 560);
     const search = $('modelSearch');
     let timer = 0;
     S.modelIndex = 0;

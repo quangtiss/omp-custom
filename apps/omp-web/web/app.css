@@ -576,8 +576,8 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 /* model picker */
 .popover { width: 390px; border-color: var(--border-strong); box-shadow: 0 22px 60px rgba(0,0,0,.6); }
 .model-popover {
-  width: min(380px, calc(100vw - 32px)) !important;
-  height: min(94vh, max(52vw, 70vh));
+  width: min(560px, calc(100vw - 32px)) !important;
+  height: min(72vh, 600px);
   max-height: calc(100vh - 32px);
 }
 .model-popover .popover-list { flex: 1; min-height: 0; }
