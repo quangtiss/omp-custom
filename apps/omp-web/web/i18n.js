@@ -47,6 +47,7 @@
     'Context': 'Ngữ cảnh',
     'State': 'Trạng thái',
     'Plan': 'Kế hoạch',
+    'Image preview': 'Xem ảnh',
     'Activity': 'Hoạt động',
     'No tools yet.': 'Chưa có tool.',
     'Context usage': 'Mức dùng ngữ cảnh',

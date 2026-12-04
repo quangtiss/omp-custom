@@ -111,6 +111,7 @@
     extraFlags: '',
   };
   const PREFS_KEY = 'omp-web-prefs-v1';
+  const TABS_KEY = 'omp-web-tabs-v1';
   const INITIAL_HISTORY = 220;
 
   const S = {
@@ -149,6 +150,26 @@
 
   function savePrefs() {
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch {}
+  }
+
+  function saveTabs() {
+    try {
+      const paths = S.tabs.filter((t) => t.path).map((t) => t.path);
+      const active = S.tabs.find((t) => t.id === S.activeId && t.path)?.path || null;
+      localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active }));
+    } catch {}
+  }
+
+  function loadTabs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(TABS_KEY) || 'null');
+      const paths = Array.isArray(saved?.paths)
+        ? saved.paths.filter((p) => typeof p === 'string' && p).slice(0, 12)
+        : [];
+      return { paths, active: typeof saved?.active === 'string' ? saved.active : null };
+    } catch {
+      return { paths: [], active: null };
+    }
   }
 
   function applyPrefs() {
@@ -338,6 +359,40 @@
       return m;
     }
 
+    placePlan(m, prev) {
+      const inner = streamEl;
+      if (!inner || !m._el) return;
+      let anchor = prev && prev._el;
+      if (!anchor) {
+        const status = document.getElementById('turnStatus');
+        const next = this.turnUser?._el?.nextElementSibling;
+        if (status && status.parentElement === inner) anchor = status;
+        else if (next && next.classList.contains('turn-status')) anchor = next;
+        else anchor = this.turnUser?._el;
+      }
+      if (anchor && anchor.parentElement === inner) {
+        inner.insertBefore(m._el, anchor.nextSibling);
+      }
+    }
+
+    addPlanMsg(phases) {
+      const userIdx = this.turnUser ? this.msgs.lastIndexOf(this.turnUser) : -1;
+      let idx = -1;
+      for (let i = this.msgs.length - 1; i > userIdx; i -= 1) {
+        if (this.msgs[i].role === 'plan') { idx = i + 1; break; }
+      }
+      if (idx < 0) idx = userIdx >= 0 ? userIdx + 1 : this.msgs.length;
+      const m = { role: 'plan', phases, open: true, _el: null };
+      this.msgs.splice(idx, 0, m);
+      if (this === activeTab()) {
+        ensureStream();
+        appendMsgEl(m);
+        updatePending();
+        this.follow(false);
+      }
+      return m;
+    }
+
     follow(force) {
       if (this !== activeTab()) return;
       if (force) this.stick = true;
@@ -381,6 +436,7 @@
           this.turnPlan = null;
           this.turnPlanSig = '';
           this.todoSig = '';
+          saveTabs();
           if (this === activeTab()) renderAll();
           else renderTabs();
           break;
@@ -405,7 +461,12 @@
           }
           break;
         case 'session':
-          if (v.path) this.path = v.path;
+          if (v.path) {
+            if (v.path !== this.path) {
+              this.path = v.path;
+              saveTabs();
+            }
+          }
           if (v.title) this.title = v.title;
           if (v.cwd) this.cwd = v.cwd;
           if (v.thread) this.thread = v.thread;
@@ -432,15 +493,32 @@
               if (this.busy && v.todo.length) {
                 const struct = planStruct(v.todo);
                 if (!this.turnPlan) {
-                  this.turnPlan = this.addMsg({ role: 'plan', phases: v.todo, open: true });
+                  const plan = this.addPlanMsg(v.todo);
+                  this.placePlan(plan, null);
+                  this.turnPlan = plan;
                   this.turnPlanSig = struct;
                 } else if (struct !== this.turnPlanSig) {
                   if (this.turnPlan._el) this.turnPlan._el.open = false;
-                  this.turnPlan = this.addMsg({ role: 'plan', phases: v.todo, open: true });
+                  const prev = this.turnPlan;
+                  const plan = this.addPlanMsg(v.todo);
+                  this.placePlan(plan, prev);
+                  this.turnPlan = plan;
                   this.turnPlanSig = struct;
                 } else {
                   this.turnPlan.phases = v.todo;
                   paintMsg(this.turnPlan);
+                }
+              } else if (!this.busy && v.todo.length && !this.turnPlan && this.msgs.length) {
+                let lastUser = -1;
+                for (let i = this.msgs.length - 1; i >= 0; i -= 1) {
+                  if (this.msgs[i].role === 'user') { lastUser = i; break; }
+                }
+                if (lastUser >= 0) {
+                  this.turnUser = this.msgs[lastUser];
+                  const plan = this.addPlanMsg(v.todo);
+                  this.placePlan(plan, null);
+                  this.turnPlan = plan;
+                  this.turnPlanSig = planStruct(v.todo);
                 }
               }
             }
@@ -765,6 +843,7 @@
     S.tabs.push(t);
     if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
     S.activeId = t.id;
+    saveTabs();
     renderAll();
     setTimeout(() => input.focus(), 0);
     return t;
@@ -773,6 +852,7 @@
   function activateTab(id, focusComposer = true) {
     if (S.activeId === id) return;
     S.activeId = id;
+    saveTabs();
     const t = activeTab();
     if (t) t.unread = false;
     closeMobileRail();
@@ -794,6 +874,7 @@
     }
     if (!S.tabs.length) createTab({ cwd: S.prefs.lastFolder || S.helloCwd });
     else renderAll();
+    saveTabs();
   }
 
   function openSession(s) {
@@ -812,16 +893,21 @@
   /* ── rendering ────────────────────────────────────────────────── */
 
   let streamEl = null;
+  let roRaf = 0;
   // Pin before paint when content height changes: this is what prevents a
   // one-frame upward jump while activity rows grow or collapse.
   const transcriptRO = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-    const t = activeTab();
-    if (!t) return;
-    if (t._pinTurn) { pinTurn(t); return; }
-    if (!t.stick) return;
-    const max = transcript.scrollHeight - transcript.clientHeight;
-    if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
-    t.scrollTop = transcript.scrollTop;
+    if (roRaf) return;
+    roRaf = requestAnimationFrame(() => {
+      roRaf = 0;
+      const t = activeTab();
+      if (!t) return;
+      if (t._pinTurn) { pinTurn(t); return; }
+      if (!t.stick) return;
+      const max = transcript.scrollHeight - transcript.clientHeight;
+      if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
+      t.scrollTop = transcript.scrollTop;
+    });
   });
 
   // Keep the newest prompt at the top with one viewport of room for the reply.
@@ -1486,6 +1572,9 @@
   function openLightbox(src, alt) {
     const ov = document.createElement('div');
     ov.className = 'lightbox';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', alt || T('Image preview'));
     const im = document.createElement('img');
     im.src = src;
     im.alt = alt || '';
@@ -2509,6 +2598,7 @@
     t.turnPlan = null;
     t.turnPlanSig = '';
     t.todoSig = '';
+    t.turnUser = null;
     t.stick = true;
     renderAll();
     ghost(T('Running {0}…', {0: name}));
@@ -3216,5 +3306,12 @@
     const t = activeTab();
     if (t && t.busy) updatePending();
   }, 1000);
-  createTab({ cwd: S.prefs.lastFolder || '' });
+  const savedTabs = loadTabs();
+  if (savedTabs.paths.length) {
+    for (const path of savedTabs.paths) createTab({ path });
+    const active = S.tabs.find((t) => t.path === savedTabs.active);
+    if (active) activateTab(active.id, false);
+  } else {
+    createTab({ cwd: S.prefs.lastFolder || '' });
+  }
 })();

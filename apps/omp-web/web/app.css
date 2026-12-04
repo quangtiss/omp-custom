@@ -350,7 +350,8 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .meter { height: 3px; background: var(--bg3); border-radius: 99px; margin-top: 10px; overflow: hidden; }
 .meter span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--info)); border-radius: 99px; transition: width .3s; }
 .plan { display: flex; flex-direction: column; gap: 9px; }
-.plan-card { margin: 6px 0 10px 35px; border: 1px solid var(--border-muted); border-radius: 8px; padding: 7px 10px; background: rgba(255,255,255,.018); }
+.plan-card { margin: 6px 0 10px 35px; border: 1px solid var(--border-muted); border-radius: 8px; padding: 7px 10px; background: rgba(255,255,255,.018); animation: fadein .16s ease-out; transition: border-color .16s ease; }
+.plan-card:hover { border-color: var(--border-strong); }
 .plan-card summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; color: var(--dim); font-size: calc(11px * var(--font-scale)); }
 .plan-card summary::-webkit-details-marker { display: none; }
 .plan-card summary::before { content: "▸"; color: var(--accent); transition: transform .16s ease; }

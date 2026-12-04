@@ -175,6 +175,11 @@ async fn tool_image(AxPath(name): AxPath<String>) -> Response {
         [
             (header::CONTENT_TYPE, mime),
             (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ),
         ],
         bytes,
     )
@@ -1576,6 +1581,26 @@ mod tests {
             .starts_with("/tool-image/"));
         assert!(msgs[2]["images"][0]["data"].is_null());
         assert_eq!(msgs[3]["text"], "done");
+    }
+
+    #[test]
+    fn live_tool_images_become_urls() {
+        let mut event = json!({
+            "type": "tool_execution_end",
+            "result": {
+                "content": [
+                    {"type": "text", "text": "shot"},
+                    {"type": "image", "data": "aGk=", "mimeType": "image/png"}
+                ]
+            }
+        });
+        externalize_tool_images(&mut event);
+        let image = &event["result"]["content"][1];
+        assert!(image["data"].is_null());
+        assert!(image["url"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("/tool-image/"));
     }
 
     #[test]

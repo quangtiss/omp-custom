@@ -37,7 +37,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 
 ## Features
 
-- multi-tab chats, tab strip, per-tab draft
+- multi-tab chats, tab strip, per-tab draft; open session tabs and the active one are restored after a reload
 - session rail grouped by project folder (collapsible), search, archive group, rename, delete, resume history; fork continuations are listed individually and marked "fork" like CLI resume
 - refuses duplicate resumes: another omp-web tab/window or external omp lease is reported, not forked
 - streaming assistant text and thinking blocks

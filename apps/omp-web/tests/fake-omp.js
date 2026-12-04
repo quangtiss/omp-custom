@@ -4,9 +4,27 @@
 'use strict';
 
 const readline = require('readline');
+const fs = require('fs');
+const os = require('os');
+const pathlib = require('path');
 
 const send = (v) => process.stdout.write(`${JSON.stringify(v)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The bridge shells out to `omp session lease` before resuming a path; answer
+// it here instead of becoming a second hung RPC process.
+if (process.argv.includes('session') && process.argv.includes('lease')) {
+  send({ held: [] });
+  process.exit(0);
+}
+
+const resumeAt = process.argv.indexOf('--resume');
+const sessionDir = pathlib.join(os.homedir(), '.omp/agent/sessions/omp-web-e2e');
+fs.mkdirSync(sessionDir, { recursive: true });
+const sessionFile = resumeAt >= 0 && process.argv[resumeAt + 1]
+  ? process.argv[resumeAt + 1]
+  : pathlib.join(sessionDir, `fake-${process.pid}.jsonl`);
+let promptText = '';
 
 const state = {
   type: 'response',
@@ -28,9 +46,16 @@ const state = {
     interruptMode: 'queue',
     todoPhases: [],
     queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
-    sessionFile: '',
+    sessionFile,
   },
 };
+
+if (resumeAt >= 0) {
+  state.data.todoPhases = [{
+    name: 'Plan revision',
+    tasks: [{ content: 'Use the revised plan', status: 'completed' }],
+  }];
+}
 
 const modelPicker = {
   type: 'response',
@@ -64,7 +89,8 @@ const commands = {
   },
 };
 
-async function answerPrompt() {
+const answerPrompt = async () => {
+  const started = Date.now();
   send({
     type: 'message_update',
     assistantMessageEvent: {
@@ -122,6 +148,37 @@ async function answerPrompt() {
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
     await sleep(300);
   }
+  const end = Date.now();
+  const line = (ts, message) => JSON.stringify({
+    type: 'message',
+    timestamp: new Date(ts).toISOString(),
+    message,
+  });
+  const finalText = text.join('');
+  const rows = [
+    JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
+    line(started, { role: 'user', content: [{ type: 'text', text: promptText || 'fake prompt' }] }),
+    line(started + 300, {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'Canned reasoning line one.\nCanned reasoning line two.' },
+        { type: 'toolCall', id: 'a', name: 'bash', arguments: { command: 'echo parallel-a' } },
+        { type: 'toolCall', id: 'b', name: 'read', arguments: { path: '/tmp/fake-b' } },
+        { type: 'toolCall', id: 'c', name: 'glob', arguments: { pattern: '**/*' } },
+      ],
+    }),
+    line(started + 900, { role: 'toolResult', toolCallId: 'a', isError: false, content: [
+      { type: 'text', text: 'parallel-a\n' },
+      { type: 'image', data: shot, mimeType: 'image/svg+xml' },
+    ] }),
+    line(started + 1200, { role: 'toolResult', toolCallId: 'b', isError: false, content: [{ type: 'text', text: 'fake-b\n' }] }),
+    line(started + 1500, { role: 'toolResult', toolCallId: 'c', isError: false, content: [{ type: 'text', text: 'fake-c\n' }] }),
+    line(end, { role: 'assistant', content: [{ type: 'text', text: finalText }] }),
+  ];
+  try {
+    fs.writeFileSync(sessionFile, `${rows.join('\n')}\n`);
+  } catch {}
+
   send({ type: 'prompt_result' });
 }
 
@@ -145,6 +202,7 @@ rl.on('line', (line) => {
       break;
     case 'prompt':
       send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+      promptText = typeof v.message === 'string' ? v.message : '';
       answerPrompt().catch(() => {});
       break;
     case 'abort':
