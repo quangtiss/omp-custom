@@ -139,15 +139,18 @@ const answerPrompt = async () => {
   state.data.todoPhases[0].tasks[0].status = 'completed';
   send(state);
 
-  const text = [
-    '## Fake response\n\n',
-    '**Bold** and `inline code` arrive formatted.\n\n',
-    '- first item\n- second item\n\n',
-    '```js\nconst fake = true;\n```\n',
-  ];
+  const longMode = promptText.includes('long');
+  const text = longMode
+    ? Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: streaming line for scroll and smoothness checks.\n\n`)
+    : [
+        '## Fake response\n\n',
+        '**Bold** and `inline code` arrive formatted.\n\n',
+        '- first item\n- second item\n\n',
+        '```js\nconst fake = true;\n```\n',
+      ];
   for (const chunk of text) {
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
-    await sleep(300);
+    await sleep(longMode ? 70 : 300);
   }
   const end = Date.now();
   const line = (ts, message) => JSON.stringify({

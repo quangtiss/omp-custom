@@ -570,13 +570,19 @@
           this.busy = true;
           this.done = false;
           this.ready = true;
-          renderAll();
+          renderTabs();
+          renderHeader();
+          renderComposer();
+          updatePending();
           break;
         case 'turn_start':
         case 'agent_start':
           this.busy = true;
           this.done = false;
-          renderAll();
+          renderTabs();
+          renderHeader();
+          renderComposer();
+          updatePending();
           break;
         case 'uploaded': {
           const a = this.attachments.find((x) => x.id === v.id);
@@ -765,7 +771,6 @@
           renderComposer();
           if (this === activeTab()) this.follow(false);
           renderActivity();
-          renderSessions();
           updatePending();
           this.send({ type: 'list' });
           setTimeout(() => drainPending(this), 50);
@@ -1669,6 +1674,22 @@
     }));
   }
 
+  function applyMarkdown(target, html) {
+    if (target.dataset.html === html) return false;
+    target.dataset.html = html;
+    const box = document.createElement('div');
+    box.innerHTML = html;
+    const old = [...target.children];
+    const next = [...box.children];
+    const count = Math.max(old.length, next.length);
+    for (let i = 0; i < count; i += 1) {
+      if (i >= next.length) old[i].remove();
+      else if (i >= old.length) target.appendChild(next[i]);
+      else if (old[i].outerHTML !== next[i].outerHTML) target.replaceChild(next[i], old[i]);
+    }
+    return true;
+  }
+
   function paintMsg(m, streamTick = false) {
     if (!m._el) return;
     if (m.role === 'assistant') {
@@ -1681,21 +1702,15 @@
         const shown = m._shown == null ? (m.text || '').length : m._shown;
         target.classList.add('streaming');
         const next = DOMPurify.sanitize(marked.parse((m.text || '').slice(0, shown)));
-        if (target.dataset.html !== next) {
-          target.dataset.html = next;
-          target.innerHTML = next;
-        }
+        applyMarkdown(target, next);
         return;
       }
       const before = target.offsetHeight;
       target.classList.remove('streaming');
       const next = DOMPurify.sanitize(marked.parse(m.text || ''));
-      if (target.dataset.html !== next) {
-        target.dataset.html = next;
-        target.innerHTML = next;
-        decorate(target);
-        if (!m._streamed && before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
-      }
+      const changed = applyMarkdown(target, next);
+      decorate(target);
+      if (!m._streamed && changed && before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
     } else if (m.role === 'thinking') {
       const text = m.text || '';
       m._el.style.display = text.trim() ? '' : 'none';
@@ -3283,7 +3298,8 @@
     }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     const prev = t.scrollTop || 0;
-    if (transcript.scrollTop < prev - 1) { t.stick = false; t._pinTurn = false; }
+    if (transcript.scrollTop !== prev) t._pinTurn = false;
+    if (transcript.scrollTop < prev - 1) { t.stick = false; }
     else if (near) t.stick = true;
     t.scrollTop = transcript.scrollTop;
     updateJump();
@@ -3293,24 +3309,32 @@
     const t = activeTab();
     if (!t) return;
     t._userInteracted = true;
-    if (e.deltaY < 0) { t.stick = false; t._pinTurn = false; t.programmaticScroll = false; updateJump(); }
+    t._pinTurn = false;
+    t.programmaticScroll = false;
+    const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
+    if (e.deltaY < 0) t.stick = false;
+    else if (near) t.stick = true;
+    updateJump();
   }, { passive: true });
 
   transcript.addEventListener('pointerdown', () => {
     const t = activeTab();
-    if (t) { t._userInteracted = true; t.stick = false; t._pinTurn = false; }
+    if (t) t._userInteracted = true;
   }, { passive: true });
 
   transcript.addEventListener('touchstart', () => {
     const t = activeTab();
-    if (t) { t._userInteracted = true; t.stick = false; t._pinTurn = false; t.programmaticScroll = false; }
+    if (t) { t._userInteracted = true; t._pinTurn = false; t.programmaticScroll = false; }
   }, { passive: true });
 
   transcript.addEventListener('keydown', (e) => {
     const t = activeTab();
     if (!t) return;
-    if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') t.stick = false;
-    if (e.key === 'End') { t.stick = true; t.follow(true); }
+    if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') {
+      t._pinTurn = false;
+      t.stick = false;
+    }
+    if (e.key === 'End') { t._pinTurn = false; t.stick = true; t.follow(true); }
     updateJump();
   });
 

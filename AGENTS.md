@@ -131,5 +131,8 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 - Plan card mới grow-in bằng height; plan rail ẩn/hiện cũng transition, không giật.
 - Markdown của reply phải render ngay khi stream (parse phần đã nhận, sanitize,
   throttle ~50 ms), không stream plain text rồi mới format một lần khi xong.
+- Follow-scroll: chỉ auto xuống đáy khi user đang ở gần đáy (`stick`); cuộn lên tắt
+  follow ngay, cuộn xuống gần đáy bật lại. Pin prompt không được kéo user trở lại
+  đầu lượt sau khi họ đã tự cuộn.
 - Không thêm animation chạy vĩnh viễn trên diện rộng; ưu tiên transform/opacity và
   giữ 60 fps trên máy yếu.
