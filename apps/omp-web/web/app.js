@@ -415,12 +415,16 @@
 
     follow(force) {
       if (this !== activeTab()) return;
-      if (force) this.stick = true;
-      if (!this.stick) { updateJump(); return; }
+      if (force) { this.stick = true; this._pinTurn = false; }
+      if (!this.stick || this._pinTurn) { updateJump(); return; }
       // Transcript follows the real bottom every frame. Easing here lags behind
       // growing tool/thinking rows and reads as the page jumping upward.
       const max = transcript.scrollHeight - transcript.clientHeight;
-      if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
+      if (max > 0 && transcript.scrollTop < max - 1) {
+        this._scrollGuardUntil = performance.now() + 100;
+        this.programmaticScroll = true;
+        transcript.scrollTop = max;
+      }
       this.scrollTop = transcript.scrollTop;
       updateJump();
     }
@@ -936,7 +940,11 @@
       if (t._pinTurn) { pinTurn(t); return; }
       if (!t.stick) return;
       const max = transcript.scrollHeight - transcript.clientHeight;
-      if (max > 0 && transcript.scrollTop < max - 1) transcript.scrollTop = max;
+      if (max > 0 && transcript.scrollTop < max - 1) {
+        t._scrollGuardUntil = performance.now() + 100;
+        t.programmaticScroll = true;
+        transcript.scrollTop = max;
+      }
       t.scrollTop = transcript.scrollTop;
     });
   });
@@ -965,6 +973,7 @@
     const next = Math.max(0, top - 16);
     if (Math.abs(transcript.scrollTop - next) > 1) {
       t.programmaticScroll = true;
+      t._scrollGuardUntil = performance.now() + 100;
       transcript.scrollTop = next;
     }
     t.scrollTop = transcript.scrollTop;
@@ -1691,21 +1700,23 @@
     return true;
   }
 
+  // Boundary of the settled prefix: everything except the trailing run of top-level
+  // blocks. Lists (and link definitions, which may still resolve text above) stay in
+  // the tail because a later item or definition changes how the earlier part parses.
   function mdBlockEnd(text) {
-    let fence = '';
-    let end = 0;
-    let pos = 0;
-    for (const line of text.split('\n')) {
-      const trimmed = line.trim();
-      const mark = /^(```+|~~~+)/.exec(trimmed);
-      if (mark) {
-        if (!fence) fence = mark[1].slice(0, 3);
-        else if (trimmed.startsWith(fence)) fence = '';
-      }
-      pos += line.length + 1;
-      if (!fence && trimmed === '' && pos <= text.length) end = pos;
+    const toks = marked.lexer(text);
+    let i = toks.length - 1;
+    while (i >= 0 && toks[i].type === 'space') i -= 1;
+    if (i < 0 || toks.some((t) => t.type === 'def')) return 0;
+    while (i > 0) {
+      let j = i - 1;
+      while (j >= 0 && toks[j].type === 'space') j -= 1;
+      if (j < 0 || toks[j].type !== 'list') break;
+      i = j;
     }
-    return end;
+    let pos = 0;
+    for (let k = 0; k < i; k += 1) pos += (toks[k].raw || '').length;
+    return pos;
   }
 
   function renderStreamingMarkdown(target, full) {
@@ -2194,7 +2205,7 @@
     t.turnPlanSig = '';
     t.todoSig = '';
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
-    t.stick = false;
+    t.stick = true;
     t._pinTurn = true;
     renderAll();
     // Put the new prompt at the top and reserve a viewport for the reply.
@@ -3335,6 +3346,7 @@
     const t = activeTab();
     if (!t) return;
     if (performance.now() < (t._scrollGuardUntil || 0)) {
+      t.programmaticScroll = false;
       t.scrollTop = transcript.scrollTop;
       return;
     }
@@ -3346,8 +3358,9 @@
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     const prev = t.scrollTop || 0;
     if (transcript.scrollTop !== prev) t._pinTurn = false;
-    if (transcript.scrollTop < prev - 1) { t.stick = false; }
+    if (transcript.scrollTop < prev - 1) t.stick = false;
     else if (near) t.stick = true;
+    else if (transcript.scrollTop !== prev) t.stick = false;
     t.scrollTop = transcript.scrollTop;
     updateJump();
   }, { passive: true });
@@ -3359,8 +3372,7 @@
     t._pinTurn = false;
     t.programmaticScroll = false;
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-    if (e.deltaY < 0) t.stick = false;
-    else if (near) t.stick = true;
+    t.stick = near && e.deltaY > 0;
     updateJump();
   }, { passive: true });
 

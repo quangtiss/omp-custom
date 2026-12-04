@@ -139,6 +139,18 @@ const answerPrompt = async () => {
   state.data.todoPhases[0].tasks[0].status = 'completed';
   send(state);
 
+  if (promptText.includes('many')) {
+    for (let i = 0; i < 12; i += 1) {
+      send({ type: 'message_update', assistantMessageEvent: { type: 'thinking', content: `Thought ${i + 1}: checking the next step.` } });
+      await sleep(90);
+      send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } });
+      send({ type: 'tool_execution_start', toolCallId: `m${i}`, toolName: 'bash', args: { command: `echo activity-${i}` } });
+      await sleep(90);
+      send({ type: 'tool_execution_end', toolCallId: `m${i}`, result: { content: [{ type: 'text', text: `activity-${i}\n` }] } });
+      await sleep(60);
+    }
+  }
+
   const longMode = promptText.includes('long');
   const text = longMode
     ? Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: streaming line for scroll and smoothness checks.\n\n`)
