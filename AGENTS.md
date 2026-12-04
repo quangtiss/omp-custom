@@ -80,5 +80,42 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
    trong `apps/omp-web`, và dry-run installer với `HOME` tạm.
 7. Không sửa thay đổi chưa commit của người dùng; không push khi chưa được yêu cầu.
 8. Web **không được gọi model trực tiếp** và không dùng model thật để test UI;
-   dùng backend RPC giả. Chat mới kế thừa đúng model (`provider/id`) của chat hiện tại,
-   không tự chọn model khác hay bật tính năng gọi model phụ.
+   dùng backend RPC giả (`apps/omp-web/tests/fake-omp.js` qua `OMP_BIN`). Chat mới
+   kế thừa đúng model (`provider/id`) của chat hiện tại, không tự chọn model khác
+   hay bật tính năng gọi model phụ.
+
+## Web và CLI phải cùng một năng lực
+
+- Người dùng không được nghe “tính năng này chỉ có trên CLI”. Mọi thứ chat/session
+  làm được trên CLI phải có đường trên web:
+  - **Runtime**: tab Actions chạy mọi command omp (`/tools`, `/mcp`, `/computer`,
+    `/skill:*`, `/update`, …); thiếu command thì bổ sung ở omp/RPC trước.
+  - **Startup**: "New chat options" truyền mọi flag khởi động omp (`--thinking`,
+    `--approval-mode`, `--tools`, `--add-dir`, `--profile`, `--max-cost`, …).
+  - **Session**: new/resume/fork-list/rename/archive/delete/search, model, effort,
+    queue/steer, attachments, export/share.
+- Không tự cài lại logic của omp trong JS. Thêm một tính năng mới = thêm RPC/command
+  ở engine, web chỉ hiển thị/điều khiển.
+- Trước khi kết thúc thay đổi web, rà lại danh sách command omp đang trả về và các
+  flag khởi động; ghi rõ nếu còn khoảng trống thật sự (ví dụ TUI tương tác thuần
+  terminal) thay vì im lặng bỏ qua.
+
+## Trạng thái UI phải sống sót reload
+
+- Thông tin thuộc về phiên (thời lượng lượt, kết quả tool, tên, model, queue) phải
+  lấy từ session/RPC hoặc được server ghi vào transcript — **không** chỉ giữ trong DOM.
+- Đã có bug “Worked for Ns” mất sau F5; đừng lặp lại. Khi thêm badge/status mới, tự hỏi:
+  reload trang này thì nó còn không? Nếu không, lưu vào message/session hoặc bỏ.
+- Thứ được phép ephemeral: trạng thái mở/đóng activity, vị trí scroll, draft chưa gửi
+  (draft đã lưu localStorage), animation.
+
+## Chuyển động và phản hồi
+
+- Mọi control bấm được phải có hover + active/focus feedback bằng transition
+  (background/border/color/transform/opacity), không animate layout.
+- Composer khi omp đang chạy có viền gradient nhiều màu uốn lượn (SVG displacement +
+  glow); chỉ chạy khi `.busy`, tắt theo `prefers-reduced-motion`.
+- Activity: chỉ row mới nhất mở nội dung; row trước tự đóng; row có chevron `›` để
+  biết bấm mở/đóng. Lượt xong giữ row cuối mở để đọc kết quả.
+- Không thêm animation chạy vĩnh viễn trên diện rộng; ưu tiên transform/opacity và
+  giữ 60 fps trên máy yếu.

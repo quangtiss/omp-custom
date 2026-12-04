@@ -22,35 +22,58 @@ omp-web stop [PORT|all]
 omp-web logs [PORT]
 ```
 
+The token is stored once in `~/.local/share/omp-web/token`, so a bookmarked URL
+keeps working across restarts. Start the server from your terminal as usual:
+`omp-web`.
+
 Direct server options:
 
 - `--no-open` — print the URL without launching a browser
 - `--cwd <dir>` — folder new chats start in
 - `OMP_BIN=/path/to/omp` — override the omp binary
 
-Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
+Bind is loopback-only. `/ws` rejects upgrades without the token
+(`OMP_WEB_TOKEN`, else `~/.local/share/omp-web/token`).
 
 ## Features
 
 - multi-tab chats, tab strip, per-tab draft
 - session rail grouped by project folder (collapsible), search, archive group, rename, delete, resume history; fork continuations are listed individually and marked "fork" like CLI resume
 - refuses duplicate resumes: another omp-web tab/window or external omp lease is reported, not forked
-- streaming assistant text and thinking blocks, with a visible typing indicator
+- streaming assistant text and thinking blocks
+- one live turn line: elapsed time plus the current step and its latest detail
+  (the current reasoning line, or the running command); it stays as
+  `Worked for Ns` after the turn, and the server records that duration on the
+  user message so it survives a reload
 - live badges for parallel chats (tab dots, rail counter, replying pill)
 - fast transcript open: newest 220 messages render first, with an anchor-preserving “Load earlier” control
+- a sent prompt pins to the top with a viewport of room for the reply; the view
+  follows automatically once the reply fills that space
 - scroll lock while replying plus a jump-to-latest button
 - tool cards with collapsible output, activity rail, plan/todo card
 - Markdown, GFM tables, code blocks with copy buttons
-- follow/steer queue with typed chips, remove, abort turn
+- follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
+  `Alt+Enter` steers the running turn
+- New chat options: approval mode plus any extra `omp` startup arguments
+  (`--thinking`, `--approval-mode`, `--add-dir`, `--tools`, `--config`, …)
+- the newest thinking/tool row opens with its live content while it runs, the
+  previous one collapses; every expandable row shows a chevron
 - provider-grouped model picker with context, price, text/vision and reasoning metadata
 - project folder browser (server-side directory listing)
 - settings action center plus composer buttons; no slash-command syntax to memorise
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
+- interface language (Tiếng Việt / English) remembered across reloads
 - image paste/drop sent as real omp image content; file attachments uploaded and referenced by path
 - update check (and update runner) against omp-custom's VERSION
 - browser notifications when a reply finishes in a hidden/inactive tab
 - completion chime with volume control and a test button in Settings
 - native Be Vietnam Pro / Sono fonts
+
+## Languages
+
+`web/i18n.js` is the only catalog: English strings are the source keys, `vi` is a
+translation map, and `LOCALES` lists the choices shown in Settings. Add one locale
+object there; no UI code changes are needed.
 
 ## Shortcuts
 
@@ -79,3 +102,19 @@ pgrep -P $(pgrep -f 'omp-web --port') | xargs -n1 ps -o rss,command -p
 
 The server is a few MB; the omp child per open chat dominates memory. Chrome's
 tab itself was ~62 MB in the migration test.
+
+## UI development without restarting the server
+
+Normal builds embed `web/` into the binary, so a browser refresh only reloads
+the already-running bytes. To edit JS/CSS/HTML and see it after a browser reload:
+
+```sh
+omp-web restart 8788
+```
+
+A source-build binary (`apps/omp-web/target/...`) enables this automatically.
+Set `OMP_WEB_DEV_ASSETS=0` to force embedded assets. Then edit files under `apps/omp-web/web/` and reload the tab. Dev mode reads
+those files from disk per request; all UI assets are served `Cache-Control:
+no-store`, so a normal reload never reuses stale JS/CSS. Rust source changes still
+need `cargo build --release`. Use `OMP_WEB_ASSETS_DIR=/path/to/web`
+when the binary is not run from this checkout.
