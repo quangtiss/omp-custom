@@ -334,7 +334,8 @@ fn handle_command(
                 return;
             }
             let cwd = session_cwd(&p);
-            let title = session_title(&p).unwrap_or_else(|| "Untitled".into());
+            let title = session_label(&p).trim().to_string();
+            let title = if title.is_empty() { "Untitled".to_string() } else { title };
             let history = history_messages(&p);
             let _ = tx.send(json!({
                 "type": "history",
@@ -682,7 +683,8 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
                 session.path = Some(p.to_string());
                 session.claim(&session_owner_key(Path::new(p)));
-                if let Some(t) = session_title(Path::new(p)).filter(|t| !t.trim().is_empty()) {
+                let t = session_label(Path::new(p));
+                if !t.trim().is_empty() {
                     session.title = t;
                 }
             }
@@ -943,6 +945,37 @@ fn session_title(path: &Path) -> Option<String> {
     read_record(path, "title").and_then(|v| v["title"].as_str().map(str::to_string))
 }
 
+// Same label the CLI shows for a session: its title record, else the first user
+// message, collapsed to one line. Without the fallback web said "Untitled" for
+// sessions the CLI could name.
+fn session_label(path: &Path) -> String {
+    if let Some(t) = session_title(path).filter(|t| !t.trim().is_empty()) {
+        return t;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    for line in BufReader::new(file).lines().take(400).map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["type"] != "message" || v["message"]["role"] != "user" {
+            continue;
+        }
+        let text = text_of(&v["message"]["content"]);
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one_line.is_empty() {
+            continue;
+        }
+        let mut label: String = one_line.chars().take(80).collect();
+        if one_line.chars().count() > 80 {
+            label.push('…');
+        }
+        return label;
+    }
+    String::new()
+}
+
 fn session_thread(path: &Path) -> String {
     read_record(path, "session")
         .and_then(|v| {
@@ -993,9 +1026,8 @@ fn scan_sessions() -> Vec<Value> {
                     }
                 })
                 .unwrap_or_default();
-            let title = session_title(&path)
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "Untitled".into());
+            let title = session_label(&path).trim().to_string();
+            let title = if title.is_empty() { "Untitled".to_string() } else { title };
             let parent = session_parent(&path);
             rows.push((
                 modified,
@@ -1611,6 +1643,51 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .starts_with("/tool-image/"));
+    }
+
+    #[test]
+    fn session_label_falls_back_to_the_first_user_message() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-label-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"list markdown\nplease"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        assert_eq!(session_label(&path), "list markdown please");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn session_label_prefers_the_title_record() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-label2-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"title","title":"Real title"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        assert_eq!(session_label(&path), "Real title");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
