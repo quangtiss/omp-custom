@@ -126,7 +126,9 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 - Composer khi omp đang chạy có viền gradient nhiều màu uốn lượn (SVG displacement +
   glow); chỉ chạy khi `.busy`, tắt theo `prefers-reduced-motion`.
 - Activity: chỉ row mới nhất mở nội dung; row trước tự đóng; row có chevron `›` để
-  biết bấm mở/đóng. Lượt xong giữ row cuối mở để đọc kết quả.
+  biết bấm mở/đóng. Lượt xong giữ row cuối mở để đọc kết quả. Mở/đóng — cả tự động
+  lẫn bấm tay — dùng height animation ~220–240 ms, không snap.
+- Plan card mới grow-in bằng height; plan rail ẩn/hiện cũng transition, không giật.
 - Markdown của reply phải render ngay khi stream (parse phần đã nhận, sanitize,
   throttle ~50 ms), không stream plain text rồi mới format một lần khi xong.
 - Không thêm animation chạy vĩnh viễn trên diện rộng; ưu tiên transform/opacity và

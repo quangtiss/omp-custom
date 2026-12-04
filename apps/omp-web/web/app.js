@@ -260,6 +260,7 @@
       this.curT = null;
       this.curTool = null;
       this.curTools = new Map();
+      this.streamingMsgs = new Set();
       this.turnPlan = null;
       this.turnPlanSig = '';
       this.todoSig = '';
@@ -326,6 +327,7 @@
       this._pinTurn = false;
       this.curA = this.curT = this.curTool = null;
       this.curTools = new Map();
+      this.streamingMsgs = new Set();
       this.turnPlan = null;
       this.turnPlanSig = '';
       this.todoSig = '';
@@ -372,6 +374,24 @@
       }
       if (anchor && anchor.parentElement === inner) {
         inner.insertBefore(m._el, anchor.nextSibling);
+      }
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduce && m._el.isConnected) {
+        const h = m._el.offsetHeight;
+        if (h > 0) {
+          clearTimeout(m._el._revealTimer);
+          m._el.style.overflow = 'hidden';
+          m._el.style.height = '0px';
+          m._el.style.transition = 'none';
+          void m._el.offsetHeight;
+          m._el.style.transition = 'height .22s cubic-bezier(.2,.7,.2,1)';
+          m._el.style.height = `${h}px`;
+          m._el._revealTimer = setTimeout(() => {
+            m._el.style.overflow = '';
+            m._el.style.height = '';
+            m._el.style.transition = '';
+          }, 240);
+        }
       }
     }
 
@@ -433,6 +453,7 @@
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.curA = this.curT = this.curTool = null;
           this.curTools = new Map();
+          this.streamingMsgs = new Set();
           this.turnPlan = null;
           this.turnPlanSig = '';
           this.todoSig = '';
@@ -446,6 +467,7 @@
             this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
             this.curTools = new Map();
+            this.streamingMsgs = new Set();
             this.turnPlan = null;
             this.turnPlanSig = '';
             this.todoSig = '';
@@ -461,13 +483,16 @@
           }
           break;
         case 'session':
-          if (v.path) {
-            if (v.path !== this.path) {
-              this.path = v.path;
-              saveTabs();
-            }
+          let metaChanged = false;
+          if (v.path && v.path !== this.path) {
+            this.path = v.path;
+            saveTabs();
+            metaChanged = true;
           }
-          if (v.title) this.title = v.title;
+          if (v.title && v.title !== this.title) {
+            this.title = v.title;
+            metaChanged = true;
+          }
           if (v.cwd) this.cwd = v.cwd;
           if (v.thread) this.thread = v.thread;
           if (v.model) this.model = v.model;
@@ -533,8 +558,7 @@
           }
           if (this.path && !S.sessions.some((s) => s.path === this.path)) this.send({ type: 'list' });
           if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); }
-          renderTabs();
-          renderSessions();
+          if (metaChanged) { renderTabs(); renderSessions(); }
           break;
         case 'ready':
           this.ready = true;
@@ -591,6 +615,7 @@
           break;
         case 'context_cleared':
           this.msgs = [];
+          this.streamingMsgs.clear();
           this.pending = [];
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.closeText();
@@ -640,6 +665,7 @@
               this.turnStep = T('Writing…');
               this.turnPreview = '';
               this.curA = this.addMsg({ role: 'assistant', text: '', key, streaming: true, _shown: 0 });
+              this.streamingMsgs.add(this.curA);
             }
             if (content != null) this.curA.text = String(content);
             else if (delta != null) this.curA.text += delta;
@@ -1336,39 +1362,68 @@
   }
 
   // Animate the single open activity row instead of snapping details open.
+  function wireDetails(d, s, m) {
+    d._wantOpen = d.open;
+    s.addEventListener('click', (e) => {
+      e.preventDefault();
+      const open = !d._wantOpen;
+      m.open = open;
+      setDetailsOpen(d, open);
+    });
+  }
+
   function setDetailsOpen(el, open) {
-    if (!el || !!el.open === !!open) return;
-    const body = el.querySelector('.think-body, .detail');
+    if (!el) return;
+    if (el._wantOpen == null) el._wantOpen = !!el.open;
+    if (el._wantOpen === open) return;
+    el._wantOpen = open;
+    const body = el.querySelector('.think-body, .detail, .plan-body');
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!body || reduce) { el.open = open; return; }
     clearTimeout(el._openTimer);
     body.style.boxSizing = 'border-box';
+    body.style.willChange = 'height';
     if (open) {
+      const current = body.offsetHeight;
       el.open = true;
       const target = Math.max(1, body.scrollHeight);
       body.style.overflow = 'hidden';
-      body.style.height = '0px';
-      void body.offsetHeight;
-      body.style.transition = 'height .18s cubic-bezier(.2,.8,.2,1)';
-      body.style.height = `${target}px`;
+      if (current > 1) {
+        body.style.height = `${current}px`;
+        void body.offsetHeight;
+        body.style.transition = 'height .24s cubic-bezier(.2,.7,.2,1)';
+        body.style.height = `${target}px`;
+      } else {
+        body.style.height = '0px';
+        void body.offsetHeight;
+        body.style.transition = 'height .24s cubic-bezier(.2,.7,.2,1)';
+        body.style.height = `${target}px`;
+      }
       el._openTimer = setTimeout(() => {
         body.style.height = '';
         body.style.overflow = '';
         body.style.transition = '';
-      }, 200);
+        body.style.willChange = '';
+      }, 260);
     } else {
       const start = body.offsetHeight;
+      if (start < 1) {
+        el.open = false;
+        body.style.willChange = '';
+        return;
+      }
       body.style.overflow = 'hidden';
       body.style.height = `${start}px`;
       void body.offsetHeight;
-      body.style.transition = 'height .15s ease';
+      body.style.transition = 'height .2s cubic-bezier(.4,0,.2,1)';
       body.style.height = '0px';
       el._openTimer = setTimeout(() => {
         el.open = false;
         body.style.height = '';
         body.style.overflow = '';
         body.style.transition = '';
-      }, 170);
+        body.style.willChange = '';
+      }, 230);
     }
   }
 
@@ -1468,6 +1523,7 @@
       body.className = 'think-body';
       body.textContent = m.text || '';
       d.append(s, body);
+      wireDetails(d, s, m);
       if (m._thinkStick == null) m._thinkStick = true;
       body._lastAutoTop = 0;
       body.addEventListener('scroll', () => {
@@ -1504,6 +1560,7 @@
       pre.className = 'detail';
       pre.textContent = m.detail || '';
       d.append(s, pre);
+      wireDetails(d, s, m);
       setToolImages(d, m);
       if (m._toolStick == null) m._toolStick = true;
       pre._lastAutoTop = 0;
@@ -1528,6 +1585,7 @@
       body.className = 'plan plan-body';
       fillPlan(body, m.phases);
       d.append(s, body);
+      wireDetails(d, s, m);
       return d;
     }
     if (m.role === 'command') {
@@ -1616,6 +1674,7 @@
     if (m.role === 'assistant') {
       const target = m._el.querySelector('.md');
       if (m.streaming) {
+        m._streamed = true;
         const now = performance.now();
         if (streamTick && m._mdAt && now - m._mdAt < 50) return;
         m._mdAt = now;
@@ -1635,7 +1694,7 @@
         target.dataset.html = next;
         target.innerHTML = next;
         decorate(target);
-        if (before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
+        if (!m._streamed && before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
       }
     } else if (m.role === 'thinking') {
       const text = m.text || '';
@@ -1684,8 +1743,8 @@
     const t = activeTab();
     if (!t) return;
     let more = false;
-    for (const m of t.msgs) {
-      if (m.role !== 'assistant' || !m.streaming) continue;
+    for (const m of t.streamingMsgs) {
+      if (!m.streaming) { t.streamingMsgs.delete(m); continue; }
       const len = (m.text || '').length;
       if (m._shown == null) m._shown = 0;
       if (m._shown < len) {
@@ -1698,6 +1757,7 @@
       } else if (m.streamingDone) {
         m.streaming = false;
         paintMsg(m);
+        t.streamingMsgs.delete(m);
         t.follow(false);
       }
     }
@@ -2341,6 +2401,7 @@
           if (t && t.isUntouched()) {
             t.flags = flags;
             t.msgs = [];
+            t.streamingMsgs.clear();
             t.path = null;
             t.title = '';
             t.ready = false;

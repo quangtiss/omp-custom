@@ -220,10 +220,10 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .pill.subtle { color: var(--dim); }
 .pill-icon { display: flex; color: var(--accent-bright); font-size: calc(13px * var(--font-scale)); }
 .pill span:not(.chev):not(.pill-icon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctx { color: var(--dim); font-size: calc(10.5px * var(--font-scale)); white-space: nowrap; }
+.ctx { color: var(--dim); font-size: calc(10.5px * var(--font-scale)); white-space: nowrap; min-width: 82px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ── transcript ───────────────────────────────────────────────── */
-.transcript { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 32px 30px; overflow-anchor: none; }
+.transcript { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 32px 30px; overflow-anchor: none; scrollbar-gutter: stable; }
 .transcript-inner { max-width: var(--transcript-w); margin: 0 auto; }
 .empty { max-width: 590px; margin: 11vh auto 0; text-align: center; color: var(--dim); }
 .empty-mark { display: flex; justify-content: center; color: var(--accent); font-size: calc(38px * var(--font-scale)); margin-bottom: 10px; opacity: .9; }
@@ -293,13 +293,15 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .tool .badge.fail { color: var(--error); }
 .tool.live .badge { color: transparent; background-image: linear-gradient(90deg, var(--dim), var(--accent-bright), var(--dim)); background-size: 90px 100%; background-repeat: no-repeat; -webkit-background-clip: text; background-clip: text; animation: shimmer 1.3s linear infinite; }
 .tool .detail { margin: 2px 0 6px 17px; padding: 7px 10px; border-radius: 6px; max-height: 240px; overflow: auto; overflow-anchor: none; background: #090c12; color: #b9c3d6; font: calc(11px * var(--font-scale))/1.55 var(--mono); white-space: pre-wrap; }
+.tool .detail:empty { margin: 0; padding: 0; background: transparent; }
+.think-body:empty { margin: 0; padding: 0; border-left: 0; }
 .tool-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 8px 17px; }
 .tool-images img { max-width: min(100%, 420px); max-height: 280px; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: zoom-in; transition: transform .16s ease, border-color .16s ease; }
 .tool-images img:hover { transform: scale(1.015); border-color: var(--accent); }
 .lightbox { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 32px; background: rgba(3,5,9,.86); backdrop-filter: blur(6px); animation: fadein .15s ease-out; }
 .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.5); cursor: zoom-out; }
 
-.turn-status { display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; padding: 4px 6px; color: var(--dim); font-size: calc(11.5px * var(--font-scale)); }
+.turn-status { display: flex; align-items: center; gap: 8px; margin: 2px 0 10px; padding: 4px 6px; color: var(--dim); font-size: calc(11.5px * var(--font-scale)); animation: fadein .14s ease-out; }
 .turn-status .ts-mark { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(139,124,255,.12); }
 .turn-status.live .ts-mark { animation: breathe 1.5s ease-in-out infinite; }
 .turn-status .ts-time { color: var(--text2); font-variant-numeric: tabular-nums; }
@@ -340,6 +342,8 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 /* ── activity ─────────────────────────────────────────────────── */
 .activity { width: var(--activity-w); flex: 0 0 var(--activity-w); border-left: 1px solid var(--border-muted); padding: 14px 14px; overflow-y: auto; }
 .activity section { margin-bottom: 22px; }
+#planSection { max-height: 60vh; overflow: hidden; transition: max-height .22s ease, opacity .18s ease, margin-bottom .22s ease; }
+#planSection.hidden { display: block; max-height: 0; opacity: 0; margin-bottom: 0; }
 .side-title { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: calc(10px * var(--font-scale)); text-transform: uppercase; letter-spacing: 1px; margin: 2px 0 8px; }
 .side-count { color: var(--border-strong); }
 .facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 5px 9px; font-size: calc(11px * var(--font-scale)); }
