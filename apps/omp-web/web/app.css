@@ -575,6 +575,12 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 
 /* model picker */
 .popover { width: 390px; border-color: var(--border-strong); box-shadow: 0 22px 60px rgba(0,0,0,.6); }
+.model-popover {
+  width: min(380px, calc(100vw - 32px)) !important;
+  height: min(94vh, max(52vw, 70vh));
+  max-height: calc(100vh - 32px);
+}
+.model-popover .popover-list { flex: 1; min-height: 0; }
 .popover-head { padding: 12px; background: linear-gradient(180deg, rgba(255,255,255,.025), transparent); }
 .popover-kicker { color: var(--accent-bright); font-size: calc(10px * var(--font-scale)); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 7px; }
 .popover-head input { padding: 9px 10px; font-size: calc(13px * var(--font-scale)); border-color: var(--border-strong); }
