@@ -37,6 +37,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the per-run token.
 - refuses duplicate resumes: another omp-web tab/window or external omp lease is reported, not forked
 - streaming assistant text and thinking blocks, with a visible typing indicator
 - live badges for parallel chats (tab dots, rail counter, replying pill)
+- fast transcript open: newest 220 messages render first, with an anchor-preserving “Load earlier” control
 - scroll lock while replying plus a jump-to-latest button
 - tool cards with collapsible output, activity rail, plan/todo card
 - Markdown, GFM tables, code blocks with copy buttons

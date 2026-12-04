@@ -1078,7 +1078,7 @@
         : 'complete';
     }
     group.classList.toggle('live', !!t.busy);
-    if (body && (force || t._activityStick)) body.scrollTop = body.scrollHeight;
+    if (body && (force || t._activityStick || t.busy)) body.scrollTop = body.scrollHeight;
   }
 
   function makeMsgEl(m) {
@@ -1205,14 +1205,18 @@
     } else if (m.role === 'thinking') {
       const text = m.text || '';
       m._el.style.display = text.trim() ? '' : 'none';
-      m._el.querySelector('.think-body').textContent = text;
+      const body = m._el.querySelector('.think-body');
+      body.textContent = text;
+      if (m.open) body.scrollTop = body.scrollHeight;
     } else if (m.role === 'tool') {
       const badge = m._el.querySelector('.badge');
       badge.textContent = m.done ? (m.failed ? 'failed' : 'done') : 'running…';
       badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
-      m._el.querySelector('.detail').textContent = m.detail || '';
+      const detail = m._el.querySelector('.detail');
+      detail.textContent = m.detail || '';
+      if (!m.done) detail.scrollTop = detail.scrollHeight;
     }
-    if (m.role === 'thinking' || m.role === 'tool') updateActivityGroup(activeTab());
+    if (m.role === 'thinking' || m.role === 'tool') updateActivityGroup(activeTab(), true);
   }
 
   function schedulePaint(m) {
