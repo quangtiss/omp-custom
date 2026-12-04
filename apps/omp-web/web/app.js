@@ -71,6 +71,7 @@
     shortcuts: {},
   };
   const PREFS_KEY = 'omp-web-prefs-v1';
+  const INITIAL_HISTORY = 220;
 
   const S = {
     tabs: [],
@@ -161,6 +162,7 @@
       this.thread = opts.thread || null;
       this.title = opts.title || 'New chat';
       this.msgs = [];
+      this.msgStart = null;
       this.busy = false;
       this.ready = false;
       this.offline = false;
@@ -245,6 +247,7 @@
       this.cwd = cwd || this.cwd;
       this.title = title || 'Untitled';
       this.msgs = [];
+      this.msgStart = null;
       this.busy = false;
       this.ready = false;
       this.done = false;
@@ -303,6 +306,7 @@
           break;
         case 'session_started':
           this.msgs = [];
+          this.msgStart = null;
           this.path = null;
           this.title = 'New chat';
           this.busy = false;
@@ -320,6 +324,7 @@
         case 'history':
           if (Array.isArray(v.messages)) {
             this.msgs = v.messages.map((m) => ({ ...m }));
+            this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
             this._activityEl = this._activityBody = this._activityLive = null;
             this._activityStick = true;
@@ -923,6 +928,20 @@
 
   function emptyEl() { return emptyRoot; }
 
+  function loadEarlierMessages() {
+    const t = activeTab();
+    if (!t) return;
+    const oldHeight = transcript.scrollHeight;
+    const oldTop = transcript.scrollTop;
+    t.msgStart = Math.max(0, t.msgStart - INITIAL_HISTORY);
+    t.stick = false;
+    t.scrollTop = oldTop;
+    renderTranscript();
+    transcript.scrollTop = oldTop + Math.max(0, transcript.scrollHeight - oldHeight);
+    t.scrollTop = transcript.scrollTop;
+    updateJump();
+  }
+
   function renderTranscript() {
     const t = activeTab();
     transcript.textContent = '';
@@ -939,7 +958,18 @@
     ensureStream();
     t._activityEl = t._activityBody = t._activityLive = null;
     t._activityStick = true;
-    for (const m of t.msgs) {
+    if (t.msgStart == null) t.msgStart = Math.max(0, t.msgs.length - INITIAL_HISTORY);
+    t.msgStart = Math.max(0, Math.min(t.msgStart, t.msgs.length));
+    if (t.msgStart > 0) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'history-more';
+      more.textContent = `Load earlier messages · ${t.msgStart} hidden`;
+      more.addEventListener('click', loadEarlierMessages);
+      ensureStream().appendChild(more);
+    }
+    for (let i = t.msgStart; i < t.msgs.length; i++) {
+      const m = t.msgs[i];
       m._el = null;
       if (m.role === 'assistant' && m.streaming) {
         m._shown = (m.text || '').length;

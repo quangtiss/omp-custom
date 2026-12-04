@@ -458,6 +458,9 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 
 
 
+.history-more { display: block; margin: 0 auto 16px; padding: 7px 12px; border: 1px dashed var(--border-strong); border-radius: 99px; background: var(--bg2); color: var(--dim); font-size: calc(11px * var(--font-scale)); }
+.history-more:hover { color: var(--accent-bright); border-color: var(--accent); background: var(--accent-dim); }
+
 /* activity run: one collapsible block per thinking/tool burst */
 .activity-run { border: 1px solid var(--border-muted); border-radius: 9px; background: rgba(20,25,38,.55); margin: 0 0 14px; overflow: hidden; }
 .activity-run > summary { display: flex; align-items: center; gap: 8px; padding: 8px 11px; color: var(--text2); cursor: pointer; list-style: none; user-select: none; }
