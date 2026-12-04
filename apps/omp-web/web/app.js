@@ -421,7 +421,7 @@
       // growing tool/thinking rows and reads as the page jumping upward.
       const max = transcript.scrollHeight - transcript.clientHeight;
       if (max > 0 && transcript.scrollTop < max - 1) {
-        this._scrollGuardUntil = performance.now() + 100;
+        this._scrollGuardUntil = Math.max(this._scrollGuardUntil || 0, performance.now() + 100);
         this.programmaticScroll = true;
         transcript.scrollTop = max;
       }
@@ -941,7 +941,7 @@
       if (!t.stick) return;
       const max = transcript.scrollHeight - transcript.clientHeight;
       if (max > 0 && transcript.scrollTop < max - 1) {
-        t._scrollGuardUntil = performance.now() + 100;
+        t._scrollGuardUntil = Math.max(t._scrollGuardUntil || 0, performance.now() + 100);
         t.programmaticScroll = true;
         transcript.scrollTop = max;
       }
@@ -973,7 +973,7 @@
     const next = Math.max(0, top - 16);
     if (Math.abs(transcript.scrollTop - next) > 1) {
       t.programmaticScroll = true;
-      t._scrollGuardUntil = performance.now() + 100;
+      t._scrollGuardUntil = Math.max(t._scrollGuardUntil || 0, performance.now() + 100);
       transcript.scrollTop = next;
     }
     t.scrollTop = transcript.scrollTop;
@@ -1720,9 +1720,11 @@
   }
 
   function renderStreamingMarkdown(target, full) {
-    if (target._mdDone == null || full.length < target._mdDone) {
+    if (target._mdDone == null || full.length < target._mdDone || full.length < (target._mdScanned || 0)) {
       target.textContent = '';
       target._mdDone = 0;
+      target._mdEnd = null;
+      target._mdScanned = 0;
     }
     let tail = target.lastElementChild;
     if (!tail || !tail.classList.contains('md-tail')) {
@@ -1730,7 +1732,12 @@
       tail.className = 'md-tail';
       target.appendChild(tail);
     }
-    const end = mdBlockEnd(full);
+    // Block boundaries can only change when a new line arrives; avoid lexing
+    // the whole reply on every character tick.
+    const fresh = full.slice(target._mdScanned || 0);
+    if (target._mdEnd == null || fresh.includes('\n')) target._mdEnd = mdBlockEnd(full);
+    target._mdScanned = full.length;
+    const end = target._mdEnd || 0;
     if (end > target._mdDone) {
       const html = DOMPurify.sanitize(marked.parse(full.slice(target._mdDone, end)));
       const box = document.createElement('div');
@@ -2207,7 +2214,10 @@
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
     t.stick = true;
     t._pinTurn = true;
-    renderAll();
+    renderTabs();
+    renderHeader();
+    renderComposer();
+    updatePending();
     // Put the new prompt at the top and reserve a viewport for the reply.
     requestAnimationFrame(() => {
       if (t !== activeTab() || !t._pinTurn) return;
@@ -3342,6 +3352,10 @@
     $('jump').classList.toggle('hidden', t.stick || near);
   }
 
+  function userScrollActive(t) {
+    return !!t._userDragging || performance.now() - (t._userScrollAt || 0) < 250;
+  }
+
   transcript.addEventListener('scroll', () => {
     const t = activeTab();
     if (!t) return;
@@ -3352,6 +3366,12 @@
     }
     if (t.programmaticScroll) {
       t.programmaticScroll = false;
+      t.scrollTop = transcript.scrollTop;
+      return;
+    }
+    // Layout/clamping/follow scrolls happen without user input. Only let a
+    // real gesture (wheel, touch, scrollbar drag, keys) change follow intent.
+    if (!userScrollActive(t)) {
       t.scrollTop = transcript.scrollTop;
       return;
     }
@@ -3369,6 +3389,7 @@
     const t = activeTab();
     if (!t) return;
     t._userInteracted = true;
+    t._userScrollAt = performance.now();
     t._pinTurn = false;
     t.programmaticScroll = false;
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
@@ -3376,19 +3397,44 @@
     updateJump();
   }, { passive: true });
 
-  transcript.addEventListener('pointerdown', () => {
+  transcript.addEventListener('pointerdown', (e) => {
     const t = activeTab();
-    if (t) t._userInteracted = true;
+    if (!t) return;
+    t._userInteracted = true;
+    const rect = transcript.getBoundingClientRect();
+    if (e.target === transcript && e.clientX >= rect.right - 24) {
+      t._userDragging = true;
+      t._userScrollAt = performance.now();
+      t._pinTurn = false;
+      t.stick = false;
+    }
   }, { passive: true });
 
   transcript.addEventListener('touchstart', () => {
     const t = activeTab();
-    if (t) { t._userInteracted = true; t._pinTurn = false; t.programmaticScroll = false; }
+    if (t) {
+      t._userInteracted = true;
+      t._userScrollAt = performance.now();
+      t._pinTurn = false;
+      t.programmaticScroll = false;
+      t.stick = false;
+    }
+  }, { passive: true });
+
+  transcript.addEventListener('touchmove', () => {
+    const t = activeTab();
+    if (t) t._userScrollAt = performance.now();
+  }, { passive: true });
+
+  window.addEventListener('pointerup', () => {
+    const t = activeTab();
+    if (t) t._userDragging = false;
   }, { passive: true });
 
   transcript.addEventListener('keydown', (e) => {
     const t = activeTab();
     if (!t) return;
+    t._userScrollAt = performance.now();
     if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') {
       t._pinTurn = false;
       t.stick = false;
