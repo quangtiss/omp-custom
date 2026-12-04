@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+// Unit tests for logic that does not need a browser. Zero dependencies.
+//   node apps/omp-web/tests/unit.js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+// marked is a browser global; load the vendored copy into global for node.
+global.marked = (() => {
+  const m = { exports: {} };
+  const src = fs.readFileSync(path.join(__dirname, '../web/marked.min.js'), 'utf8');
+  new Function('module', 'exports', src)(m, m.exports);
+  return m.exports;
+})();
+
+const marked = global.marked;
+const { blockEnd } = require('../web/stream-md.js');
+
+let failed = 0;
+function t(name, fn) {
+  try {
+    fn();
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed += 1;
+    console.log(`FAIL ${name}\n     ${String(e.message).split('\n')[0]}`);
+  }
+}
+
+const flat = (html) => html.replace(/\s+/g, ' ');
+
+// The invariant: text that has been committed must render the same whether or not
+// the rest of the reply has arrived yet. Every bug in this area breaks this.
+function streamedHtml(doc) {
+  let done = 0;
+  let html = '';
+  for (let cut = 1; cut <= doc.length; cut += 1) {
+    const full = doc.slice(0, cut);
+    const end = blockEnd(full);
+    assert.ok(end >= 0, 'blockEnd must never return a negative offset');
+    assert.ok(end <= full.length, 'blockEnd must stay inside the text');
+    if (end > done) {
+      html += marked.parse(full.slice(done, end));
+      done = end;
+    }
+  }
+  return html + marked.parse(doc.slice(done));
+}
+
+const CORPUS = {
+  looseOrdered: '1. first\n\n2. second\n\n3. third\n\nAfter\n',
+  looseBullets: '- a\n\n- b\n\n- c\n',
+  nestedList: '- a\n  - a1\n\n- b\n',
+  referenceLink: 'See [the docs][d].\n\n[d]: https://example.com\n\nTail.\n',
+  footnote: 'Text[^1].\n\n[^1]: note\n',
+  inlineLink: 'See [docs](https://e.com).\n\nAfter\n',
+  bracketInCode: '`a[b]` and\n\nAfter\n',
+  table: '|a|b|\n|-|-|\n|1|2|\n\nAfter\n',
+  fence: '```js\nx\n\n```\n\nAfter\n',
+  heading: '# T\n\nbody\n\n## U\n',
+  quote: '> a\n>\n> b\n\nAfter\n',
+  mixed: '# H\n\np\n\n- x\n- y\n\n1. p\n\n2. q\n',
+  long: Array.from({ length: 60 }, (_, i) => `## S${i}\n\nBody ${i}.\n\n`).join(''),
+};
+for (const [name, doc] of Object.entries(CORPUS)) {
+  t(`invariant: ${name}`, () => {
+    assert.strictEqual(flat(streamedHtml(doc)), flat(marked.parse(doc)));
+  });
+}
+
+// Regression: a blank line between items keeps one list, not one list per item.
+t('loose ordered list stays a single <ol>', () => {
+  const html = streamedHtml('1. first\n\n2. second\n\n3. third\n');
+  assert.strictEqual((html.match(/<ol/g) || []).length, 1);
+  assert.strictEqual((html.match(/<li/g) || []).length, 3);
+});
+
+// Regression: the link definition arriving last must still resolve.
+t('reference link resolves when its definition streams in', () => {
+  assert.match(streamedHtml('See [docs][d].\n\n[d]: https://example.com\n'), /href="https:\/\/example\.com"/);
+});
+
+t('single paragraph commits nothing', () => {
+  assert.strictEqual(blockEnd('one paragraph only'), 0);
+});
+t('empty input commits nothing', () => {
+  assert.strictEqual(blockEnd(''), 0);
+});
+t('unclosed fence keeps the tail', () => {
+  assert.strictEqual(blockEnd('```js\nx\n\nunclosed'), 0);
+});
+t('trailing blank lines still commit the block above', () => {
+  const doc = 'a\n\nb\n\n';
+  assert.strictEqual(blockEnd(doc), 3);
+});
+
+// Duration label: one unit, no decimals, escalates s -> m -> h -> d.
+const { duration } = require('../web/format.js');
+t('duration under a minute shows seconds', () => {
+  assert.strictEqual(duration(0), '0s');
+  assert.strictEqual(duration(999), '0s');
+  assert.strictEqual(duration(1000), '1s');
+  assert.strictEqual(duration(59_999), '59s');
+});
+t('duration escalates to minutes, hours, days', () => {
+  assert.strictEqual(duration(60_000), '1m');
+  assert.strictEqual(duration(3_599_000), '59m');
+  assert.strictEqual(duration(3_600_000), '1h');
+  assert.strictEqual(duration(86_399_000), '23h');
+  assert.strictEqual(duration(86_400_000), '1d');
+  assert.strictEqual(duration(1_000_000_000), '11d');
+});
+
+if (failed) {
+  console.error(`\n${failed} failed`);
+  process.exit(1);
+}
+console.log('\nall unit tests passed');

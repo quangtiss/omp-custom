@@ -73,9 +73,11 @@ async fn main() {
         .route("/", get(index))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
+        .route("/stream-md.js", get(stream_md))
         .route("/i18n.js", get(i18n))
         .route("/marked.min.js", get(marked))
         .route("/purify.min.js", get(purify))
+        .route("/format.js", get(format_js))
         .route("/fonts/{name}", get(font))
         .route("/tool-image/{name}", get(tool_image))
         .route("/ws", get(ws_handler))
@@ -135,6 +137,10 @@ async fn js() -> Response {
     web_asset("app.js", "application/javascript; charset=utf-8", include_str!("../web/app.js"))
 }
 
+async fn stream_md() -> Response {
+    web_asset("stream-md.js", "application/javascript; charset=utf-8", include_str!("../web/stream-md.js"))
+}
+
 async fn i18n() -> Response {
     web_asset("i18n.js", "application/javascript; charset=utf-8", include_str!("../web/i18n.js"))
 }
@@ -153,6 +159,10 @@ async fn purify() -> Response {
         include_str!("../web/purify.min.js"),
     )
         .into_response()
+}
+
+async fn format_js() -> Response {
+    web_asset("format.js", "application/javascript; charset=utf-8", include_str!("../web/format.js"))
 }
 
 async fn tool_image(AxPath(name): AxPath<String>) -> Response {

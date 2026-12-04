@@ -1346,7 +1346,7 @@
       const done = document.createElement('div');
       done.className = 'turn-status done';
       done.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span>';
-      done.querySelector('.ts-time').textContent = T('Worked for {0}s', { 0: Math.max(1, Math.round(m.elapsedMs / 1000)) });
+      done.querySelector('.ts-time').textContent = T('Worked for {0}', { 0: Format.duration(Math.max(1000, m.elapsedMs)) });
       if (spacer && spacer.parentElement === root) root.insertBefore(done, spacer);
       else root.appendChild(done);
     }
@@ -1701,23 +1701,8 @@
   }
 
   // Boundary of the settled prefix: everything except the trailing run of top-level
-  // blocks. Lists (and link definitions, which may still resolve text above) stay in
-  // the tail because a later item or definition changes how the earlier part parses.
-  function mdBlockEnd(text) {
-    const toks = marked.lexer(text);
-    let i = toks.length - 1;
-    while (i >= 0 && toks[i].type === 'space') i -= 1;
-    if (i < 0 || toks.some((t) => t.type === 'def')) return 0;
-    while (i > 0) {
-      let j = i - 1;
-      while (j >= 0 && toks[j].type === 'space') j -= 1;
-      if (j < 0 || toks[j].type !== 'list') break;
-      i = j;
-    }
-    let pos = 0;
-    for (let k = 0; k < i; k += 1) pos += (toks[k].raw || '').length;
-    return pos;
-  }
+  // blocks. Lists and reference links stay in the tail — see web/stream-md.js.
+  const mdBlockEnd = StreamMd.blockEnd;
 
   function renderStreamingMarkdown(target, full) {
     if (target._mdDone == null || full.length < target._mdDone || full.length < (target._mdScanned || 0)) {
@@ -3274,8 +3259,8 @@
       }
       node.classList.add('live');
       node.classList.remove('done');
-      const secs = Math.max(0, Math.floor((Date.now() - t.turnStart) / 1000));
-      node.querySelector('.ts-time').textContent = T('Working for {0}s', { 0: secs });
+      const elapsed = Date.now() - t.turnStart;
+      node.querySelector('.ts-time').textContent = T('Working for {0}', { 0: Format.duration(elapsed) });
       const step = t.turnStep || T('Thinking…');
       node.querySelector('.ts-step').textContent = t.turnPreview ? `${step} · ${t.turnPreview}` : step;
       if (!node.isConnected) {
@@ -3293,10 +3278,10 @@
     if (spacer) spacer.remove();
 
     if (el && el.classList.contains('live')) {
-      const secs = t.turnStart ? Math.max(1, Math.round((Date.now() - t.turnStart) / 1000)) : 0;
+      const elapsed = t.turnStart ? Math.max(1000, Date.now() - t.turnStart) : 0;
       el.classList.remove('live');
       el.classList.add('done');
-      el.querySelector('.ts-time').textContent = secs ? T('Worked for {0}s', { 0: secs }) : T('Done');
+      el.querySelector('.ts-time').textContent = elapsed ? T('Worked for {0}', { 0: Format.duration(elapsed) }) : T('Done');
       el.querySelector('.ts-step').textContent = '';
       t.turnStart = 0;
       t.turnStep = '';
