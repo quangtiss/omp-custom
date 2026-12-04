@@ -129,8 +129,9 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
   biết bấm mở/đóng. Lượt xong giữ row cuối mở để đọc kết quả. Mở/đóng — cả tự động
   lẫn bấm tay — dùng height animation ~220–240 ms, không snap.
 - Plan card mới grow-in bằng height; plan rail ẩn/hiện cũng transition, không giật.
-- Markdown của reply phải render ngay khi stream (parse phần đã nhận, sanitize,
-  throttle ~50 ms), không stream plain text rồi mới format một lần khi xong.
+- Markdown của reply phải render ngay khi stream. Block đã hoàn tất được parse một
+  lần và giữ nguyên DOM; chỉ parse lại phần tail (block cuối) để tránh gọi
+  `marked.parse`/`DOMPurify.sanitize` trên toàn bộ text mỗi frame.
 - Follow-scroll: chỉ auto xuống đáy khi user đang ở gần đáy (`stick`); cuộn lên tắt
   follow ngay, cuộn xuống gần đáy bật lại. Pin prompt không được kéo user trở lại
   đầu lượt sau khi họ đã tự cuộn.

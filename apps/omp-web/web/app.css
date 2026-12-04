@@ -245,6 +245,7 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .notice { color: var(--warning); font-size: calc(12px * var(--font-scale)); text-align: center; margin: 0 0 14px; }
 
 .md { overflow-wrap: anywhere; color: var(--text2); font-size: calc(13.6px * var(--font-scale)); }
+.md-tail { display: contents; }
 .md.streaming::after { content: "▍"; color: var(--accent); animation: blink 1s steps(1) infinite; margin-left: 1px; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }

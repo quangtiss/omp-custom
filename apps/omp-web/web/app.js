@@ -1514,6 +1514,7 @@
       body.className = 'body';
       const md = document.createElement('div');
       md.className = 'md';
+      m._mdDone = 0;
       body.appendChild(md);
       wrap.append(avatar, body);
       return wrap;
@@ -1690,6 +1691,50 @@
     return true;
   }
 
+  function mdBlockEnd(text) {
+    let fence = '';
+    let end = 0;
+    let pos = 0;
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      const mark = /^(```+|~~~+)/.exec(trimmed);
+      if (mark) {
+        if (!fence) fence = mark[1].slice(0, 3);
+        else if (trimmed.startsWith(fence)) fence = '';
+      }
+      pos += line.length + 1;
+      if (!fence && trimmed === '' && pos <= text.length) end = pos;
+    }
+    return end;
+  }
+
+  function renderStreamingMarkdown(target, full) {
+    if (target._mdDone == null || full.length < target._mdDone) {
+      target.textContent = '';
+      target._mdDone = 0;
+    }
+    let tail = target.lastElementChild;
+    if (!tail || !tail.classList.contains('md-tail')) {
+      tail = document.createElement('div');
+      tail.className = 'md-tail';
+      target.appendChild(tail);
+    }
+    const end = mdBlockEnd(full);
+    if (end > target._mdDone) {
+      const html = DOMPurify.sanitize(marked.parse(full.slice(target._mdDone, end)));
+      const box = document.createElement('div');
+      box.innerHTML = html;
+      tail.textContent = '';
+      while (box.firstChild) target.insertBefore(box.firstChild, tail);
+      target._mdDone = end;
+    }
+    const tailHtml = DOMPurify.sanitize(marked.parse(full.slice(target._mdDone)));
+    if (tail.dataset.html !== tailHtml) {
+      tail.dataset.html = tailHtml;
+      tail.innerHTML = tailHtml;
+    }
+  }
+
   function paintMsg(m, streamTick = false) {
     if (!m._el) return;
     if (m.role === 'assistant') {
@@ -1701,12 +1746,13 @@
         m._mdAt = now;
         const shown = m._shown == null ? (m.text || '').length : m._shown;
         target.classList.add('streaming');
-        const next = DOMPurify.sanitize(marked.parse((m.text || '').slice(0, shown)));
-        applyMarkdown(target, next);
+        renderStreamingMarkdown(target, (m.text || '').slice(0, shown));
         return;
       }
       const before = target.offsetHeight;
       target.classList.remove('streaming');
+      const tail = target.lastElementChild;
+      if (tail && tail.classList.contains('md-tail')) tail.remove();
       const next = DOMPurify.sanitize(marked.parse(m.text || ''));
       const changed = applyMarkdown(target, next);
       decorate(target);
