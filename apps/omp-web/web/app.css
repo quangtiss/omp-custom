@@ -451,6 +451,8 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .queue-chip { padding: 5px 5px 5px 10px; font-size: calc(11px * var(--font-scale)); border-color: color-mix(in srgb, var(--info) 36%, var(--border)); color: var(--text2); }
 .queue-chip button { width: 20px; height: 20px; }
 .queue-kind { color: var(--info); font-family: var(--mono); font-size: calc(9px * var(--font-scale)); text-transform: uppercase; letter-spacing: .4px; }
+.queue-chip.queued { border-style: solid; border-color: rgba(240,184,102,.42); background: rgba(240,184,102,.055); }
+.queue-chip.queued .queue-kind { color: var(--warning); }
 .queue-chip.steering { border-color: rgba(95,208,160,.35); }
 .queue-chip.steering .queue-kind { color: var(--success); }
 .hint { font-size: calc(10.5px * var(--font-scale)); align-items: center; }

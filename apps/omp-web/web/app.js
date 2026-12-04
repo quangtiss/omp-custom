@@ -65,7 +65,6 @@
     collapsedFolders: [],
     drafts: {},
     lastFolder: '',
-    queueMode: 'followUp',
     sound: true,
     soundVolume: 0.9,
     shortcuts: {},
@@ -174,6 +173,7 @@
       this.tokens = 0;
       this.window = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
+      this.pending = [];
       this.todo = [];
       this.commands = [];
       this.attachments = [];
@@ -258,6 +258,7 @@
       this.stick = true;
       this.scrollTop = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
+      this.pending = [];
       this.todo = [];
       this.attachments = [];
       if (this.connected) this.send({ type: 'resume', path });
@@ -316,6 +317,7 @@
           this.unread = false;
           this.todo = [];
           this.attachments = [];
+          this.pending = [];
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.curA = this.curT = this.curTool = null;
           if (this === activeTab()) renderAll();
@@ -373,6 +375,7 @@
           this.ready = true;
           this.offline = false;
           renderAll();
+          setTimeout(() => drainPending(this), 0);
           break;
         case 'prompt_sent':
           this.busy = true;
@@ -411,14 +414,17 @@
           this.ready = true;
           this.done = true;
           renderAll();
+          setTimeout(() => drainPending(this), 0);
           break;
         case 'prompt_failed':
           this.busy = false;
           this.addMsg({ role: 'notice', text: v.message || 'omp không chạy được lệnh này.' });
           renderAll();
+          setTimeout(() => drainPending(this), 0);
           break;
         case 'context_cleared':
           this.msgs = [];
+          this.pending = [];
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.closeText();
           if (this === activeTab()) renderTranscript();
@@ -526,6 +532,7 @@
           renderSessions();
           updatePending();
           this.send({ type: 'list' });
+          setTimeout(() => drainPending(this), 50);
           break;
         case 'queue_update':
           this.queue = {
@@ -1468,11 +1475,36 @@
     const root = $('queue');
     root.textContent = '';
     if (!t) return;
-    const items = [
+    const local = (t.pending || []).map((p) => ({ ...p, local: true }));
+    const external = [
       ...(t.queue.steering || []).map((text) => ({ text, queue: 'steering' })),
       ...(t.queue.followUp || []).map((text) => ({ text, queue: 'followUp' })),
     ];
-    for (const item of items) {
+    for (const item of local) {
+      const chip = document.createElement('div');
+      chip.className = 'queue-chip queued';
+      const kind = document.createElement('span');
+      kind.className = 'queue-kind';
+      kind.textContent = 'queued';
+      const s = document.createElement('span');
+      s.textContent = item.text || `${item.attachments?.length || 0} attachment(s)`;
+      s.title = s.textContent;
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.title = 'Edit queued message';
+      edit.setAttribute('aria-label', 'Edit queued message');
+      edit.appendChild(svgEl('pencil'));
+      edit.addEventListener('click', () => editQueued(item.id));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.title = 'Remove queued message';
+      x.setAttribute('aria-label', 'Remove queued message');
+      x.appendChild(svgEl('x'));
+      x.addEventListener('click', () => removeQueued(item.id));
+      chip.append(kind, s, edit, x);
+      root.appendChild(chip);
+    }
+    for (const item of external) {
       const chip = document.createElement('div');
       chip.className = `queue-chip ${item.queue === 'steering' ? 'steering' : 'follow-up'}`;
       const kind = document.createElement('span');
@@ -1555,6 +1587,77 @@
     if (t) t.send({ type: 'list' });
   }
 
+  function promptPayload(t, text, attachments) {
+    const images = attachments
+      .filter((a) => a.kind === 'image' && a.b64)
+      .map((a) => ({ type: 'image', data: a.b64, mimeType: a.mime }));
+    const files = attachments
+      .filter((a) => a.kind === 'file' && a.path)
+      .map((a) => ({ path: a.path, name: a.name, mime: a.mime }));
+    return { type: 'prompt', text, images, files };
+  }
+
+  function queuePrompt(t, text, attachments) {
+    t.pending.push({
+      id: `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      attachments: attachments.map((a) => ({ ...a })),
+    });
+    t.attachments = [];
+    input.value = '';
+    t.draft = '';
+    saveDraft(t);
+    autosize();
+    renderComposer();
+    renderQueue();
+    ghost('Đã xếp vào hàng chờ');
+  }
+
+  function sendNow(t, item) {
+    const payload = promptPayload(t, item.text, item.attachments || []);
+    ensureNotifyPermission();
+    primeAudio();
+    if (!t.send(payload)) { ghost('Mất kết nối'); return false; }
+    t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
+    t.busy = true;
+    t.done = false;
+    t.stick = true;
+    renderAll();
+    t.follow(true);
+    return true;
+  }
+
+  function drainPending(t) {
+    if (!t || t.busy || !t.ready || t.offline || !t.pending?.length) return;
+    const item = t.pending.shift();
+    renderQueue();
+    if (!sendNow(t, item)) t.pending.unshift(item);
+  }
+
+  function editQueued(id) {
+    const t = activeTab();
+    if (!t) return;
+    const i = t.pending.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const [item] = t.pending.splice(i, 1);
+    t.attachments = (item.attachments || []).map((a) => ({ ...a }));
+    input.value = item.text || '';
+    t.draft = input.value;
+    saveDraft(t);
+    autosize();
+    renderComposer();
+    renderQueue();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  function removeQueued(id) {
+    const t = activeTab();
+    if (!t) return;
+    t.pending = t.pending.filter((x) => x.id !== id);
+    renderQueue();
+  }
+
   function sendPrompt() {
     const t = activeTab();
     if (!t) return;
@@ -1564,28 +1667,25 @@
     if (!t.ready) { ghost('omp đang khởi động…'); return; }
     if (attachments.some((a) => a.status === 'uploading')) { ghost('Đang tải file lên…'); return; }
     if (attachments.some((a) => a.status === 'error')) { ghost('Có file tải lên lỗi — xoá rồi thử lại'); return; }
-    ensureNotifyPermission();
-    primeAudio();
-    const images = attachments
-      .filter((a) => a.kind === 'image' && a.b64)
-      .map((a) => ({ type: 'image', data: a.b64, mimeType: a.mime }));
-    const files = attachments
-      .filter((a) => a.kind === 'file' && a.path)
-      .map((a) => ({ path: a.path, name: a.name, mime: a.mime }));
-    const payload = { type: 'prompt', text, images, files };
-    if (t.busy) payload.streamingBehavior = S.prefs.queueMode === 'steer' ? 'steer' : 'followUp';
-    if (!t.send(payload)) { ghost('Mất kết nối'); return; }
-    t.addMsg({ role: 'user', text, attachments: attachments.map((a) => ({ ...a, status: 'ready' })) });
+    if (t.busy) { queuePrompt(t, text, attachments); return; }
+    const item = {
+      id: `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      attachments,
+    };
     t.attachments = [];
-    t.busy = true;
-    t.done = false;
-    t.stick = true;
     input.value = '';
     t.draft = '';
     saveDraft(t);
     autosize();
-    renderAll();
-    t.follow(true);
+    if (!sendNow(t, item)) {
+      /* restore editor if the socket closed between the check and send */
+      input.value = text;
+      t.draft = text;
+      t.attachments = attachments;
+      saveDraft(t);
+      renderComposer();
+    }
   }
 
   function saveDraft(t) {
@@ -1977,6 +2077,7 @@
     if (!t) return;
     if (!t.ready) { ghost('omp đang khởi động…'); return; }
     const text = `/${name}${args ? ` ${args}` : ''}`;
+    if (t.busy) { queuePrompt(t, text, []); return; }
     if (!t.send({ type: 'prompt', text })) { ghost('Mất kết nối'); return; }
     t.busy = true;
     t.done = false;
@@ -2075,7 +2176,7 @@
               <label class="settings-toggle"><span><strong>Auto-retry</strong><small>Retry transient provider failures</small></span><input id="setAutoRetry" type="checkbox" ${t?.autoRetry ? 'checked' : ''}></label>
             </div>
             <h3 class="settings-title">Queue</h3>
-            <div class="settings-field"><label for="setQueueMode">Tin nhắn mới khi omp đang chạy</label><select id="setQueueMode"><option value="followUp" ${p.queueMode !== 'steer' ? 'selected' : ''}>Follow-up — sau lượt hiện tại</option><option value="steer" ${p.queueMode === 'steer' ? 'selected' : ''}>Steer — chen vào giữa lượt</option></select><small>Enter khi đang chạy sẽ xếp theo lựa chọn này; chip trong composer cho phép xoá trước khi tới lượt.</small></div>
+            <p class="settings-note">Khi omp đang trả lời, tin nhắn mới luôn vào hàng chờ và chỉ được gửi sau khi lượt hiện tại xong. Chip trong composer cho phép sửa hoặc xoá trước khi tới lượt.</p>
             <h3 class="settings-title">Quick commands</h3>
             <div class="settings-actions">
               <button type="button" class="btn" data-cmd="compact">Compact context</button>
@@ -2162,7 +2263,6 @@
         ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
         $('settingsModel').onclick = () => { closeModal(); setTimeout(openModelPicker, 0); };
         $('setEffort').onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(`Effort: ${e.target.value}`); };
-        $('setQueueMode').onchange = (e) => { p.queueMode = e.target.value; savePrefs(); ghost(e.target.value === 'steer' ? 'Queue: steer' : 'Queue: follow-up'); };
         const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
           if (!t) return;
           t.send({ type: 'agent_setting', key, value: e.target.checked });
