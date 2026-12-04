@@ -152,14 +152,25 @@ const answerPrompt = async () => {
   }
 
   const longMode = promptText.includes('long');
+  // "list" exercises loose list items plus a reference link that only resolves once
+  // its definition arrives — the shape that used to split into several <ol>.
+  const listMode = promptText.includes('list');
   const text = longMode
     ? Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: streaming line for scroll and smoothness checks.\n\n`)
-    : [
-        '## Fake response\n\n',
-        '**Bold** and `inline code` arrive formatted.\n\n',
-        '- first item\n- second item\n\n',
-        '```js\nconst fake = true;\n```\n',
-      ];
+    : listMode
+      ? [
+          '1. first\n\n',
+          '2. second\n\n',
+          '3. third\n\n',
+          'See [docs][d].\n\n',
+          '[d]: https://example.com\n',
+        ]
+      : [
+          '## Fake response\n\n',
+          '**Bold** and `inline code` arrive formatted.\n\n',
+          '- first item\n- second item\n\n',
+          '```js\nconst fake = true;\n```\n',
+        ];
   for (const chunk of text) {
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
     await sleep(longMode ? 70 : 300);
