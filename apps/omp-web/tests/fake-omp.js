@@ -68,8 +68,18 @@ const modelPicker = {
   command: 'get_model_picker',
   success: true,
   data: {
-    total: 1,
+    total: 2,
     rows: [
+      {
+        provider: 'other',
+        id: 'other-1',
+        name: 'Other Model',
+        contextWindow: 100000,
+        input: ['text'],
+        reasoning: false,
+        cost: { input: 0, output: 0 },
+        current: false,
+      },
       {
         provider: 'fake',
         id: 'fake-1',
@@ -91,6 +101,7 @@ const commands = {
   data: {
     commands: [
       { name: 'demo', description: 'Run the canned UI test turn', source: 'builtin' },
+      { name: 'refresh-models', description: 'Refresh the model catalog', source: 'extension' },
     ],
   },
 };
@@ -308,6 +319,33 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/refresh-models')) {
+        // Mirrors omp: the extension command finishes without invoking the model,
+        // and prompt_result carries the request id the web correlates.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: false } });
+        const provider = v.message.split(/\s+/)[1] || '';
+        if (provider && !modelPicker.data.rows.some((r) => r.id === 'fake-refreshed')) {
+          modelPicker.data.rows.push({
+            provider,
+            id: 'fake-refreshed',
+            name: 'Refreshed Model',
+            contextWindow: 1000,
+            input: ['text'],
+            reasoning: false,
+            cost: { input: 0, output: 0 },
+            current: false,
+          });
+          modelPicker.data.total = modelPicker.data.rows.length;
+        }
+        setTimeout(() => send({
+          type: 'prompt_result',
+          id: v.id,
+          agentInvoked: false,
+          status: 'completed',
+          sessionSettled: true,
+        }), 50);
+        break;
+      }
       send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
       promptText = typeof v.message === 'string' ? v.message : '';
       answerPrompt().catch(() => {});

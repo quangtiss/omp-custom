@@ -682,6 +682,30 @@ const check = (name, ok, detail) => {
       idleOpacity === '0' && hoverOpacity === '1',
       JSON.stringify({ idle: idleOpacity, hover: hoverOpacity }));
 
+    // The picker opens on the session's model, and each provider refreshes its
+    // own catalog instead of the whole picker re-reading a cached snapshot.
+    await page.evaluate(() => document.getElementById('modelBtn').click());
+    await page.waitForSelector('.model-row.current', { timeout: 8000 });
+    const pickerFocus = await page.evaluate(() => {
+      const active = document.querySelector('.model-row.active');
+      return {
+        active: active?.querySelector('.m-name')?.textContent || '',
+        current: !!active?.classList.contains('current'),
+        refreshButtons: document.querySelectorAll('.model-provider .model-refresh').length,
+      };
+    });
+    check('the model picker opens on the current model',
+      pickerFocus.current && pickerFocus.active === 'Fake Model', JSON.stringify(pickerFocus));
+    check('each provider has its own refresh control',
+      pickerFocus.refreshButtons === 2, JSON.stringify(pickerFocus));
+    await page.evaluate(() => document.querySelector('.model-refresh[data-provider="fake"]')?.click());
+    const refreshedModel = await page.waitForFunction(
+      () => [...document.querySelectorAll('.m-name')].some((n) => n.textContent === 'Refreshed Model'),
+      { timeout: 8000 },
+    ).then(() => true).catch(() => false);
+    check('a provider refresh re-reads the picker', refreshedModel);
+    await page.keyboard.press('Escape');
+
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
     await page.waitForSelector('#setTheme', { state: 'attached' });
     await page.click('[data-settings-tab="appearance"]');

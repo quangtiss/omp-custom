@@ -61,7 +61,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   (`--thinking`, `--approval-mode`, `--add-dir`, `--tools`, `--config`, …)
 - the newest thinking/tool row opens with its live content while it runs, the
   previous one collapses; every expandable row shows a chevron
-- provider-grouped model picker with context, price, text/vision and reasoning metadata
+- provider-grouped model picker with context, price, text/vision and reasoning metadata, opening on the current model and refreshing each provider's catalog on demand
 - project folder browser (server-side directory listing)
 - settings action center plus composer buttons; typing `/` opens a filtered command
   palette with descriptions, Tab/Enter completes, no syntax to memorise

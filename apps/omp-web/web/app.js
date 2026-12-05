@@ -128,6 +128,10 @@
     modelQuery: '',
     modelTotal: 0,
     modelIndex: 0,
+    modelFollowCurrent: false,
+    modelRefreshing: '',
+    modelRefreshId: '',
+    modelRefreshTimer: 0,
     update: null,
     updateChecked: false,
     dirs: null,
@@ -1013,6 +1017,14 @@
           break;
         }
         case 'prompt_result': {
+          if (v.id && v.id === S.modelRefreshId) {
+            clearTimeout(S.modelRefreshTimer);
+            S.modelRefreshId = '';
+            S.modelRefreshing = '';
+            renderModelList();
+            this.send({ type: 'models', query: S.modelQuery });
+            break;
+          }
           this.closeText();
           this.finishTools();
           playDoneSound();
@@ -1053,8 +1065,22 @@
           S.models = Array.isArray(v.rows) ? v.rows : [];
           S.modelTotal = Number(v.total) || S.models.length;
           S.modelsLoading = false;
+          if (S.modelFollowCurrent) {
+            const current = S.models.findIndex((r) => r.current === true);
+            if (current >= 0) S.modelIndex = current;
+            S.modelFollowCurrent = false;
+          }
           S.modelIndex = Math.min(S.modelIndex, Math.max(0, S.models.length - 1));
           renderModelList();
+          break;
+        case 'models_refresh_failed':
+          if (v.id && v.id === S.modelRefreshId) {
+            clearTimeout(S.modelRefreshTimer);
+            S.modelRefreshId = '';
+            S.modelRefreshing = '';
+            renderModelList();
+          }
+          ghost(String(v.message || T('Refresh failed')));
           break;
         case 'update':
           S.update = v;
@@ -3157,20 +3183,17 @@
     const t = activeTab();
     if (!t) return;
     const node = document.createElement('div');
-    node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><div class="popover-search"><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"><button class="icon-btn" id="modelRefresh" type="button" title="${esc(T('Refresh models'))}" aria-label="${esc(T('Refresh models'))}">${icon('refresh')}</button></div><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
+    node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><div class="popover-search"><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"></div><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
     node.classList.add('model-popover');
     openPopover($('modelBtn'), node, 560);
     const search = $('modelSearch');
     let timer = 0;
     S.modelIndex = 0;
-    $('modelRefresh').addEventListener('click', () => {
-      S.modelQuery = search.value;
-      S.modelsLoading = true;
-      renderModelList();
-      t.send({ type: 'models', query: search.value });
-      search.focus();
-    });
+    S.modelFollowCurrent = true;
+    const cachedCurrent = (S.models || []).findIndex((r) => r.current === true);
+    if (cachedCurrent >= 0) S.modelIndex = cachedCurrent;
     search.addEventListener('input', () => {
+      S.modelFollowCurrent = false;
       clearTimeout(timer);
       timer = setTimeout(() => {
         S.modelQuery = search.value;
@@ -3181,8 +3204,8 @@
     });
     search.addEventListener('keydown', (e) => {
       const rows = S.models || [];
-      if (e.key === 'ArrowDown') { e.preventDefault(); S.modelIndex = Math.min(rows.length - 1, S.modelIndex + 1); renderModelList(); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); S.modelIndex = Math.max(0, S.modelIndex - 1); renderModelList(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); S.modelFollowCurrent = false; S.modelIndex = Math.min(rows.length - 1, S.modelIndex + 1); renderModelList(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); S.modelFollowCurrent = false; S.modelIndex = Math.max(0, S.modelIndex - 1); renderModelList(); }
       else if (e.key === 'Enter' && rows[S.modelIndex]) { e.preventDefault(); selectModel(rows[S.modelIndex]); }
       else if (e.key === 'Escape') { e.preventDefault(); closePopover(); }
     });
@@ -3214,6 +3237,31 @@
     ghost(T('Using {0}', {0: r.name || r.id}));
   }
 
+  // The engine has no RPC to refresh a provider's catalog; the refresh-models
+  // extension runs inside omp and updates the live registry the picker reads.
+  function refreshProviderModels(provider) {
+    const t = activeTab();
+    if (!t || !provider || S.modelRefreshing) return;
+    if (t.busy) { ghost(T('Wait for the current turn to finish')); return; }
+    if (!(t.commands || []).some((c) => c.name === 'refresh-models')) {
+      ghost(T('Restart omp-web to enable model refresh'));
+      return;
+    }
+    const id = `mr${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    if (!t.send({ type: 'refresh_models', provider, id })) { ghost(T('Connection lost')); return; }
+    S.modelRefreshing = provider;
+    S.modelRefreshId = id;
+    clearTimeout(S.modelRefreshTimer);
+    S.modelRefreshTimer = setTimeout(() => {
+      if (S.modelRefreshId !== id) return;
+      S.modelRefreshId = '';
+      S.modelRefreshing = '';
+      renderModelList();
+      ghost(T('Model refresh timed out'));
+    }, 90000);
+    renderModelList();
+  }
+
   function renderModelList() {
     const root = $('modelList');
     if (!root) return;
@@ -3239,10 +3287,15 @@
       groups.get(p).push(r);
     }
     let index = 0;
+    const canRefresh = (t?.commands || []).some((c) => c.name === 'refresh-models');
     for (const [provider, list] of groups) {
       const h = document.createElement('div');
       h.className = 'popover-group model-provider';
-      h.innerHTML = `<span class="provider-dot" style="--prov:${providerTone(provider)}"></span><span>${esc(provider)}</span><span class="provider-count">${list.length}</span>`;
+      const refreshing = S.modelRefreshing === provider;
+      h.innerHTML = `<span class="provider-dot" style="--prov:${providerTone(provider)}"></span><span>${esc(provider)}</span><span class="provider-count">${list.length}</span>${canRefresh ? `<button class="model-refresh${refreshing ? ' refreshing' : ''}" type="button" data-provider="${esc(provider)}" title="${esc(T('Refresh {0} models', { 0: provider }))}" aria-label="${esc(T('Refresh {0} models', { 0: provider }))}"${refreshing ? ' disabled' : ''}>${icon('refresh')}</button>` : ''}`;
+      if (canRefresh) {
+        h.querySelector('.model-refresh')?.addEventListener('click', () => refreshProviderModels(provider));
+      }
       root.appendChild(h);
       for (const r of list) {
         const i = index++;

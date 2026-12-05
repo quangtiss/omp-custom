@@ -577,6 +577,30 @@ async fn handle_command(
                 s.request_state();
             }
         }
+        // RPC has no model-refresh command, so ask the in-process extension to
+        // refresh its provider; the id comes back on prompt_result when it ends.
+        "refresh_models" => {
+            let Some(s) = session.as_mut() else { return };
+            let provider = v["provider"].as_str().unwrap_or_default().trim();
+            let id = v["id"].as_str().unwrap_or_default().trim();
+            let valid = !provider.is_empty()
+                && provider
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            if id.is_empty() || !valid {
+                let _ = tx.send(json!({
+                    "type": "models_refresh_failed",
+                    "id": id,
+                    "message": "invalid provider",
+                }));
+                return;
+            }
+            s.rpc(json!({
+                "id": id,
+                "type": "prompt",
+                "message": format!("/refresh-models {provider}"),
+            }));
+        }
         "effort" => {
             if let Some(s) = session.as_mut() {
                 s.rpc(json!({

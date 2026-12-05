@@ -650,6 +650,11 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .model-provider { display: flex; align-items: center; gap: 7px; position: sticky; top: -5px; z-index: 1; background: var(--elev); padding: 9px 9px 5px; font-size: calc(10px * var(--font-scale)); color: var(--text2); }
 .model-provider .provider-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--prov); box-shadow: 0 0 0 3px color-mix(in srgb, var(--prov) 15%, transparent); }
 .model-provider .provider-count { margin-left: auto; color: var(--dim); font-family: var(--mono); }
+.model-provider .model-refresh { flex: 0 0 18px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dim); }
+.model-provider .model-refresh svg { width: 11px; height: 11px; }
+.model-provider .model-refresh:hover { background: var(--selected); color: var(--text); }
+.model-provider .model-refresh[disabled] { opacity: .55; }
+.model-provider .model-refresh.refreshing svg { animation: spin .75s linear infinite; }
 .model-row { position: relative; align-items: flex-start; gap: 9px; min-height: 50px; padding: 8px 9px; border: 1px solid transparent; }
 .model-row:hover { border-color: var(--border-muted); background: var(--selected); }
 .model-row.active { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--bg2)); }
