@@ -87,6 +87,55 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
    dùng backend RPC giả (`apps/omp-web/tests/fake-omp.js` qua `OMP_BIN`). Chat mới
    kế thừa đúng model (`provider/id`) của chat hiện tại, không tự chọn model khác
    hay bật tính năng gọi model phụ.
+10. Muốn xem giao diện thật thì chạy **server riêng** (`--port` khác cái đang mở,
+    `--cwd` riêng, `OMP_WEB_TOKEN` riêng) và tạo **phiên mới** trong đó. Không
+    dùng chung server/phiên với người dùng: refresh hay kill nó sẽ cắt ngang
+    phiên đang chạy của họ. Dọn phiên test bằng `--cwd` riêng để chúng nằm ngoài
+    thư mục dự án.
+
+11. Không debug bằng `pkill` theo tiền tố cổng (`--port 8`, `--port 87`): nó
+    khớp cả server người dùng đang mở (8787) và cắt ngang phiên của họ. Kill
+    theo **PID** hoặc **cổng chính xác** (`pkill -f "port 8961"`). Server test
+    phải chạy cổng riêng, `--cwd` riêng, và dừng ngay sau khi xong.
+12. Dừng server phải thu hồi **mọi** child `omp --mode rpc`: SIGTERM không chạy
+    destructor, nên child mồ côi sẽ giữ session lease và tiếp tục ghi transcript
+    (đúng lý do "session đang mở ở omp khác"). `CHILDREN` + `watch_shutdown()`
+    trong `main.rs` lo việc này; thêm đường spawn mới thì phải đăng ký pid.
+13. Đừng kết luận "người dùng refresh làm mất lượt" khi chưa kiểm code: đóng
+    socket mà `drop(Session)` sẽ `child.kill()` — đó là bug kiến trúc, không
+    phải thao tác người dùng. Kiểm `Drop` trước khi đổ lỗi cho môi trường.
+14. Không có chế độ serve asset từ đĩa. Ghi `web/app.js` giữa lúc tab đang mở
+    khiến tab nạp file dở dang và phiên "tự dừng" mà không có lỗi nào — đã bỏ
+    hẳn `OMP_WEB_DEV_ASSETS`. Sửa UI thì `cargo build --release` rồi restart.
+    Kill server test phải theo PID/port chính xác, xem #11.
+15. Kiểm UI/UX phải chạy end-to-end trên **cả kịch bản gián đoạn**: F5 giữa
+    lượt, cuộn lên rồi cuộn xuống, đóng/mở thẻ khi đang chạy, gửi tiếp khi busy.
+    Một ảnh chụp không chứng minh được hành vi auto-scroll.
+
+## Nhẹ và mượt là tính năng, không phải trang trí
+
+Web UI phải chạy được trên máy yếu và mượt tuyệt đối: **không giật, không lag,
+không nhảy, không nhấp nháy**. Một thao tác phải cho cảm giác tức thì. Cụ thể:
+
+- **RAM**: server giữ mức vài MB (`~6 MB` là mốc đo). Không cache transcript,
+  ảnh base64, hay danh sách session trong bộ nhớ dài hạn; ảnh tool ghi ra
+  `~/.cache/omp-web/tool-images`, history đi qua URL. Buffer sự kiện của phiên
+  park phải có trần (`PARK_BUFFER_LIMIT`) và pop `O(1)`; child bị bỏ rơi quá
+  thời hạn phải bị thu hồi, không được chạy nền mãi.
+- **Đọc đĩa**: không quét lại `.jsonl` khi file không đổi. `scan_sessions()` đi
+  qua cache `(mtime, size)` và chỉ một lần quét chạy tại một thời điểm
+  (`SCAN_LOCK`) vì mỗi lượt phát sinh nhiều lần yêu cầu `list`.
+- **DOM**: không ghi lại text không đổi; gộp paint theo `requestAnimationFrame`
+  (rail, stream markdown, activity cards). Không animate layout — chỉ
+  `transform`/`opacity`/`height` có đo trước, và tôn trọng
+  `prefers-reduced-motion`.
+- **Gõ phím**: không ghi `localStorage` mỗi phím; draft gộp theo nhịp (250 ms).
+- **Đo trước khi tối ưu**: một thay đổi hiệu năng phải kèm số đo (frame pacing
+  p50/p95 qua `requestAnimationFrame`, RSS của server). Filter/ảnh hưởng trang
+  trí chỉ bị bỏ khi số đo chứng minh nó là nguồn lag — đo trên trang thật, không
+  suy đoán. Mốc hiện tại: p50 16.7 ms, p95 ~18 ms cả khi idle và khi stream.
+- Vòng lặp giật (jank) hay nhấp nháy thấy được bằng mắt là **bug**, không phải
+  "cảm giác"; sửa gốc thay vì thêm transition che lỗi.
 
 ## Web và CLI phải cùng một năng lực
 

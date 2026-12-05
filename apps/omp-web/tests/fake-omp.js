@@ -19,7 +19,13 @@ if (process.argv.includes('session') && process.argv.includes('lease')) {
 }
 
 const resumeAt = process.argv.indexOf('--resume');
-const sessionDir = pathlib.join(os.homedir(), '.omp/agent/sessions/omp-web-e2e');
+// Keep test sessions out of the user's real session list: e2e points this at a
+// throwaway dir. Falls back to a dedicated subfolder when run by hand.
+// Outside the sessions root by default, so a hand-run test server never shows its
+// fake chats in the user's real rail. e2e sets OMP_E2E_SESSION_DIR under the root
+// (the rail test needs it listed) and deletes it afterwards.
+const sessionDir = process.env.OMP_E2E_SESSION_DIR
+  || pathlib.join(os.homedir(), '.local/share/omp-web/fake-sessions');
 fs.mkdirSync(sessionDir, { recursive: true });
 const sessionFile = resumeAt >= 0 && process.argv[resumeAt + 1]
   ? process.argv[resumeAt + 1]
@@ -89,6 +95,14 @@ const commands = {
   },
 };
 
+let approved = false;
+let pendingPrompt = '';
+// After the approval answer lands the turn finishes; keep the two in one place.
+const awaitMsg = () => {
+  send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: approved ? 'Approval granted.' : 'Approval denied.' } });
+  setTimeout(() => send({ type: 'prompt_result' }), 60);
+};
+
 const answerPrompt = async () => {
   const started = Date.now();
   send({
@@ -139,6 +153,15 @@ const answerPrompt = async () => {
   state.data.todoPhases[0].tasks[0].status = 'completed';
   send(state);
 
+  const approveMode = promptText.includes('approve');
+  if (approveMode) {
+    // Real omp blocks here: no message_update, no prompt_result until the host
+    // answers the `select`. The answer path above finishes the turn.
+    send({ type: 'extension_ui_request', id: 'ask-approve', method: 'select',
+      title: 'Allow tool: bash\nCommand: echo approved', options: ['Approve', 'Deny'] });
+    return;
+  }
+
   if (promptText.includes('many')) {
     for (let i = 0; i < 12; i += 1) {
       send({ type: 'message_update', assistantMessageEvent: { type: 'thinking', content: `Thought ${i + 1}: checking the next step.` } });
@@ -151,6 +174,9 @@ const answerPrompt = async () => {
     }
   }
 
+  // "think" streams one long thinking block that grows in place — the case where
+  // the card must keep following a single row as it expands.
+  const thinkMode = promptText.includes('think');
   const longMode = promptText.includes('long');
   // "list" exercises loose list items plus a reference link that only resolves once
   // its definition arrives — the shape that used to split into several <ol>.
@@ -171,6 +197,15 @@ const answerPrompt = async () => {
           '- first item\n- second item\n\n',
           '```js\nconst fake = true;\n```\n',
         ];
+  if (thinkMode) {
+    for (let i = 1; i <= 90; i += 1) {
+      send({ type: 'message_update', assistantMessageEvent: {
+        type: 'thinking', delta: `Thought line ${i}: reasoning that keeps growing in place.\n`,
+      } });
+      await sleep(45);
+    }
+    send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } });
+  }
   for (const chunk of text) {
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
     await sleep(longMode ? 70 : 300);
@@ -217,6 +252,17 @@ rl.on('line', (line) => {
   } catch {
     return;
   }
+  // A tool approval, exactly like the real child: the turn must not finish until
+  // the host answers the `select`. `fake prompt` triggers it so e2e can cover it.
+  if (v.type === 'extension_ui_response') {
+    if (v.id === 'ask-approve') {
+      approved = v.cancelled !== true && v.value === 'Approve';
+      send({ type: 'tool_execution_start', toolCallId: 'ap', toolName: 'bash', args: { command: 'echo approved' } });
+      send({ type: 'tool_execution_end', toolCallId: 'ap', result: { content: [{ type: 'text', text: approved ? 'approved\n' : 'denied\n' }] } });
+      awaitMsg();
+    }
+    return;
+  }
   switch (v.type) {
     case 'get_state':
       send(state);
@@ -226,6 +272,21 @@ rl.on('line', (line) => {
       break;
     case 'get_available_commands':
       send(commands);
+      break;
+    case 'list':
+      // Mirror what the real bridge does: one row for this session, so the rail has
+      // something to attribute the live state to while the turn runs.
+      send({
+        type: 'sessions',
+        items: [{
+          path: sessionFile,
+          title: promptText || 'Fake session',
+          cwd: '/tmp',
+          thread: 'fake',
+          age: 'now',
+          fork: false,
+        }],
+      });
       break;
     case 'prompt':
       send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });

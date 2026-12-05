@@ -106,27 +106,24 @@ pgrep -P $(pgrep -f 'omp-web --port') | xargs -n1 ps -o rss,command -p
 The server is a few MB; the omp child per open chat dominates memory. Chrome's
 tab itself was ~62 MB in the migration test.
 
-## UI development without restarting the server
+## UI development
 
-Normal builds embed `web/` into the binary, so a browser refresh only reloads
-the already-running bytes. To edit JS/CSS/HTML and see it after a browser reload:
+`web/` is embedded into the binary at build time. A browser reload only reloads
+the already-running bytes, so changing JS/CSS/HTML takes:
 
 ```sh
-omp-web restart 8788
+cargo build --release && omp-web restart 8788
 ```
 
-A source-build binary (`apps/omp-web/target/...`) enables this automatically.
-Set `OMP_WEB_DEV_ASSETS=0` to force embedded assets. Then edit files under `apps/omp-web/web/` and reload the tab. Dev mode reads
-those files from disk per request; all UI assets are served `Cache-Control:
-no-store`, so a normal reload never reuses stale JS/CSS. Rust source changes still
-need `cargo build --release`. Use `OMP_WEB_ASSETS_DIR=/path/to/web`
-when the binary is not run from this checkout.
+There is deliberately no disk-serving mode. It existed and cost real time:
+a half-written `app.js` was served to an open tab mid-edit and silently froze
+running chats. One rebuild per UI change is the cheaper contract.
 
 ## Tests
 
 ```sh
-apps/omp-web/tests/run.sh           # unit + cargo test + sh -n + e2e
-apps/omp-web/tests/run.sh --no-e2e  # skip the browser check
+apps/omp-web/tests/run.sh           # unit + cargo test + sh -n + e2e + live
+apps/omp-web/tests/run.sh --no-e2e  # skip the browser checks
 ```
 
 - `tests/unit.js` — node only, no dependencies. Guards the streaming-markdown
@@ -135,5 +132,8 @@ apps/omp-web/tests/run.sh --no-e2e  # skip the browser check
   rendered DOM in Chromium. Playwright is not a dependency; without it the check
   prints a skip and exits 0. Point `PLAYWRIGHT_PATH` at an install outside
   `npm root -g`.
+- `tests/live.js` — the transport regressions: a dropped WebSocket mid-turn,
+  a second window on an open session, a child that cannot start, and the phone
+  layout. Same fake backend, same skip rule.
 
 Development rules and known limits: `WEB.md`.

@@ -12,7 +12,7 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 #[derive(Clone)]
@@ -28,6 +28,12 @@ struct App {
     token: Arc<String>,
     cwd: Arc<String>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
+    // A running turn must survive a page reload: on socket close the session is
+    // parked here (child still alive, events buffered) and reattached on resume.
+    parked: Arc<Mutex<HashMap<String, Session>>>,
+    // scan_sessions() re-reads every session file; three events ask for the list
+    // per turn, so per-file metadata is memoised by (mtime, size).
+    meta: Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +74,20 @@ async fn main() {
         token: Arc::new(token.clone()),
         cwd: Arc::new(cwd),
         owners: Arc::new(Mutex::new(HashMap::new())),
+        parked: Arc::new(Mutex::new(HashMap::new())),
+        meta: Arc::new(Mutex::new(HashMap::new())),
     };
+    // A parked child outlives a reload, not the user's attention: the sweep in
+    // handle_socket only runs when a browser reconnects, so reap here too.
+    {
+        let parked = app.parked.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                parked.lock().unwrap().retain(|_, s| s.is_alive() && !s.abandoned());
+            }
+        });
+    }
     let router = Router::new()
         .route("/", get(index))
         .route("/app.css", get(css))
@@ -94,55 +113,42 @@ async fn main() {
     if !no_open {
         open_browser(&url);
     }
+    watch_shutdown();
+    // The model catalog shells out to sqlite3 once; warm it on a blocking thread
+    // so the first model picker does not stall the socket loop.
+    tokio::task::spawn_blocking(|| {
+        let _ = model_catalog();
+    });
     if let Err(e) = axum::serve(listener, router).await {
         eprintln!("server: {e}");
     }
 }
 
-// Dev mode: serve web assets from disk so a browser refresh picks up UI edits
-// without rebuilding or restarting the process. Production keeps include_str!.
-fn dev_web_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("OMP_WEB_ASSETS_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    match std::env::var("OMP_WEB_DEV_ASSETS") {
-        Ok(v) if v != "0" && !v.eq_ignore_ascii_case("false") => {
-            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
-        }
-        _ => None,
-    }
-}
-
-fn web_asset(name: &str, mime: &'static str, embedded: &'static str) -> Response {
-    let body = match dev_web_dir() {
-        Some(dir) => std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| {
-            eprintln!("dev asset {name}: {e}");
-            embedded.to_string()
-        }),
-        None => embedded.to_string(),
-    };
-    // Local UI: stale JS/CSS after a restart is worse than re-reading a few KB.
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")], body).into_response()
+// Assets are embedded in the binary, always. Serving them from disk let a
+// half-written app.js reach an open tab mid-edit, which froze running chats with
+// no error anywhere. Rebuild to change the UI: that is a deliberate step.
+fn web_asset(mime: &'static str, embedded: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-store")], embedded).into_response()
 }
 
 async fn index() -> Response {
-    web_asset("index.html", "text/html; charset=utf-8", include_str!("../web/index.html"))
+    web_asset("text/html; charset=utf-8", include_str!("../web/index.html"))
 }
 
 async fn css() -> Response {
-    web_asset("app.css", "text/css; charset=utf-8", include_str!("../web/app.css"))
+    web_asset("text/css; charset=utf-8", include_str!("../web/app.css"))
 }
 
 async fn js() -> Response {
-    web_asset("app.js", "application/javascript; charset=utf-8", include_str!("../web/app.js"))
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/app.js"))
 }
 
 async fn stream_md() -> Response {
-    web_asset("stream-md.js", "application/javascript; charset=utf-8", include_str!("../web/stream-md.js"))
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/stream-md.js"))
 }
 
 async fn i18n() -> Response {
-    web_asset("i18n.js", "application/javascript; charset=utf-8", include_str!("../web/i18n.js"))
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/i18n.js"))
 }
 
 async fn marked() -> Response {
@@ -162,7 +168,7 @@ async fn purify() -> Response {
 }
 
 async fn format_js() -> Response {
-    web_asset("format.js", "application/javascript; charset=utf-8", include_str!("../web/format.js"))
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/format.js"))
 }
 
 async fn tool_image(AxPath(name): AxPath<String>) -> Response {
@@ -207,7 +213,14 @@ async fn font(AxPath(name): AxPath<String>) -> Response {
         "Sono-600.ttf" => include_bytes!("../web/fonts/Sono-600.ttf"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    ([(header::CONTENT_TYPE, "font/ttf")], data).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "font/ttf"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        data,
+    )
+        .into_response()
 }
 
 async fn ws_handler(
@@ -228,7 +241,15 @@ async fn handle_socket(socket: WebSocket, app: App) {
     let (tx, mut rx) = unbounded_channel::<Value>();
     let mut session: Option<Session> = None;
 
-    send_sessions(&tx);
+    // Parked children outlive a reload, not the user's attention: drop the ones
+    // whose child already exited so a dead chat cannot answer a later resume.
+    // A parked child whose browser never came back would otherwise stream into
+    // `buffer` forever, so anything abandoned for idleness is reaped too.
+    {
+        let mut parked = app.parked.lock().unwrap();
+        parked.retain(|_, s| s.is_alive() && !s.abandoned());
+    }
+    send_sessions(&tx, &app.meta);
     let _ = tx.send(json!({"type": "hello", "cwd": app.cwd.as_str()}));
 
     loop {
@@ -255,7 +276,7 @@ async fn handle_socket(socket: WebSocket, app: App) {
             incoming = receiver.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        handle_command(text.as_str(), &app, conn, &mut session, &tx);
+                        handle_command(text.as_str(), &app, conn, &mut session, &tx).await;
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     _ => {}
@@ -263,12 +284,22 @@ async fn handle_socket(socket: WebSocket, app: App) {
             }
         }
     }
-    drop(session);
+    if let Some(mut s) = session.take() {
+        // A reload must not cancel the turn. Only a busy session is worth parking;
+        // an idle one has nothing to preserve and is simply dropped (child killed).
+        if s.busy && !s.ended {
+            s.detach(conn);
+            let key = s.park_key();
+            let mut parked = app.parked.lock().unwrap();
+            // Same chat reconnecting twice: keep the newest child only.
+            parked.insert(key, s);
+        }
+    }
     let mut owners = app.owners.lock().unwrap();
     owners.retain(|_, owner| *owner != conn);
 }
 
-fn handle_command(
+async fn handle_command(
     cmd: &str,
     app: &App,
     conn: u64,
@@ -281,6 +312,20 @@ fn handle_command(
     };
     match v["type"].as_str().unwrap_or_default() {
         "new" => {
+            // A reload of an unsaved chat re-sends "new"; if its turn is still
+            // running, adopt the parked child instead of spawning a second agent.
+            if let Some(mut s) = app.parked.lock().unwrap().remove(&format!("sid:{}", v["parkedId"].as_u64().unwrap_or(0))) {
+                // A parked child can die while nobody watches. Adopting its husk
+                // would hand the page a socket that never produces another event.
+                if s.is_alive() {
+                    s.attach(tx.clone(), conn);
+                    let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd, "sid": s.id, "adopted": true}));
+                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy}));
+                    *session = Some(s);
+                    return;
+                }
+                drop(s);
+            }
             *session = None;
             let cwd = v["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&app.cwd);
             // Extra omp startup arguments from the web session-options dialog,
@@ -298,7 +343,7 @@ fn handle_command(
                 .unwrap_or_default();
             match spawn_session(cwd, None, None, &extra, tx.clone(), app.owners.clone(), conn) {
                 Ok(s) => {
-                    let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd}));
+                    let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd, "sid": s.id}));
                     *session = Some(s);
                 }
                 Err(e) => {
@@ -310,33 +355,94 @@ fn handle_command(
             let Some(path) = v["path"].as_str().filter(|p| !p.is_empty()) else {
                 return;
             };
+            // Validate before touching the file: the parked lookup reads a session
+            // record from whatever path the client sent, so the store check has to
+            // come first, not after it.
             if !inside_sessions(path) {
                 let _ = tx.send(json!({"type": "error", "message": "session path outside store"}));
                 return;
             }
+            // A reload of a running chat: the child is parked, not dead. Attach to
+            // it and replay the events the page missed, instead of resuming a copy.
+            let key = format!("path:{}", session_owner_key(Path::new(path)));
+            // Take it out before awaiting: a MutexGuard may not cross an await.
+            let parked_s = app.parked.lock().unwrap().remove(&key);
+            if let Some(mut s) = parked_s {
+                if s.is_alive() {
+                    // The page reloaded, so it has no DOM: rebuild from the transcript
+                    // first, then replay the live turn's events on top.
+                    // Rebuilding a long transcript parses megabytes; keep that off
+                    // the socket loop or every other tab stalls while it opens.
+                    let hp = PathBuf::from(path);
+                    let history = tokio::task::spawn_blocking(move || history_messages(&hp))
+                        .await
+                        .unwrap_or_default();
+                    let _ = tx.send(json!({
+                        "type": "history",
+                        "adopted": true,
+                        "messages": history,
+                        "path": path,
+                        "title": if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() },
+                    }));
+                    s.attach(tx.clone(), conn);
+                    let _ = tx.send(json!({
+                        "type": "session",
+                        "path": s.path,
+                        "title": if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() },
+                        "cwd": s.cwd,
+                    }));
+                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy}));
+                    *session = Some(s);
+                    return;
+                }
+                // A parked child can die while nobody watches; resume a fresh copy
+                // instead of handing the page a socket that never speaks again.
+                drop(s);
+            }
             let p = PathBuf::from(path);
             let owner_key = session_owner_key(&p);
-            if let Some(owner) = app.owners.lock().unwrap().get(&owner_key).copied() {
-                let msg = if owner == conn {
-                    "Session này đang mở trong một tab khác của cửa sổ omp-web. Chuyển sang tab đó rồi đóng nó nếu muốn mở lại."
-                } else {
-                    "Session này đang mở trong một cửa sổ omp-web khác. Đóng tab đó rồi mở lại để tránh tạo bản sao."
-                };
-                let _ = tx.send(json!({"type": "error", "message": msg}));
-                return;
+            // Reserve the lease now: the awaits below give a second socket a
+            // window to pass the same check and spawn a duplicate agent on this
+            // file. Released again on every failure path.
+            {
+                let mut owners = app.owners.lock().unwrap();
+                if let Some(owner) = owners.get(&owner_key).copied() {
+                    let msg = if owner == conn {
+                        "Session này đang mở trong một tab khác của cửa sổ omp-web. Chuyển sang tab đó rồi đóng nó nếu muốn mở lại."
+                    } else {
+                        "Session này đang mở trong một cửa sổ omp-web khác. Đóng tab đó rồi mở lại để tránh tạo bản sao."
+                    };
+                    let _ = tx.send(json!({"type": "error", "message": msg}));
+                    return;
+                }
+                owners.insert(owner_key.clone(), conn);
             }
             let sid = session_id(&p);
-            if !sid.is_empty() && held_ids(std::slice::from_ref(&sid)).contains(&sid) {
-                let _ = tx.send(json!({
-                    "type": "error",
-                    "message": "Session này đang mở trong một omp khác. Đóng nó ở đó rồi mở lại để tránh tạo bản sao.",
-                }));
-                return;
+            if !sid.is_empty() {
+                let id = sid.clone();
+                // `omp session lease` starts a process; never do that on the loop.
+                let held = tokio::task::spawn_blocking(move || held_ids(std::slice::from_ref(&id)))
+                    .await
+                    .unwrap_or_default();
+                if held.contains(&sid) {
+                    let mut owners = app.owners.lock().unwrap();
+                    if owners.get(&owner_key) == Some(&conn) {
+                        owners.remove(&owner_key);
+                    }
+                    let _ = tx.send(json!({
+                        "type": "error",
+                        "message": "Session này đang mở trong một omp khác. Đóng nó ở đó rồi mở lại để tránh tạo bản sao.",
+                    }));
+                    return;
+                }
             }
             let cwd = session_cwd(&p);
             let title = session_label(&p).trim().to_string();
             let title = if title.is_empty() { "Untitled".to_string() } else { title };
-            let history = history_messages(&p);
+            let hp = p.clone();
+            let history = tokio::task::spawn_blocking(move || history_messages(&hp))
+                .await
+                .unwrap_or_default();
             let _ = tx.send(json!({
                 "type": "history",
                 "messages": history,
@@ -348,6 +454,7 @@ fn handle_command(
                 Ok(mut s) => {
                     s.path = Some(path.into());
                     s.title = title.clone();
+                    s.claim(&owner_key);
                     let _ = tx.send(json!({
                         "type": "session",
                         "path": path,
@@ -358,6 +465,10 @@ fn handle_command(
                     *session = Some(s);
                 }
                 Err(e) => {
+                    let mut owners = app.owners.lock().unwrap();
+                    if owners.get(&owner_key) == Some(&conn) {
+                        owners.remove(&owner_key);
+                    }
                     let _ = tx.send(json!({"type": "error", "message": e}));
                 }
             }
@@ -405,7 +516,18 @@ fn handle_command(
                 s.rpc(json!({"type": "abort"}));
             }
         }
-        "list" => send_sessions(tx),
+        "ui_response" => {
+            // omp asks the host to answer an extension dialog (including a tool
+            // approval: --mode rpc sends a `select` and waits). Forward our answer.
+            if let Some(s) = session.as_mut() {
+                let mut reply = v["request"].clone();
+                if reply["type"] != "extension_ui_response" {
+                    reply["type"] = json!("extension_ui_response");
+                }
+                s.rpc(reply);
+            }
+        }
+        "list" => send_sessions(tx, &app.meta),
         "state" => {
             if let Some(s) = session.as_mut() {
                 s.request_state();
@@ -504,14 +626,21 @@ fn handle_command(
         "list_dirs" => list_dirs(v["path"].as_str().unwrap_or_default(), tx),
         "rename" => {
             let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
-            let title = v["title"].as_str().unwrap_or_default().trim();
+            let title = v["title"].as_str().unwrap_or_default().trim().to_string();
             if title.is_empty() {
                 return;
             }
-            match rename_session(Path::new(path), title) {
-                Ok(()) => {
+            // Rewriting a long transcript is a full read+write; keep it off the loop.
+            let file = PathBuf::from(path);
+            let new_title = title.clone();
+            let res = tokio::task::spawn_blocking(move || rename_session(&file, &new_title)).await;
+            match res {
+                Ok(Ok(())) => {
                     let _ = tx.send(json!({"type": "renamed", "path": path, "title": title}));
-                    send_sessions(tx);
+                    send_sessions(tx, &app.meta);
+                }
+                Ok(Err(e)) => {
+                    let _ = tx.send(json!({"type": "error", "message": format!("rename: {e}")}));
                 }
                 Err(e) => {
                     let _ = tx.send(json!({"type": "error", "message": format!("rename: {e}")}));
@@ -523,7 +652,7 @@ fn handle_command(
             match trash_session(Path::new(path)) {
                 Ok(()) => {
                     let _ = tx.send(json!({"type": "trashed", "path": path}));
-                    send_sessions(tx);
+                    send_sessions(tx, &app.meta);
                 }
                 Err(e) => {
                     let _ = tx.send(json!({"type": "error", "message": format!("trash: {e}")}));
@@ -536,24 +665,104 @@ fn handle_command(
     }
 }
 
-fn send_sessions(tx: &UnboundedSender<Value>) {
+// One scan at a time: a turn fires this on start and on finish, and every open
+// tab runs its own. Without the single-flight the same 70 MB of session files is
+// re-read concurrently and the whole UI stutters.
+static SCAN_LOCK: Mutex<()> = Mutex::new(());
+
+fn send_sessions(tx: &UnboundedSender<Value>, cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) {
     let tx = tx.clone();
+    let cache = cache.clone();
     tokio::task::spawn_blocking(move || {
-        let items = scan_sessions();
+        let items = {
+            let _guard = SCAN_LOCK.lock().unwrap();
+            scan_sessions(&cache)
+        };
         let _ = tx.send(json!({"type": "sessions", "items": items}));
     });
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
+// Every live child, so a stopped server can take them down with it. A SIGTERM
+// skips destructors, and an orphaned `omp --mode rpc` keeps its session lease and
+// keeps writing the transcript; `omp-web stop` must not leave those behind.
+static CHILDREN: LazyLock<Mutex<HashMap<u64, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn kill_children() {
+    let pids: Vec<u32> = CHILDREN.lock().unwrap().drain().map(|(_, pid)| pid).collect();
+    for pid in &pids {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill").args(["/PID", &pid.to_string()]).status();
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = pid;
+        }
+    }
+    // A child that ignores SIGTERM would keep the session lease and the transcript
+    // open after its server is gone. TERM first, then KILL whatever survives.
+    if !pids.is_empty() {
+        std::thread::sleep(Duration::from_millis(400));
+        for pid in &pids {
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+            }
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
+fn watch_shutdown() {
+    tokio::spawn(async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = match signal(SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        kill_children();
+        std::process::exit(0);
+    });
+}
+
 struct Session {
     id: u64,
     child: Option<Child>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    // Child events land here first. While no browser is attached they pile up in
+    // `buffer` (the reader keeps draining stdout, so the child never blocks); a
+    // reattached socket flushes the backlog and streams live from `sink`.
+    sink: Arc<Mutex<Option<UnboundedSender<Value>>>>,
+    buffer: Arc<Mutex<VecDeque<Value>>>,
+    // Last time a browser was attached; drives the abandoned-child reaper.
+    last_attached: Arc<Mutex<Instant>>,
     cwd: String,
     path: Option<String>,
     title: String,
     busy: bool,
+    ended: bool,
     owners: Arc<Mutex<HashMap<String, u64>>>,
     conn: u64,
     owner_key: Option<String>,
@@ -570,6 +779,57 @@ impl Session {
 
     fn request_state(&self) {
         self.rpc(json!({"id": "state", "type": "get_state"}));
+    }
+
+    // A parked child nobody reattached keeps running (and buffering) forever.
+    // Give a reload a generous minute, then let the reaper kill it.
+    fn abandoned(&self) -> bool {
+        let attached = *self.last_attached.lock().unwrap();
+        attached.elapsed() > Duration::from_secs(60)
+    }
+
+    fn is_alive(&mut self) -> bool {
+        if self.ended {
+            return false;
+        }
+        match self.child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    fn park_key(&self) -> String {
+        match self.path.as_deref() {
+            Some(p) => format!("path:{}", session_owner_key(Path::new(p))),
+            None => format!("sid:{}", self.id),
+        }
+    }
+
+    // Stop routing child events to the closed socket; the reader keeps draining
+    // stdout into `buffer` so the agent never blocks on a full pipe.
+    // Keep the owner claim: the chat is still live, just unattended, and a second
+    // window must not resume a copy while the child is parked. Stamp the moment
+    // the browser left: the abandonment clock starts here, not at the last
+    // (possibly hours-old) attach, or a chat closed mid-turn is reaped at once.
+    fn detach(&mut self, _conn: u64) {
+        *self.sink.lock().unwrap() = None;
+        *self.last_attached.lock().unwrap() = Instant::now();
+    }
+
+    // Hand the parked session to a new socket and replay what it missed.
+    fn attach(&mut self, tx: UnboundedSender<Value>, conn: u64) {
+        let backlog = std::mem::take(&mut *self.buffer.lock().unwrap());
+        for v in backlog {
+            let _ = tx.send(v);
+        }
+        *self.sink.lock().unwrap() = Some(tx);
+        *self.last_attached.lock().unwrap() = Instant::now();
+        self.conn = conn;
+        // The closed socket dropped its claim; this chat is live again, so hold
+        // the lease or a second window can spawn a duplicate agent on the same file.
+        if let Some(key) = self.owner_key.clone() {
+            self.owners.lock().unwrap().insert(key, conn);
+        }
     }
 
     fn claim(&mut self, key: &str) {
@@ -594,6 +854,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.release();
+        CHILDREN.lock().unwrap().remove(&self.id);
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -628,14 +889,22 @@ fn spawn_session(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| format!("spawn {bin}: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn {bin} in {}: {e}", if cwd.is_empty() { "/" } else { cwd }))?;
     let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("omp stdout unavailable".into());
     };
     let handle = child.stdin.take();
     let stdin = Arc::new(Mutex::new(handle));
-    let tx2 = tx.clone();
     let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    CHILDREN.lock().unwrap().insert(id, child.id());
+    let sink = Arc::new(Mutex::new(Some(tx)));
+    let buffer: Arc<Mutex<VecDeque<Value>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let sink2 = sink.clone();
+    let buffer2 = buffer.clone();
     thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
@@ -645,20 +914,23 @@ fn spawn_session(
                 obj.insert("__session_event".into(), json!(true));
                 obj.insert("__sid".into(), json!(id));
             }
-            if tx2.send(v).is_err() {
-                break;
-            }
+            deliver(&sink2, &buffer2, v);
         }
-        let _ = tx2.send(json!({"type": "__eof", "__session_event": true, "__sid": id}));
+        let eof = json!({"type": "__eof", "__session_event": true, "__sid": id});
+        deliver(&sink2, &buffer2, eof);
     });
     let session = Session {
         id,
         child: Some(child),
         stdin,
+        sink,
+        buffer,
+        last_attached: Arc::new(Mutex::new(Instant::now())),
         cwd: if cwd.is_empty() { "/".into() } else { cwd.to_string() },
         path: resume.map(str::to_string),
         title: String::new(),
         busy: false,
+        ended: false,
         owners,
         conn,
         owner_key: None,
@@ -666,10 +938,33 @@ fn spawn_session(
     Ok(session)
 }
 
+// A parked session keeps producing events; buffer them so a reloading page can
+// replay the turn it missed, but cap the history so a long turn cannot balloon.
+const PARK_BUFFER_LIMIT: usize = 4000;
+
+fn deliver(sink: &Arc<Mutex<Option<UnboundedSender<Value>>>>, buffer: &Arc<Mutex<VecDeque<Value>>>, v: Value) {
+    let mut guard = sink.lock().unwrap();
+    if let Some(tx) = guard.as_ref() {
+        if tx.send(v.clone()).is_ok() {
+            return;
+        }
+        // Receiver gone: fall through and park.
+        *guard = None;
+    }
+    drop(guard);
+    let mut buf = buffer.lock().unwrap();
+    while buf.len() >= PARK_BUFFER_LIMIT {
+        buf.pop_front();
+    }
+    buf.push_back(v);
+}
+
 // ── event pump ────────────────────────────────────────────────────────
 // Kept as a separate function so the socket loop only dispatches events.
 fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Value>) {
     if v["type"] == "__eof" {
+        session.ended = true;
+        session.busy = false;
         let _ = tx.send(json!({"type": "eof"}));
         return;
     }
@@ -794,7 +1089,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
 
 static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(1);
 
-fn save_upload(id: &str, name: &str, _mime: &str, data: &str) -> Result<String, String> {
+fn save_upload(_id: &str, name: &str, _mime: &str, data: &str) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| "invalid base64 upload".to_string())?;
@@ -815,9 +1110,6 @@ fn save_upload(id: &str, name: &str, _mime: &str, data: &str) -> Result<String, 
     let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let path = dir.join(format!("{stamp}-{n}-{safe}"));
     std::fs::write(&path, bytes).map_err(|e| format!("write upload: {e}"))?;
-    if id.is_empty() {
-        return Ok(path.display().to_string());
-    }
     Ok(path.display().to_string())
 }
 
@@ -907,8 +1199,13 @@ fn sessions_root() -> PathBuf {
 }
 
 fn inside_sessions(path: &str) -> bool {
-    let root = sessions_root();
-    Path::new(path).starts_with(&root)
+    let p = Path::new(path);
+    // `a/../../x` still starts with the sessions root component-wise, so the
+    // rename/trash paths would escape the store; refuse any parent hop.
+    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    p.starts_with(sessions_root())
 }
 
 fn read_record(path: &Path, kind: &str) -> Option<Value> {
@@ -988,8 +1285,10 @@ fn session_thread(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn scan_sessions() -> Vec<Value> {
+fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Vec<Value> {
     let mut rows: Vec<(SystemTime, Value)> = Vec::new();
+    let mut memo = cache.lock().unwrap();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     let Ok(dirs) = std::fs::read_dir(sessions_root()) else {
         return Vec::new();
     };
@@ -1001,54 +1300,68 @@ fn scan_sessions() -> Vec<Value> {
             let path = f.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl")
                 || f.file_name().to_string_lossy().starts_with("__")
-                || !has_messages(&path)
             {
                 continue;
             }
-            let modified = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            let age = SystemTime::now()
-                .duration_since(modified)
-                .ok()
-                .map(|d| {
-                    let m = d.as_secs() / 60;
-                    if m < 1 {
-                        "now".to_string()
-                    } else if m < 60 {
-                        format!("{m}m")
-                    } else if m < 1440 {
-                        format!("{}h", m / 60)
-                    } else if m < 10080 {
-                        format!("{}d", m / 1440)
-                    } else {
-                        format!("{}w", m / 10080)
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let stamp = (
+                modified.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                meta.len(),
+            );
+            seen.insert(path.clone());
+            // Title, cwd and parent come from the file head; a session that is not
+            // rewritten keeps its row, so only the age is recomputed per scan.
+            let entry = match memo.get(&path) {
+                Some((mtime, size, row)) if (*mtime, *size) == stamp => row.clone(),
+                _ => {
+                    if !has_messages(&path) {
+                        continue;
                     }
-                })
-                .unwrap_or_default();
-            let title = session_label(&path).trim().to_string();
-            let title = if title.is_empty() { "Untitled".to_string() } else { title };
-            let parent = session_parent(&path);
-            rows.push((
-                modified,
-                json!({
-                    "path": path.display().to_string(),
-                    "title": title,
-                    "cwd": session_cwd(&path),
-                    "thread": session_thread(&path),
-                    "parent": parent,
-                    "fork": parent.is_some(),
-                    "age": age,
-                }),
-            ));
+                    let title = session_label(&path).trim().to_string();
+                    let title = if title.is_empty() { "Untitled".to_string() } else { title };
+                    let parent = session_parent(&path);
+                    let row = json!({
+                        "path": path.display().to_string(),
+                        "title": title,
+                        "cwd": session_cwd(&path),
+                        "thread": session_thread(&path),
+                        "parent": parent,
+                        "fork": parent.is_some(),
+                    });
+                    memo.insert(path.clone(), (stamp.0, stamp.1, row.clone()));
+                    row
+                }
+            };
+            let mut row = entry;
+            row["age"] = json!(age_label(modified));
+            rows.push((modified, row));
         }
     }
+    // Sessions deleted or trashed since the last scan must not keep a cached row.
+    memo.retain(|path, _| seen.contains(path));
     // Keep every resumable file: CLI resume exposes each continuation branch.
     // Forks share a cache key but are distinct conversations with their own transcript.
     rows.sort_by(|a, b| b.0.cmp(&a.0));
-    let out: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+    rows.into_iter().map(|(_, row)| row).collect()
+}
 
-    out
+fn age_label(modified: SystemTime) -> String {
+    let Ok(d) = SystemTime::now().duration_since(modified) else {
+        return String::new();
+    };
+    let m = d.as_secs() / 60;
+    if m < 1 {
+        "now".to_string()
+    } else if m < 60 {
+        format!("{m}m")
+    } else if m < 1440 {
+        format!("{}h", m / 60)
+    } else if m < 10080 {
+        format!("{}d", m / 1440)
+    } else {
+        format!("{}w", m / 10080)
+    }
 }
 
 fn history_messages(path: &Path) -> Vec<Value> {
@@ -1071,9 +1384,18 @@ fn history_messages(path: &Path) -> Vec<Value> {
         let ts = v["timestamp"].as_str().and_then(iso_ms);
         let role = m["role"].as_str().unwrap_or_default();
         if role == "user" {
-            let text = text_of(&m["content"]);
+            let mut text = text_of(&m["content"]);
+            // A screenshot pasted without text has no text to show, but dropping
+            // the prompt would leave the turn hanging under someone else's reply.
             if text.trim().is_empty() {
-                continue;
+                let has_image = m["content"]
+                    .as_array()
+                    .map(|a| a.iter().any(|p| p["type"] == "image"))
+                    .unwrap_or(false);
+                if !has_image {
+                    continue;
+                }
+                text = "[image]".into();
             }
             mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
             out.push(json!({"role": "user", "text": text}));
@@ -1376,7 +1698,11 @@ fn rename_session(path: &Path, title: &str) -> std::io::Result<()> {
     if !wrote {
         out.insert_str(0, &format!("{}\n", json!({"type": "title", "title": title})));
     }
-    std::fs::write(path, out)
+    // Write beside the file and rename: a crash mid-write must never truncate a
+    // transcript the CLI can still resume.
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)
 }
 
 fn trash_session(path: &Path) -> std::io::Result<()> {
@@ -1544,13 +1870,24 @@ fn resolve_token() -> String {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::write(&path, format!("{token}\n")).is_ok() {
-        #[cfg(unix)]
+    let data = format!("{token}\n");
+    // The token is the only thing guarding the socket; keep it owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            use std::io::Write as _;
+            let _ = f.write_all(data.as_bytes());
         }
     }
+    #[cfg(not(unix))]
+    let _ = std::fs::write(&path, data);
     token
 }
 
@@ -1688,6 +2025,110 @@ mod tests {
         drop(f);
         assert_eq!(session_label(&path), "Real title");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parked_child_is_not_reaped_inside_its_grace_window() {
+        // `detach` stamps the clock; a reload must have those 60 s to come back.
+        let mut session = Session {
+            id: 1,
+            child: None,
+            stdin: Arc::new(Mutex::new(None)),
+            sink: Arc::new(Mutex::new(None)),
+            buffer: Arc::new(Mutex::new(VecDeque::new())),
+            last_attached: Arc::new(Mutex::new(Instant::now())),
+            cwd: "/".into(),
+            path: None,
+            title: String::new(),
+            busy: true,
+            ended: false,
+            owners: Arc::new(Mutex::new(HashMap::new())),
+            conn: 1,
+            owner_key: None,
+        };
+        assert!(!session.abandoned());
+        *session.last_attached.lock().unwrap() = Instant::now() - Duration::from_secs(61);
+        assert!(session.abandoned());
+    }
+
+    fn write_jsonl(tag: &str, lines: &[&str]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-{tag}-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in lines {
+            writeln!(f, "{line}").unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn session_paths_cannot_hop_out_of_the_store() {
+        let root = sessions_root();
+        assert!(inside_sessions(root.join("abc.jsonl").to_str().unwrap()));
+        assert!(!inside_sessions(&format!("{}/../../etc/passwd", root.display())));
+        assert!(!inside_sessions("/etc/passwd"));
+    }
+
+    #[test]
+    fn a_prompt_that_is_only_an_image_survives_a_reload() {
+        // Without a text part the old reader skipped the prompt and the reply that
+        // followed hung under someone else's turn.
+        let path = write_jsonl("imgonly", &[
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"image","data":"aGk=","mimeType":"image/png"}]}}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["text"], "[image]");
+    }
+
+    #[test]
+    fn rename_rewrites_the_title_and_keeps_every_other_line() {
+        let path = write_jsonl("rename", &[
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"title","title":"Old"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"keep me"}]}}"#,
+        ]);
+        rename_session(&path, "New").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(text.contains(r#""title":"New""#));
+        assert!(!text.contains(r#""title":"Old""#));
+        assert!(text.contains("keep me"));
+        assert_eq!(text.lines().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_already_exited_is_not_adoptable() {
+        // The parked lookup must not hand a page a corpse: resume then waits for
+        // events that never come.
+        let child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        let mut session = Session {
+            id: 1,
+            child: Some(child),
+            stdin: Arc::new(Mutex::new(None)),
+            sink: Arc::new(Mutex::new(None)),
+            buffer: Arc::new(Mutex::new(VecDeque::new())),
+            last_attached: Arc::new(Mutex::new(Instant::now())),
+            cwd: "/".into(),
+            path: None,
+            title: String::new(),
+            busy: true,
+            ended: false,
+            owners: Arc::new(Mutex::new(HashMap::new())),
+            conn: 1,
+            owner_key: None,
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!session.is_alive());
     }
 
     #[test]

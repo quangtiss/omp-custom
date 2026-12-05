@@ -78,6 +78,8 @@
     paperclip: '<path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.2 3.2 0 1 1 4.5 4.5L9.5 17.5a1.6 1.6 0 0 1-2.3-2.3L15 7.4"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/>',
     file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    diff: '<path d="M8 3v12M4 9h8M8 21h8M14 3h6v6M20 3l-7 7"/>',
+    spark: '<path d="M12 3.5 13.6 8l4.4 1.6L13.6 11 12 15.5 10.4 11 6 9.6 10.4 8Z"/><path d="M18 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7Z"/>',
   };
 
   function icon(name, cls = '') {
@@ -141,11 +143,23 @@
   };
 
   function loadPrefs() {
+    let p;
     try {
-      return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(PREFS_KEY)) || {}) };
+      p = { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(PREFS_KEY)) || {}) };
     } catch {
-      return { ...DEFAULTS };
+      p = { ...DEFAULTS };
     }
+    // A draft is keyed by session path or by a tab id. Tab ids are new every
+    // load, so those drafts can never be restored and would sit in localStorage
+    // forever; only path keys survive.
+    if (p.drafts && typeof p.drafts === 'object') {
+      const keep = {};
+      for (const [k, v] of Object.entries(p.drafts)) {
+        if (typeof v === 'string' && v && k.includes('/')) keep[k] = v;
+      }
+      p.drafts = keep;
+    }
+    return p;
   }
 
   function savePrefs() {
@@ -206,6 +220,119 @@
     return d.innerHTML;
   }
 
+  /* ── omp dialogs (tool approval, select, confirm, input, editor, ask) ──
+     The CLI renders these in its TUI; in RPC mode omp blocks the turn until the
+     host answers. Everything unsupported is cancelled, never left hanging. */
+
+  const UI_PROMPTS = new Map();
+
+  function closeUiPrompt(id) {
+    const entry = UI_PROMPTS.get(id);
+    if (!entry) return;
+    UI_PROMPTS.delete(id);
+    entry.node.remove();
+    if (!UI_PROMPTS.size) $('scrim').classList.add('hidden');
+  }
+
+  function promptUi(tab, req) {
+    closeUiPrompt(req.id);
+    const title = req.title || T('omp needs an answer');
+    const node = document.createElement('div');
+    node.className = 'modal ui-prompt';
+    node.setAttribute('role', 'dialog');
+    node.setAttribute('aria-modal', 'true');
+    node.setAttribute('aria-label', title);
+    const answer = (payload) => {
+      closeUiPrompt(req.id);
+      tab.send({ type: 'ui_response', request: { type: 'extension_ui_response', id: req.id, ...payload } });
+    };
+    const button = (label, action, primary) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `btn${primary ? ' primary' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', action);
+      return b;
+    };
+    const head = document.createElement('div');
+    head.className = 'ui-head';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    head.appendChild(h);
+    const body = document.createElement('div');
+    body.className = 'ui-body';
+    const row = () => {
+      const d = document.createElement('div');
+      d.className = 'ui-options';
+      body.appendChild(d);
+      return d;
+    };
+    if (req.method === 'confirm') {
+      const p = document.createElement('p');
+      p.className = 'ui-message';
+      p.textContent = req.message || '';
+      body.appendChild(p);
+    }
+    if (req.method === 'select') {
+      const opts = row();
+      for (const o of req.options || []) opts.appendChild(button(String(o), () => answer({ value: String(o) })));
+    } else if (req.method === 'confirm') {
+      const opts = row();
+      opts.append(button(T('Cancel'), () => answer({ confirmed: false })), button(T('Continue'), () => answer({ confirmed: true }), true));
+    } else if (req.method === 'input' || req.method === 'editor') {
+      const field = document.createElement('input');
+      field.type = req.secret ? 'password' : 'text';
+      field.placeholder = req.placeholder || '';
+      field.value = req.prefill || '';
+      field.addEventListener('keydown', (e) => { if (e.key === 'Enter') answer({ value: field.value }); });
+      body.appendChild(field);
+      const opts = row();
+      opts.append(button(T('Cancel'), () => answer({ cancelled: true })), button(T('Send'), () => answer({ value: field.value }), true));
+    } else if (req.method === 'ask') {
+      // One radio-like choice per question; omp accepts option labels verbatim.
+      const picks = new Map();
+      (req.questions || []).forEach((q, i) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'ui-question';
+        const label = document.createElement('p');
+        label.textContent = q.question || '';
+        wrap.appendChild(label);
+        const opts = document.createElement('div');
+        opts.className = 'ui-options';
+        for (const o of q.options || []) {
+          const b = button(String(o.label), () => {
+            picks.set(i, String(o.label));
+            for (const other of opts.children) other.classList.remove('active');
+            b.classList.add('active');
+          });
+          opts.appendChild(b);
+        }
+        wrap.appendChild(opts);
+        body.appendChild(wrap);
+      });
+      const opts = row();
+      opts.append(button(T('Cancel'), () => answer({ cancelled: true })), button(T('Send'), () => {
+        const answers = (req.questions || []).map((q, i) => ({ id: q.id || String(i), selectedOptions: picks.has(i) ? [picks.get(i)] : [] }));
+        answer({ answers });
+      }, true));
+    } else if (req.method === 'form') {
+      // The form protocol expects a rendered HTML <form> posted back with its
+      // values; hosting it in a sandboxed iframe would collect nothing, so be
+      // honest instead of showing a dialog that cannot work.
+      const p = document.createElement('p');
+      p.className = 'ui-message';
+      p.textContent = T('This agent wants a form, which the browser build cannot fill in. Cancel and ask it to use plain questions.');
+      body.appendChild(p);
+      row().appendChild(button(T('Cancel'), () => answer({ cancelled: true }), true));
+    }
+    node.append(head, body);
+    UI_PROMPTS.set(req.id, { node });
+    $('modalRoot').appendChild(node);
+    $('scrim').classList.remove('hidden');
+    const first = node.querySelector('input') || node.querySelector('.btn.primary') || node.querySelector('.btn');
+    if (first) first.focus();
+  }
+
   function ghost(text) {
     const g = $('ghost');
     g.textContent = text;
@@ -261,6 +388,12 @@
       this.curTool = null;
       this.curTools = new Map();
       this.streamingMsgs = new Set();
+      this._activityBox = null;
+      this._turnBoxes = [];
+      this._pinned = new Set();
+      this._closedByUser = new Set();
+      this._lastActivityEl = null;
+      this._turnElapsed = 0;
       this.turnPlan = null;
       this.turnPlanSig = '';
       this.todoSig = '';
@@ -277,15 +410,22 @@
 
     draftKey() { return this.path || this.id; }
 
+    // Identity of the live omp child, kept across reloads so a running turn can be
+    // adopted instead of restarted. Unsaved chats have no path to key on.
+    parkedKey() {
+      return this.path ? null : this.serverId || null;
+    }
+
     connect() {
+      if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
       const url = `${WS_PROTO}://${location.host}/ws?token=${encodeURIComponent(token)}`;
       let ws;
-      try { ws = new WebSocket(url); } catch { this.offline = true; return; }
+      try { ws = new WebSocket(url); } catch { this.offline = true; this.scheduleReconnect(); return; }
       this.ws = ws;
       ws.onopen = () => {
         this.connected = true;
         if (this.path) this.send({ type: 'resume', path: this.path });
-        else this.send({ type: 'new', cwd: this.cwd, args: this.flags });
+        else this.send({ type: 'new', cwd: this.cwd, args: this.flags, parkedId: this.serverId || null });
         if (!S.updateChecked) { S.updateChecked = true; this.send({ type: 'update_check' }); }
         this.send({ type: 'commands' });
         renderAll();
@@ -301,9 +441,25 @@
         this.ready = false;
         this.offline = true;
         this.busy = false;
+        // Keep the streaming message and its cursor pointers: a reconnect that
+        // adopts the parked child continues the same turn where it stopped.
         renderAll();
+        this.scheduleReconnect();
       };
       ws.onerror = () => { this.connected = false; renderConn(); };
+    }
+
+    // A dropped socket used to leave the tab dead until a manual reload. Retry
+    // with backoff; resume (or the parked-id adoption) reattaches the same turn.
+    scheduleReconnect() {
+      if (this.closed || this._retryTimer) return;
+      this.reconnecting = true;
+      const n = Math.min(6, (this._retryCount || 0) + 1);
+      this._retryCount = n;
+      this._retryTimer = setTimeout(() => {
+        this._retryTimer = 0;
+        if (!this.closed) { this.reconnecting = true; this.connect(); }
+      }, Math.min(10000, 400 * 2 ** (n - 1)));
     }
 
     send(v) {
@@ -350,10 +506,8 @@
       this.msgs.push(m);
       if (this === activeTab()) {
         ensureStream();
-        if (m.role === 'user') {
-          const old = document.getElementById('turnStatus');
-          if (old) old.remove();
-        }
+        // A new prompt starts a fresh run: new cards, nothing pinned, no fold choice.
+        if (m.role === 'user') this.resetTurnCards();
         appendMsgEl(m);
         updatePending();
         this.follow(false);
@@ -361,15 +515,22 @@
       return m;
     }
 
+    resetTurnCards() {
+      this._activityBox = null;
+      this._activityOpen = null;
+      this._turnBoxes = [];
+      this._pinned = new Set();
+      this._closedByUser = new Set();
+      this._lastActivityEl = null;
+      this._turnElapsed = 0;
+    }
+
     placePlan(m, prev) {
       const inner = streamEl;
       if (!inner || !m._el) return;
       let anchor = prev && prev._el;
       if (!anchor) {
-        const status = document.getElementById('turnStatus');
-        const next = this.turnUser?._el?.nextElementSibling;
-        if (status && status.parentElement === inner) anchor = status;
-        else if (next && next.classList.contains('turn-status')) anchor = next;
+        if (this._activityBox && this._activityBox.isConnected) anchor = this._activityBox;
         else anchor = this.turnUser?._el;
       }
       if (anchor && anchor.parentElement === inner) {
@@ -441,31 +602,49 @@
           S.sessions = Array.isArray(v.items) ? v.items : [];
           renderSessions();
           break;
-        case 'session_started':
-          this.msgs = [];
-          this.msgStart = null;
-          this.path = null;
-          this.title = '';
+        case 'session_started': {
+          if (v.sid) this.serverId = v.sid;
+          // A reconnect that adopted the parked child still has this chat on
+          // screen; its turn is replayed from where the socket dropped, so only
+          // a genuinely fresh session may reset the transcript.
+          const adopted = this.reconnecting && v.adopted;
+          this.reconnecting = false;
+          this._retryCount = 0;
+          if (!adopted) {
+            this.msgs = [];
+            this.msgStart = null;
+            this.path = null;
+            this.title = '';
+            this.done = false;
+            this.unread = false;
+            this.todo = [];
+            this.attachments = [];
+            this.pending = [];
+            this.queue = { steering: [], followUp: [], liveSteered: 0 };
+            this.curA = this.curT = this.curTool = null;
+            this.curTools = new Map();
+            this.streamingMsgs = new Set();
+            this.turnPlan = null;
+            this.turnPlanSig = '';
+            this.todoSig = '';
+            saveTabs();
+          }
           this.busy = false;
           this.ready = false;
           this.offline = false;
-          this.done = false;
-          this.unread = false;
-          this.todo = [];
-          this.attachments = [];
-          this.pending = [];
-          this.queue = { steering: [], followUp: [], liveSteered: 0 };
-          this.curA = this.curT = this.curTool = null;
-          this.curTools = new Map();
-          this.streamingMsgs = new Set();
-          this.turnPlan = null;
-          this.turnPlanSig = '';
-          this.todoSig = '';
-          saveTabs();
           if (this === activeTab()) renderAll();
           else renderTabs();
           break;
+        }
         case 'history':
+          {
+          // A short socket drop already has the whole turn on screen, and the
+          // server replays what it missed; swapping in the history would drop the
+          // partial reply it never wrote to disk. A real reload has no DOM to keep.
+          const keep = this.reconnecting && v.adopted;
+          this.reconnecting = false;
+          this._retryCount = 0;
+          if (keep) { if (v.path) this.path = v.path; break; }
           if (Array.isArray(v.messages)) {
             this.msgs = v.messages.map((m) => ({ ...m }));
             this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
@@ -486,6 +665,7 @@
             renderTabs();
           }
           break;
+          }
         case 'session':
           let metaChanged = false;
           if (v.path && v.path !== this.path) {
@@ -567,8 +747,19 @@
         case 'ready':
           this.ready = true;
           this.offline = false;
+          this.reconnecting = false;
+          this._retryCount = 0;
           renderAll();
           setTimeout(() => drainPending(this), 0);
+          break;
+        case 'reattached':
+          this.reconnecting = false;
+          this._retryCount = 0;
+          this.ready = true;
+          this.offline = false;
+          this.busy = !!v.busy;
+          if (this.busy) this.turnStart = this.turnStart || Date.now();
+          renderAll();
           break;
         case 'prompt_sent':
           this.busy = true;
@@ -578,6 +769,9 @@
           renderHeader();
           renderComposer();
           updatePending();
+          // Ask for the session list so this chat appears in the rail while it runs.
+          this.send({ type: 'list' });
+          renderSessions();
           break;
         case 'turn_start':
         case 'agent_start':
@@ -585,8 +779,10 @@
           this.done = false;
           renderTabs();
           renderHeader();
+          renderSessions();
           renderComposer();
           updatePending();
+          this.send({ type: 'list' });
           break;
         case 'uploaded': {
           const a = this.attachments.find((x) => x.id === v.id);
@@ -670,8 +866,11 @@
           } else if (kind === 'text') {
             const key = `${idx}:text`;
             if (!this.curA || this.curA.key !== key) {
+              // A second text part in one assistant message ends the first one;
+              // otherwise its cursor keeps blinking under the new text.
+              finishStreaming(this.curA);
+              this.curA = null;
               if (this.curT) { this.curT.live = false; this.curT.open = false; paintMsg(this.curT); }
-              closeOpenActivity(this);
               this.turnStep = T('Writing…');
               this.turnPreview = '';
               this.curA = this.addMsg({ role: 'assistant', text: '', key, streaming: true, _shown: 0 });
@@ -753,15 +952,10 @@
         case 'prompt_result': {
           this.closeText();
           this.finishTools();
-          // Keep the last activity open so its result stays readable; the next
-          // activity (or the next prompt's thinking) closes it.
-          if (this._openActivity) {
-            const m = this._openActivity._msg;
-            if (m) m.live = false;
-            this._openActivity.classList.remove('live');
-          }
           playDoneSound();
           this.busy = false;
+          this._activityBox = null;
+          this._lastActivityEl = null;
           if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
           this.ready = true;
           this.done = true;
@@ -772,6 +966,7 @@
           }
           renderTabs();
           renderHeader();
+          renderSessions();
           renderComposer();
           if (this === activeTab()) this.follow(false);
           renderActivity();
@@ -837,10 +1032,22 @@
           break;
         case 'error':
           this.addMsg({ role: 'notice', text: v.message || 'omp error' });
+          // A spawn failure never sends `ready`; without this the composer stays
+          // "omp is starting…" and Enter does nothing for the rest of the tab.
+          if (!this.ready) this.offline = true;
           renderAll();
           break;
         case 'extension_ui_request':
-          if (v.method === 'notify' && v.message && v.notifyType !== 'info') ghost(v.message);
+          // omp blocks on these (a tool approval is a `select`), so every one must
+          // be answered or the turn hangs until its own timeout. Chrome owns those.
+          if (v.method === 'notify') { if (v.notifyType !== 'info') ghost(v.message); break; }
+          if (v.method === 'cancel') { closeUiPrompt(v.targetId); break; }
+          if (['select', 'confirm', 'input', 'editor', 'ask', 'form'].includes(v.method)) {
+            promptUi(this, v);
+            break;
+          }
+          if (v.method === 'open_url' && v.url) { window.open(v.url, '_blank', 'noopener'); break; }
+          this.send({ type: 'ui_response', request: { type: 'extension_ui_response', id: v.id, cancelled: true } });
           break;
         default:
           break;
@@ -849,6 +1056,12 @@
 
     closeText() {
       finishStreaming(this.curA);
+      // A thinking block that ends because the model started writing must stop
+      // looking live; otherwise its spinner keeps breathing forever.
+      if (this.curT && this.curT.live) {
+        this.curT.live = false;
+        paintMsg(this.curT);
+      }
       this.curA = null;
       this.curT = null;
       this.curTool = null;
@@ -951,6 +1164,14 @@
 
   // Keep the newest prompt at the top with one viewport of room for the reply.
   // The spacer shrinks as the reply grows; once it is gone, normal follow takes over.
+  // Reserve-a-viewport only makes sense while the turn is pinned. The moment the
+  // reader scrolls, the spacer must shrink or it becomes scrollable dead air.
+  function releasePin(t) {
+    t._pinTurn = false;
+    const spacer = document.getElementById('turnSpacer');
+    if (spacer) spacer.style.height = '0px';
+  }
+
   function pinTurn(t) {
     const inner = streamEl;
     if (!inner || !inner.isConnected) return;
@@ -970,6 +1191,17 @@
     const below = inner.scrollHeight - current - (top + ur.height);
     const need = Math.max(0, transcript.clientHeight - below - 24);
     if (Math.abs(need - current) > 1) spacer.style.height = `${need}px`;
+    // A prompt taller than the viewport fills it: reserving another viewport below
+    // pushes the activity card — and its "Working" clock — off screen until the
+    // answer grows. Nothing can be reserved and nothing can be pinned, so fall
+    // straight through to normal follow, which keeps the live row visible.
+    if (ur.height > transcript.clientHeight - 64) {
+      spacer.style.height = '0px';
+      t._pinTurn = false;
+      t.stick = true;
+      t.follow(true);
+      return;
+    }
     const next = Math.max(0, top - 16);
     if (Math.abs(transcript.scrollTop - next) > 1) {
       t.programmaticScroll = true;
@@ -1099,15 +1331,46 @@
     return !!t && !!s && t.path === s.path;
   }
 
+  // A fresh chat gets its path only once omp writes the session; until then the rail
+  // row for that session must still show the tab's live state. Title alone is not
+  // enough (many rows share a first prompt), so require an unsettled tab in the same
+  // folder and take the newest one.
+  function tabForSession(s) {
+    const direct = S.tabs.find((t) => sameSession(t, s));
+    if (direct) return direct;
+    const loose = S.tabs.filter((t) => !t.path && t.cwd === s.cwd);
+    // Once a tab settles into a path, only the exact path identifies it.
+    return loose.length === 1 && loose[0].busy ? loose[0] : null;
+  }
+
+  // Many events (turn start, list, title, queue) ask for the rail on the same tick.
+  // Coalesce them into one paint per frame instead of rebuilding 40 rows each time.
+  let railFrame = 0;
   function renderSessions() {
+    if (railFrame) return;
+    railFrame = requestAnimationFrame(() => {
+      railFrame = 0;
+      drawSessions();
+    });
+  }
+
+  function drawSessions() {
     const root = $('sessionList');
     root.textContent = '';
     const q = S.search.trim().toLowerCase();
     const match = (s) => !q || (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q);
     const archived = new Set(S.prefs.archived || []);
     const collapsed = new Set(S.prefs.collapsedFolders || []);
-    const recent = S.sessions.filter((s) => !archived.has(s.path) && match(s));
-    const parked = S.sessions.filter((s) => archived.has(s.path) && match(s));
+    // A chat that is still running has no session file yet, so omp's list cannot
+    // contain it. Give it a synthetic row: the rail must show the live state.
+    // A running chat is often not in omp's list yet (the file lands when the turn
+    // ends, and a resumed one is scanned without the live flags), so add its row.
+    const synthetic = S.tabs
+      .filter((t) => t.busy && !S.sessions.some((s) => t.path && s.path === t.path))
+      .map((t) => ({ path: `live:${t.id}`, title: t.title || T('New chat'), cwd: t.cwd, age: '', synthetic: true }));
+    const all = synthetic.concat(S.sessions);
+    const recent = all.filter((s) => !archived.has(s.path) && match(s));
+    const parked = all.filter((s) => archived.has(s.path) && match(s));
     const label = (text, action) => {
       const d = document.createElement('div');
       d.className = 'rail-label';
@@ -1201,9 +1464,10 @@
   function sessionRow(s, isArchived, archived) {
     const b = document.createElement('div');
     b.className = 'session';
-    const openTab = S.tabs.find((t) => sameSession(t, s));
+    const openTab = s.synthetic ? S.tabs.find((t) => `live:${t.id}` === s.path) : tabForSession(s);
     if (openTab && openTab.id === S.activeId) b.classList.add('active');
-    if (openTab && openTab.busy) b.classList.add('running');
+    const replyingNow = !!(openTab && openTab.busy);
+    if (replyingNow) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
     const kind = s.fork ? T('forked continuation') : T('session');
     b.title = `${titleText(s.title, s.path)} · ${kind}`;
@@ -1221,7 +1485,7 @@
     title.textContent = titleText(s.title, s.path);
     const sub = document.createElement('span');
     sub.className = 'session-sub';
-    const replying = !!(openTab && openTab.busy);
+    const replying = replyingNow;
     const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
     const forkHint = s.fork ? ' · fork' : '';
     sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}`;
@@ -1278,9 +1542,20 @@
     streamEl = null;
     if (!t || !t.msgs.length) {
       const e = emptyEl();
-      e.hidden = false;
-      transcript.appendChild(e);
-      renderStarters();
+      // A resumed chat whose history has not arrived yet also has no messages;
+      // showing the starter screen there reads as "your session is gone".
+      const wait = !!(t && t.path && !t.ready);
+      e.hidden = wait;
+      if (wait) {
+        streamEl = null;
+        const note = document.createElement('div');
+        note.className = 'empty-note';
+        note.textContent = T('Loading conversation…');
+        transcript.appendChild(note);
+      } else {
+        transcript.appendChild(e);
+        renderStarters();
+      }
       $('jump').classList.add('hidden');
       return;
     }
@@ -1288,7 +1563,11 @@
     ensureStream();
     // Re-rendering resets scrollTop; do not let that scroll event turn follow off.
     t._scrollGuardUntil = performance.now() + 250;
-    t._openActivity = null;
+    t._activityBox = null;
+    t._turnBoxes = [];
+    t._pinned = new Set();
+    t._closedByUser = new Set();
+    t._lastActivityEl = null;
     if (t.msgStart == null) t.msgStart = Math.max(0, t.msgs.length - INITIAL_HISTORY);
     t.msgStart = Math.max(0, Math.min(t.msgStart, t.msgs.length));
     if (t.msgStart > 0) {
@@ -1300,7 +1579,10 @@
       ensureStream().appendChild(more);
     }
     t._replayingHistory = true;
+    // A resumed turn can carry several plan snapshots; only the newest is open.
+    const lastPlan = t.msgs.reduce((acc, m, i) => (m.role === 'plan' ? i : acc), -1);
     for (let i = t.msgStart; i < t.msgs.length; i++) {
+      if (t.msgs[i].role === 'plan') t.msgs[i].open = i === lastPlan;
       const m = t.msgs[i];
       m._el = null;
       if (m.role === 'assistant' && m.streaming) {
@@ -1332,6 +1614,89 @@
     updateJump();
   }
 
+  // One collapsible card per contiguous run of turn activity. A run is a stretch of
+  // thinking/tool rows; an answer (or a plan card) ends it, so a turn that thinks,
+  // runs tools, answers, then thinks again shows several cards instead of one blob.
+  // Only the newest card of a running turn is open; the rest wait folded.
+  function activityBox(t, fresh = false) {
+    // The current card keeps receiving rows until an answer (or a plan) closes the run,
+    // and updatePending reuses it for the live clock instead of stacking duplicates.
+    if (!fresh && t && t._activityBox && t._activityBox.isConnected) return t._activityBox;
+    const root = ensureStream();
+    const spacer = document.getElementById('turnSpacer');
+    const at = spacer && spacer.parentElement === root ? spacer : null;
+    const box = document.createElement('details');
+    box.className = 'turn-activity';
+    box.innerHTML = '<summary class="ta-head"></summary><div class="ta-body"></div>';
+    wireCard(box.querySelector('.ta-body'));
+    box._start = Date.now();
+    const head = box.querySelector('.ta-head');
+    head.addEventListener('click', (e) => {
+      // Drive the toggle ourselves so opening/closing eases instead of snapping.
+      e.preventDefault();
+      const open = !box.open;
+      if (t) {
+        // Opening pins the card; closing is remembered so nothing reopens it.
+        if (open) { t._pinned.add(box); t._closedByUser.delete(box); }
+        else { t._pinned.delete(box); t._closedByUser.add(box); }
+      }
+      setDetailsOpen(box, open);
+    });
+    // A replayed turn renders its status line before the card exists; adopt it.
+    const prev = at ? at.previousElementSibling : root.lastElementChild;
+    if (at) root.insertBefore(box, at);
+    else root.appendChild(box);
+    if (prev && prev.classList.contains('turn-status')) {
+      box.querySelector('.ta-head').appendChild(prev);
+    }
+    if (t) {
+      t._activityBox = box;
+      t._turnBoxes.push(box);
+    }
+    return box;
+  }
+
+  // Fold a finished card and give it the one-line header the reader can click.
+  // `keepOpen` is the reader's choice: the card stays expanded, but its status must
+  // still stop claiming the turn is running.
+  function foldBox(box, label, keepOpen = false) {
+    // A card that only ever held the live status (thinking moved on before any row
+    // landed) adds noise; drop it instead of leaving an empty folded line.
+    if (!box.querySelector('.ta-body').children.length) {
+      box.remove();
+      return;
+    }
+    if (box.open && !keepOpen) setDetailsOpen(box, false);
+    if (!keepOpen) {
+      // Force the cache to the folded state so a later click is not swallowed as a no-op.
+      box._wantOpen = false;
+    }
+    const live = box.querySelector('.turn-status');
+    if (!live) return;
+    live.classList.remove('live');
+    live.classList.add('done');
+    const step = live.querySelector('.ts-step');
+    if (step) step.textContent = '';
+    const mark = live.querySelector('.ts-mark');
+    if (mark) { mark.dataset.kind = 'check'; mark.innerHTML = icon('check'); }
+    if (label) live.querySelector('.ts-time').textContent = label;
+  }
+
+  function turnLabel(ms) {
+    return T('Worked for {0}', { 0: Format.duration(Math.max(1000, ms)) });
+  }
+
+  // Fold every card of the finished turn. A card the reader opened stays expanded,
+  // but every card still switches from the live clock to its final label.
+  function foldTurn(t) {
+    for (const box of t._turnBoxes || []) {
+      if (!box.isConnected) continue;
+      // A card the reader opened keeps its expanded body; everything else folds.
+      const keepOpen = t._pinned.has(box);
+      foldBox(box, turnLabel(box._start ? Date.now() - box._start : 0), keepOpen);
+    }
+  }
+
   function appendMsgEl(m) {
     const t = activeTab();
     const root = ensureStream();
@@ -1340,42 +1705,66 @@
     el._msg = m;
     // The reply belongs directly under the prompt, not after the reserved space.
     const spacer = document.getElementById('turnSpacer');
-    if (spacer && spacer.parentElement === root) root.insertBefore(el, spacer);
-    else root.appendChild(el);
+    const inFlow = spacer && spacer.parentElement === root;
+    if (m.role === 'thinking' || m.role === 'tool') {
+      // A new card only when something else was appended since the last activity.
+      const reuse = t && t._activityBox && t._activityBox.isConnected
+        && t._activityBox.querySelector('.ta-body').lastElementChild === t._lastActivityEl;
+      const box = activityBox(t, !reuse);
+      const body = box.querySelector('.ta-body');
+      body.appendChild(el);
+      // Keep the newest row in view unless the reader scrolled this card up.
+      stickCard(body);
+      if (t) t._lastActivityEl = el;
+    } else {
+      // An answer or a plan ends the current run.
+      if (t) t._activityBox = null;
+      if (inFlow) root.insertBefore(el, spacer);
+      else root.appendChild(el);
+    }
     if (m.role === 'user' && m.elapsedMs > 0) {
       const done = document.createElement('div');
       done.className = 'turn-status done';
-      done.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span>';
-      done.querySelector('.ts-time').textContent = T('Worked for {0}', { 0: Format.duration(Math.max(1000, m.elapsedMs)) });
-      if (spacer && spacer.parentElement === root) root.insertBefore(done, spacer);
+      done.innerHTML = `<span class="ts-mark">${icon('check')}</span><span class="ts-time"></span>`;
+      done.querySelector('.ts-time').textContent = turnLabel(m.elapsedMs);
+      if (inFlow) root.insertBefore(done, spacer);
       else root.appendChild(done);
+      if (t) t._turnElapsed = m.elapsedMs;
     }
     paintMsg(m);
-    if (m.role === 'thinking' || m.role === 'tool') {
-      if (t && !t._replayingHistory) {
-        closeOpenActivity(t);
-        t._openActivity = el;
-        m.open = true;
-        setDetailsOpen(el, true);
-      }
-      if (t) t.follow(false);
-    }
+    if ((m.role === 'thinking' || m.role === 'tool') && t) t.follow(false);
     return el;
   }
 
-  function closeOpenActivity(t) {
-    if (!t || !t._openActivity) return;
-    const m = t._openActivity._msg;
-    if (m) {
-      m.open = false;
-      if (m.role === 'thinking') m.live = false;
-    }
-    t._openActivity.classList.remove('live');
-    setDetailsOpen(t._openActivity, false);
-    t._openActivity = null;
+  // pi-gui maps a tool to a glyph by name and labels the row with what happened, not
+  // with the raw tool name. Copy that so a transcript scans instead of decoding.
+  function toolGlyph(toolName) {
+    const n = String(toolName || '');
+    if (/write|edit|patch|apply/i.test(n)) return 'diff';
+    if (/bash|shell|exec|terminal|command|run/i.test(n)) return 'terminal';
+    if (/read|view|cat|open|file|glob|grep|search|ls/i.test(n)) return 'file';
+    return 'spark';
   }
 
-  // Animate the single open activity row instead of snapping details open.
+  function shortPath(p) {
+    const parts = String(p || '').split('/').filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : String(p || '');
+  }
+
+  function compactToolLabel(m) {
+    const raw = m.hint || '';
+    if (/write|edit|patch|apply/i.test(m.name || '')) {
+      return raw ? T('Edited {0}', { 0: shortPath(raw) }) : T('Edited files');
+    }
+    return raw || (m.name || 'tool');
+  }
+
+  function toolState(m) {
+    if (!m.done) return T('running');
+    return m.failed ? T('failed') : T('done');
+  }
+
+  // Animate a plan card open instead of snapping it.
   function wireDetails(d, s, m) {
     d._wantOpen = d.open;
     s.addEventListener('click', (e) => {
@@ -1391,7 +1780,7 @@
     if (el._wantOpen == null) el._wantOpen = !!el.open;
     if (el._wantOpen === open) return;
     el._wantOpen = open;
-    const body = el.querySelector('.think-body, .detail, .plan-body');
+    const body = el.querySelector('.ta-body, .think-body, .detail, .plan-body');
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!body || reduce) { el.open = open; return; }
     clearTimeout(el._openTimer);
@@ -1529,71 +1918,59 @@
       return wrap;
     }
     if (m.role === 'thinking') {
-      const d = document.createElement('details');
+      const d = document.createElement('div');
       d.className = 'thinking';
-      d.open = !!m.open;
-      const s = document.createElement('summary');
-      s.textContent = T('Thinking');
+      const glyph = document.createElement('span');
+      glyph.className = 'row-glyph';
+      glyph.innerHTML = icon('brain');
       const body = document.createElement('div');
       body.className = 'think-body';
       body.textContent = m.text || '';
-      d.append(s, body);
-      wireDetails(d, s, m);
-      if (m._thinkStick == null) m._thinkStick = true;
-      body._lastAutoTop = 0;
-      body.addEventListener('scroll', () => {
-        const near = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
-        if (near) {
-          m._thinkStick = true;
-          scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
-        } else if (body._lastAutoTop != null && body.scrollTop < body._lastAutoTop - 2) {
-          m._thinkStick = false;
-        }
-      }, { passive: true });
-      d.addEventListener('toggle', () => {
-        m.open = d.open;
-        if (d.open) scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
-      });
+      d.append(glyph, body);
       return d;
     }
     if (m.role === 'tool') {
-      const d = document.createElement('details');
+      // One line per call, pi-gui style: glyph by tool kind, a compact label, and a
+      // status pip with `tool · state` on the right. Output is the expandable body.
+      const d = document.createElement('div');
       d.className = 'tool';
-      const s = document.createElement('summary');
+      const row = document.createElement('div');
+      row.className = 'tool-head';
+      const glyph = document.createElement('span');
+      glyph.className = 'tool-glyph';
+      const glyphKind = toolGlyph(m.name);
+      glyph.dataset.kind = glyphKind;
+      glyph.innerHTML = icon(glyphKind);
       const name = document.createElement('span');
       name.className = 'name';
-      name.textContent = m.name || 'tool';
-      const hint = document.createElement('span');
-      hint.className = 'tool-hint';
-      hint.textContent = m.hint || '';
-      const badge = document.createElement('span');
-      badge.className = 'badge';
-      badge.textContent = m.done ? (m.failed ? T('failed') : T('done')) : T('running…');
-      if (m.done) badge.classList.add(m.failed ? 'fail' : 'ok');
-      s.append(name, hint, badge);
+      name.textContent = compactToolLabel(m);
+      name.title = m.hint || m.name || '';
+      const meta = document.createElement('span');
+      meta.className = 'tool-meta';
+      const pip = document.createElement('span');
+      pip.className = 'tool-pip';
+      const label = document.createElement('span');
+      label.className = 'tool-state';
+      meta.append(pip, label);
+      row.append(glyph, name, meta);
       const pre = document.createElement('pre');
       pre.className = 'detail';
       pre.textContent = m.detail || '';
-      d.append(s, pre);
-      wireDetails(d, s, m);
+      row.addEventListener('click', () => {
+        if (!m.detail) return;
+        d.classList.toggle('open');
+      });
+      d.append(row, pre);
       setToolImages(d, m);
-      if (m._toolStick == null) m._toolStick = true;
-      pre._lastAutoTop = 0;
-      pre.addEventListener('scroll', () => {
-        const near = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
-        if (near) {
-          m._toolStick = true;
-          scheduleStickScroll(pre, () => !m.done && m._toolStick !== false);
-        } else if (pre._lastAutoTop != null && pre.scrollTop < pre._lastAutoTop - 2) {
-          m._toolStick = false;
-        }
-      }, { passive: true });
       return d;
     }
     if (m.role === 'plan') {
       const d = document.createElement('details');
       d.className = 'plan-card';
-      d.open = m.open !== false;
+      // Collapsed by default: the plan is reference, not the main read. A replayed
+      // transcript can hold several snapshots and renderTranscript keeps only the
+      // newest open, so the per-message flag alone would reopen all of them.
+      d.open = m.open === true;
       const s = document.createElement('summary');
       s.textContent = planLabel(m.phases);
       const body = document.createElement('div');
@@ -1764,9 +2141,7 @@
       const text = m.text || '';
       m._el.style.display = text.trim() ? '' : 'none';
       m._el.classList.toggle('live', !!m.live);
-      const body = m._el.querySelector('.think-body');
-      body.textContent = text;
-      if (m.open) scheduleStickScroll(body, () => m.open && m._thinkStick !== false);
+      m._el.querySelector('.think-body').textContent = text;
     } else if (m.role === 'plan') {
       const s = m._el.querySelector('summary');
       if (s) s.textContent = planLabel(m.phases);
@@ -1776,14 +2151,62 @@
       m._el.classList.toggle('live', !m.done);
       m._el.classList.toggle('ok', !!m.done && !m.failed);
       m._el.classList.toggle('fail', !!m.done && !!m.failed);
-      const badge = m._el.querySelector('.badge');
-      badge.textContent = m.done ? (m.failed ? T('failed') : T('done')) : T('running…');
-      badge.className = 'badge ' + (m.done ? (m.failed ? 'fail' : 'ok') : '');
+      const label = m._el.querySelector('.tool-state');
+      if (label) label.textContent = `${m.name || 'tool'} · ${toolState(m)}`;
+      const nameEl = m._el.querySelector('.name');
+      if (nameEl) nameEl.textContent = compactToolLabel(m);
       const detail = m._el.querySelector('.detail');
-      detail.textContent = m.detail || '';
+      const nextDetail = m.detail || '';
+      if (detail.textContent !== nextDetail) detail.textContent = nextDetail;
       setToolImages(m._el, m);
-      if (!m.done) scheduleStickScroll(detail, () => !m.done && m._toolStick !== false);
+      // Growing output inside an open row: follow it unless the reader scrolled away.
+      if (detail.classList.contains('open') || m._el.classList.contains('open')) {
+        const near = detail.scrollHeight - detail.scrollTop - detail.clientHeight < 40;
+        if (near) detail.scrollTop = detail.scrollHeight;
+      }
     }
+  }
+
+  // Rows are appended to the card and then grow in place as text streams, so the
+  // card's own scroll surface must follow too — transcript follow alone leaves the
+  // newest row below the card's visible area.
+  // A card follows its newest row unless the reader scrolled up inside it.
+  // The flag is per-card so scrolling one card never affects another.
+  function cardFollows(body) {
+    return !!body && body._follow !== false;
+  }
+
+  function stickCard(body) {
+    if (!cardFollows(body)) return;
+    const gap = body.scrollHeight - body.scrollTop - body.clientHeight;
+    if (gap > 0) {
+      // Ignore the scroll event this causes, but never leak the flag: a short
+      // timer clears it even if no event arrives (or two stick calls race).
+      body._selfScroll = true;
+      body.scrollTop = body.scrollHeight;
+      clearTimeout(body._selfTimer);
+      body._selfTimer = setTimeout(() => { body._selfScroll = false; }, 120);
+    }
+  }
+
+  // A reader who scrolls this card back to its bottom resumes the follow; one who
+  // scrolls up stops it. Our own stickCard() never counts as a gesture.
+  function noteCardScroll(body) {
+    if (body._selfScroll) { body._selfScroll = false; return; }
+    const gap = body.scrollHeight - body.scrollTop - body.clientHeight;
+    if (gap <= 8) body._follow = true;
+    else body._follow = false;
+  }
+
+  function wireCard(body) {
+    body._follow = true;
+    body.addEventListener('scroll', () => noteCardScroll(body), { passive: true });
+  }
+
+  function followCard(m) {
+    const body = m && m._el && m._el.parentElement;
+    if (!body || !body.classList.contains('ta-body')) return;
+    stickCard(body);
   }
 
   function schedulePaint(m) {
@@ -1791,6 +2214,7 @@
     m._raf = requestAnimationFrame(() => {
       m._raf = 0;
       paintMsg(m);
+      followCard(m);
       const t = activeTab();
       if (t) t.follow(false);
     });
@@ -1813,8 +2237,10 @@
       if (m._shown == null) m._shown = 0;
       if (m._shown < len) {
         const gap = len - m._shown;
-        // Steady reveal; only burst when the backlog is large.
-        const step = Math.min(gap, gap > 240 ? 16 : 4);
+        // Steady reveal, but catch up with the backlog: a fixed 4 chars/frame
+        // leaves a long reply seconds behind the model and keeps the frame loop
+        // busy the whole time.
+        const step = Math.min(gap, Math.max(4, Math.min(64, Math.ceil(gap / 6))));
         m._shown = Math.min(len, m._shown + step);
         paintMsg(m, true);
         more = true;
@@ -1904,7 +2330,7 @@
     $('busyHint').textContent = t.busy ? T('omp is running…') : '';
     $('hintText').textContent = t.ready
       ? (t.busy ? T('Enter to queue · Alt+Enter to steer') : T('Enter to send · Shift+Enter newline · paste or drop files'))
-      : (t.offline ? T('Connection lost — reload the page to try again') : T('omp is starting…'));
+      : (t.offline ? T('omp failed to start — press Enter to retry') : T('omp is starting…'));
     renderAttachments();
     renderQueue();
     updatePending();
@@ -2151,6 +2577,13 @@
     return { type: 'prompt', text, images, files };
   }
 
+  // What the transcript keeps about an attachment. The preview data URL and the
+  // base64 body are only needed to send the message; keeping them per message
+  // multiplies the image bytes in RAM for the whole life of the tab.
+  function sentAttachments(list) {
+    return (list || []).map((a) => ({ id: a.id, name: a.name, mime: a.mime, size: a.size, kind: a.kind, status: 'ready' }));
+  }
+
   function queuePrompt(t, text, attachments) {
     t.pending.push({
       id: `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -2171,7 +2604,7 @@
     const payload = promptPayload(t, text, attachments);
     payload.streamingBehavior = 'steer';
     if (!t.send(payload)) { ghost(T('Connection lost')); return; }
-    t.addMsg({ role: 'user', text, attachments: attachments.map((a) => ({ ...a, status: 'ready' })) });
+    t.addMsg({ role: 'user', text, attachments: sentAttachments(attachments) });
     t.attachments = [];
     input.value = '';
     t.draft = '';
@@ -2181,6 +2614,17 @@
     t.stick = true;
     t.follow(true);
     ghost(T('Steered into the current turn'));
+  }
+
+  // Re-open the child for a tab whose spawn failed (missing binary, bad cwd,
+  // occupied lease). The socket is still open; only the agent is missing.
+  function retryStart(t) {
+    if (!t.ws || t.ws.readyState !== WebSocket.OPEN) { ghost(T('Connection lost')); return; }
+    t.offline = false;
+    t.ready = false;
+    t.send(t.path ? { type: 'resume', path: t.path } : { type: 'new', cwd: t.cwd, args: t.flags });
+    renderComposer();
+    ghost(T('Restarting omp…'));
   }
 
   function sendNow(t, item) {
@@ -2196,7 +2640,7 @@
     t.turnPlan = null;
     t.turnPlanSig = '';
     t.todoSig = '';
-    t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: (item.attachments || []).map((a) => ({ ...a, status: 'ready' })) });
+    t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: sentAttachments(item.attachments) });
     t.stick = true;
     t._pinTurn = true;
     renderTabs();
@@ -2248,7 +2692,11 @@
     const text = input.value.trim();
     const attachments = t.attachments || [];
     if (!text && !attachments.length) return;
-    if (!t.ready) { ghost(T('omp is starting…')); return; }
+    if (!t.ready) {
+      if (t.offline) { retryStart(t); return; }
+      ghost(T('omp is starting…'));
+      return;
+    }
     if (attachments.some((a) => a.status === 'uploading')) { ghost(T('Upload in progress')); return; }
     if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
     if (t.busy) {
@@ -2276,12 +2724,16 @@
     }
   }
 
+  // localStorage is synchronous and the prefs blob is small but not free: typing
+  // must not rewrite it once per keystroke. Coalesce to one write per idle beat.
+  let draftTimer = 0;
   function saveDraft(t) {
     if (!t) return;
-    S.prefs.drafts[t.draftKey()] = t.draft || '';
-    if (t.draft) S.prefs.drafts[t.draftKey()] = t.draft;
-    else delete S.prefs.drafts[t.draftKey()];
-    savePrefs();
+    const key = t.draftKey();
+    if (t.draft) S.prefs.drafts[key] = t.draft;
+    else delete S.prefs.drafts[key];
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(savePrefs, 250);
   }
 
   function autosize() {
@@ -2433,7 +2885,9 @@
     $('menuRoot').appendChild(node);
     const r = anchor.getBoundingClientRect();
     const w = node.offsetWidth;
-    node.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+    const centred = r.left + r.width / 2 - w / 2;
+    const left = w > r.width ? centred : r.left;
+    node.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
     node.style.top = `${Math.min(r.bottom + 6, innerHeight - node.offsetHeight - 8)}px`;
     S.popover = node;
     if (window.I18N) I18N.localize(node);
@@ -3169,6 +3623,8 @@
 
   /* ── keyboard and input ──────────────────────────────────────── */
 
+  window.addEventListener('pagehide', () => { clearTimeout(draftTimer); savePrefs(); });
+
   input.addEventListener('input', () => {
     const t = activeTab();
     if (t) { t.draft = input.value; saveDraft(t); }
@@ -3242,32 +3698,55 @@
 
   function updatePending() {
     const t = activeTab();
-    const el = document.getElementById('turnStatus');
-    if (!t) { if (el) el.remove(); return; }
+    if (!t) return;
 
     if (t.busy) {
       if (!streamEl || !streamEl.isConnected) return;
       if (!t.turnStart) t.turnStart = Date.now();
-      let node = el;
+      // The newest card of the running turn carries the live clock and step; every
+      // older card stays folded so the transcript reads Work -> text -> Work -> text.
+      const box = activityBox(t);
+      const head = box.querySelector('.ta-head');
+      let node = head.querySelector('.turn-status');
       if (!node) {
         node = document.createElement('div');
-        node.id = 'turnStatus';
         node.className = 'turn-status';
         node.setAttribute('role', 'status');
         node.setAttribute('aria-live', 'polite');
         node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-step"></span>';
+        head.appendChild(node);
       }
+      // Only the newest card may look live. A card the reader opened keeps its body
+      // expanded, but its status must settle so two clocks never run at once.
+      for (const other of t._turnBoxes) {
+        if (other === box || !other.isConnected) continue;
+        foldBox(other, turnLabel(other._start ? Date.now() - other._start : 0), t._pinned.has(other));
+      }
+      // Never reopen a card the reader collapsed; only the live-follow default opens it.
+      if (t._activityOpen !== false && !t._pinned.has(box) && !t._closedByUser.has(box) && box._wantOpen !== false) {
+        box.open = true;
+      }
+
       node.classList.add('live');
       node.classList.remove('done');
-      const elapsed = Date.now() - t.turnStart;
-      node.querySelector('.ts-time').textContent = T('Working for {0}', { 0: Format.duration(elapsed) });
+      // Partial tool output fires many times a second; only write text that changed,
+      // so the header does not flicker between identical strings.
+      const timeText = T('Working for {0}', { 0: Format.duration(Date.now() - t.turnStart) });
+      const timeEl = node.querySelector('.ts-time');
+      if (timeEl.textContent !== timeText) timeEl.textContent = timeText;
       const step = t.turnStep || T('Thinking…');
-      node.querySelector('.ts-step').textContent = t.turnPreview ? `${step} · ${t.turnPreview}` : step;
-      if (!node.isConnected) {
-        const users = streamEl.querySelectorAll('.msg.user');
-        const anchor = users[users.length - 1];
-        if (anchor && anchor.nextSibling) streamEl.insertBefore(node, anchor.nextSibling);
-        else streamEl.appendChild(node);
+      const stepText = t.turnPreview ? `${step} · ${t.turnPreview}` : step;
+      const stepEl = node.querySelector('.ts-step');
+      if (stepEl.textContent !== stepText) stepEl.textContent = stepText;
+      // Glyph in the header tells at a glance what the turn is doing now.
+      const liveRow = box.querySelector('.ta-body').lastElementChild;
+      const glyphKind = !liveRow || liveRow.classList.contains('thinking')
+        ? 'brain'
+        : (liveRow.querySelector('.tool-glyph')?.dataset.kind || toolGlyph(t.curTool || ''));
+      const markEl = node.querySelector('.ts-mark');
+      if (markEl && markEl.dataset.kind !== glyphKind) {
+        markEl.dataset.kind = glyphKind;
+        markEl.innerHTML = icon(glyphKind);
       }
       if (t.stick) t.follow(false);
       return;
@@ -3276,21 +3755,14 @@
     t._pinTurn = false;
     const spacer = document.getElementById('turnSpacer');
     if (spacer) spacer.remove();
-
-    if (el && el.classList.contains('live')) {
-      const elapsed = t.turnStart ? Math.max(1000, Date.now() - t.turnStart) : 0;
-      el.classList.remove('live');
-      el.classList.add('done');
-      el.querySelector('.ts-time').textContent = elapsed ? T('Worked for {0}', { 0: Format.duration(elapsed) }) : T('Done');
-      el.querySelector('.ts-step').textContent = '';
-      t.turnStart = 0;
-      t.turnStep = '';
-      t.turnPreview = '';
-      t._pinTurn = false;
-      const spacer = document.getElementById('turnSpacer');
-      if (spacer) spacer.remove();
-      if (t.stick) t.follow(false);
-    }
+    // Turn over: every card folds, including the one that was live.
+    foldTurn(t);
+    t._activityBox = null;
+    t._lastActivityEl = null;
+    t.turnStart = 0;
+    t.turnStep = '';
+    t.turnPreview = '';
+    if (t.stick) t.follow(false);
   }
 
   function scheduleStickScroll(el, allowed, after) {
@@ -3362,10 +3834,15 @@
     }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     const prev = t.scrollTop || 0;
-    if (transcript.scrollTop !== prev) t._pinTurn = false;
+    if (transcript.scrollTop !== prev) releasePin(t);
     if (transcript.scrollTop < prev - 1) t.stick = false;
     else if (near) t.stick = true;
     else if (transcript.scrollTop !== prev) t.stick = false;
+    // Back at the bottom of the transcript: the live card resumes following too.
+    if (near) {
+      const body = t._activityBox?.querySelector('.ta-body');
+      if (body && !body._follow) { body._follow = true; stickCard(body); }
+    }
     t.scrollTop = transcript.scrollTop;
     updateJump();
   }, { passive: true });
@@ -3375,7 +3852,7 @@
     if (!t) return;
     t._userInteracted = true;
     t._userScrollAt = performance.now();
-    t._pinTurn = false;
+    releasePin(t);
     t.programmaticScroll = false;
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
     t.stick = near && e.deltaY > 0;
@@ -3390,7 +3867,7 @@
     if (e.target === transcript && e.clientX >= rect.right - 24) {
       t._userDragging = true;
       t._userScrollAt = performance.now();
-      t._pinTurn = false;
+      releasePin(t);
       t.stick = false;
     }
   }, { passive: true });
@@ -3400,7 +3877,7 @@
     if (t) {
       t._userInteracted = true;
       t._userScrollAt = performance.now();
-      t._pinTurn = false;
+      releasePin(t);
       t.programmaticScroll = false;
       t.stick = false;
     }
@@ -3421,7 +3898,7 @@
     if (!t) return;
     t._userScrollAt = performance.now();
     if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') {
-      t._pinTurn = false;
+      releasePin(t);
       t.stick = false;
     }
     if (e.key === 'End') { t._pinTurn = false; t.stick = true; t.follow(true); }
@@ -3460,11 +3937,20 @@
   $('modelBtn').addEventListener('click', openModelPicker);
   $('effortBtn').addEventListener('click', openEffortPicker);
   $('updateBadge').addEventListener('click', openUpdateModal);
-  $('send').addEventListener('click', sendPrompt);
+  $('send').addEventListener('click', () => sendPrompt(false));
   $('stop').addEventListener('click', abortTurn);
   $('search').addEventListener('input', () => { S.search = $('search').value; renderSessions(); });
   $('conn').addEventListener('click', () => { refreshSessions(); ghost(T('Refreshing…')); });
-  $('scrim').addEventListener('click', closeModal);
+  $('scrim').addEventListener('click', () => {
+    // A dialog omp is waiting on must be answered even when dismissed: cancel it.
+    for (const [id, entry] of UI_PROMPTS) {
+      const t = activeTab();
+      if (t) t.send({ type: 'ui_response', request: { type: 'extension_ui_response', id, cancelled: true } });
+      entry.node.remove();
+    }
+    UI_PROMPTS.clear();
+    closeModal();
+  });
 
   /* ── boot ────────────────────────────────────────────────────── */
 
@@ -3484,6 +3970,7 @@
     return;
   }
   setInterval(() => {
+    if (document.hidden) return;
     const t = activeTab();
     if (t && t.busy) updatePending();
   }, 1000);

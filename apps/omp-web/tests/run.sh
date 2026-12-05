@@ -19,3 +19,6 @@ if [ ! -x target/release/omp-web ]; then
 fi
 echo "== e2e (skips when playwright is missing)"
 node tests/e2e.js
+
+echo "== live (reconnect, duplicate window, failed spawn, phone layout)"
+node tests/live.js

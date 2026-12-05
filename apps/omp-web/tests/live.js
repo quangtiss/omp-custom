@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+// Live-server regressions: the failure modes that keep coming back when the
+// transport is touched. A dropped socket, a second window on the same session,
+// a child that cannot start, and the phone layout.
+//   node apps/omp-web/tests/live.js
+'use strict';
+const { execSync, spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+function resolvePlaywright() {
+  const attempt = (spec) => { try { return require(spec); } catch { return null; } };
+  if (process.env.PLAYWRIGHT_PATH) return attempt(process.env.PLAYWRIGHT_PATH);
+  const direct = attempt('playwright');
+  if (direct) return direct;
+  try {
+    const globalRoot = execSync('npm root -g', { encoding: 'utf8' }).trim();
+    return attempt(path.join(globalRoot, 'playwright'));
+  } catch { return null; }
+}
+
+const pw = resolvePlaywright();
+if (!pw) {
+  console.log('SKIP live: playwright not available (it is not a dependency of this repo)');
+  process.exit(0);
+}
+
+const ROOT = path.join(__dirname, '..');
+const BIN = process.env.OMP_WEB_BIN || path.join(ROOT, 'target/release/omp-web');
+const FAKE = path.join(__dirname, 'fake-omp.js');
+const SESSION_DIR = path.join(os.homedir(), '.omp/agent/sessions', `omp-web-live-${process.pid}-${Date.now()}`);
+const TOKEN = 'live-test-token';
+
+let failed = 0;
+const check = (name, ok, detail) => {
+  if (ok) console.log(`ok   ${name}`);
+  else {
+    failed += 1;
+    console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`);
+  }
+};
+
+async function boot(env = {}, cwd = '/tmp') {
+  const PORT = 8900 + Math.floor(Math.random() * 80);
+  const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', cwd], {
+    env: {
+      ...process.env,
+      OMP_BIN: FAKE,
+      OMP_E2E_SESSION_DIR: SESSION_DIR,
+      OMP_WEB_TOKEN: TOKEN,
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server did not start')), 15000);
+    srv.stdout.on('data', (c) => { if (String(c).includes('OMP_WEB_URL=')) { clearTimeout(timer); resolve(); } });
+    srv.on('exit', (code) => reject(new Error(`server exited ${code}`)));
+  });
+  return { srv, url: `http://127.0.0.1:${PORT}/?token=${TOKEN}` };
+}
+
+const watchErrors = (page) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  return errors;
+};
+
+const busy = (page) => page.evaluate(() => document.getElementById('composer').classList.contains('busy'));
+
+(async () => {
+  const browser = await pw.chromium.launch();
+  const servers = [];
+  try {
+    /* 1. A dropped socket must reconnect and keep the running turn on screen. */
+    const a = await boot();
+    servers.push(a.srv);
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors = watchErrors(page);
+    await page.addInitScript(() => {
+      const Native = window.WebSocket;
+      window.__wsAll = [];
+      const Wrapped = function (...args) {
+        const ws = new Native(...args);
+        window.__wsAll.push(ws);
+        return ws;
+      };
+      Wrapped.prototype = Native.prototype;
+      Object.defineProperty(Wrapped, 'OPEN', { value: 1 });
+      window.WebSocket = Wrapped;
+    });
+    await page.goto(a.url);
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.fill('#input', 'long many tools please');
+    await page.click('#send');
+    await page.waitForTimeout(2200);
+
+    const before = await page.evaluate(() => ({
+      sockets: window.__wsAll.length,
+      user: document.querySelector('.msg.user')?.textContent || '',
+      rows: document.querySelectorAll('.turn-activity .ta-body > *').length,
+    }));
+    check('a turn is running before the drop', before.sockets === 1 && /long many tools/.test(before.user), JSON.stringify(before));
+
+    await page.evaluate(() => window.__wsAll[window.__wsAll.length - 1].close());
+    await page.waitForTimeout(2600);
+    const after = await page.evaluate(() => ({
+      sockets: window.__wsAll.length,
+      user: document.querySelector('.msg.user')?.textContent || '',
+      users: document.querySelectorAll('.msg.user').length,
+      rows: document.querySelectorAll('.turn-activity .ta-body > *').length,
+      busy: document.getElementById('composer').classList.contains('busy'),
+    }));
+    check('a dropped socket reconnects', after.sockets >= 2, JSON.stringify(after));
+    check('the transcript survives the drop', /long many tools/.test(after.user) && after.users === 1, JSON.stringify(after));
+    check('the turn keeps running after the drop', after.busy && after.rows >= before.rows, JSON.stringify({ before, after }));
+
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 45000 },
+    ).catch(() => {});
+    check('the turn completes after the drop', !(await busy(page)), 'still busy');
+    check('no page errors on reconnect', errors.length === 0, errors.join('; '));
+
+    /* 2. Opening the same session from a second window must be refused, not
+          spawn a second agent that writes the same transcript. */
+    const page2 = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const errors2 = watchErrors(page2);
+    await page2.goto(a.url);
+    await page2.waitForSelector('#input', { timeout: 15000 });
+    await page2.fill('#search', 'long many tools');
+    await page2.waitForTimeout(600);
+    const rows2 = await page2.$$('#sessionList .session');
+    check('the running session is listed in the rail', rows2.length > 0, `${rows2.length} rows`);
+    if (rows2.length) await rows2[0].click();
+    await page2.waitForTimeout(1500);
+    const dup = await page2.evaluate(() => ({
+      text: document.body.textContent || '',
+      busy: document.getElementById('composer').classList.contains('busy'),
+    }));
+    check('a second window cannot duplicate the session', /đang mở/.test(dup.text), dup.text.slice(0, 160));
+    check('no page errors on the duplicate window', errors2.length === 0, errors2.join('; '));
+
+    /* 3. The phone layout: nothing may overflow and the rail must open. */
+    const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const errors3 = watchErrors(phone);
+    await phone.goto(a.url);
+    await phone.waitForSelector('#input', { timeout: 15000 });
+    const layout = await phone.evaluate(() => {
+      const r = document.getElementById('composerWrap')?.getBoundingClientRect();
+      return {
+        overflow: document.scrollingElement.scrollWidth - window.innerWidth,
+        composer: !!r && r.top < window.innerHeight && r.bottom > 0,
+      };
+    });
+    check('the phone layout does not overflow', layout.overflow <= 0, JSON.stringify(layout));
+    check('the composer is reachable on a phone', layout.composer, JSON.stringify(layout));
+    await phone.click('#mobileRail');
+    await phone.waitForTimeout(400);
+    const rail = await phone.evaluate(() => {
+      const r = document.querySelector('.rail')?.getBoundingClientRect();
+      return !!r && r.left >= -1 && r.width > 100;
+    });
+    check('the mobile rail opens', rail);
+    check('no page errors on the phone', errors3.length === 0, errors3.join('; '));
+    await phone.close();
+    await page2.close();
+    await page.close();
+
+    /* 4. A child that cannot start must leave a retry path, never a dead composer.
+          OMP_BIN must be a real file, so make the spawn fail on the cwd instead. */
+    const b = await boot({}, '/nonexistent/omp-web-test-cwd');
+    servers.push(b.srv);
+    const bad = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    const errors4 = watchErrors(bad);
+    await bad.goto(b.url);
+    await bad.waitForSelector('#input', { timeout: 15000 });
+    await bad.waitForTimeout(700);
+    const hint = await bad.evaluate(() => document.getElementById('hintText').textContent);
+    check('a failed spawn explains how to retry', /thử lại|retry/i.test(hint || ''), hint || '(empty)');
+    await bad.fill('#input', 'hello');
+    await bad.press('#input', 'Enter');
+    await bad.waitForTimeout(700);
+    const still = await bad.evaluate(() => ({
+      hint: document.getElementById('hintText').textContent,
+      users: document.querySelectorAll('.msg.user').length,
+    }));
+    check('Enter on a failed spawn retries instead of hanging', /thử lại|retry/i.test(still.hint || ''), JSON.stringify(still));
+    check('no page errors on the failed spawn', errors4.length === 0, errors4.join('; '));
+    await bad.close();
+  } finally {
+    await browser.close();
+    for (const s of servers) s.kill('SIGTERM');
+    fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+  }
+  console.log(failed ? `\n${failed} failed` : '\nall live checks passed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
