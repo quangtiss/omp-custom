@@ -3,8 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
+<script>
+  // Set the theme before the stylesheet paints, or a light user sees a dark flash.
+  try {
+    var prefs = JSON.parse(localStorage.getItem('omp-web-prefs-v1') || '{}');
+    document.documentElement.dataset.theme = prefs.theme === 'light' ? 'light' : 'dark';
+  } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+</script>
 <title>omp</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -55,19 +64,22 @@
         <div class="empty-mark" data-icon="hex"></div>
         <h1 data-i18n="Start chatting with omp">Start chatting with omp</h1>
         <p data-i18n="Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.">Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.</p>
+        <p class="empty-hint" data-i18n="Type / for commands · pick a project folder · paste or drop files">Type / for commands · pick a project folder · paste or drop files</p>
         <div class="starters" id="starters"></div>
       </div>
     </div>
     <button class="jump hidden" id="jump" type="button" title="Jump to latest" data-i18n-title="Jump to latest"><span data-icon="arrow-down"></span> <span data-i18n="Latest">Latest</span></button>
 
     <div class="composer-wrap" id="composerWrap">
+      <div class="palette hidden" id="palette" role="listbox" aria-label="Commands"></div>
       <div class="attachments" id="attachments" aria-live="polite"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
       <div class="composer" id="composer">
         <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder" data-i18n-aria="Project folder"><span data-icon="folder"></span></button>
         <textarea id="input" rows="1" placeholder="Ask omp anything…" data-i18n-placeholder="Ask omp anything…" spellcheck="false" aria-label="Message" data-i18n-aria="Message"></textarea>
         <button class="composer-btn" id="attachBtn" type="button" title="Attach files (paste or drop too)" aria-label="Attach files" data-i18n-title="Attach files (paste or drop too)" data-i18n-aria="Attach files"><span data-icon="paperclip"></span></button>
-        <input id="fileInput" type="file" multiple hidden accept="image/*,.pdf,.txt,.md,.json,.csv,.log,.yaml,.yml,.toml,.xml,.html,.css,.js,.ts,.tsx,.jsx,.py,.rs,.go,.java,.c,.cpp,.h,.sh">
+        <button class="composer-btn" id="pathBtn" type="button" title="Attach by path" aria-label="Attach by path" data-i18n-title="Attach by path" data-i18n-aria="Attach by path"><span data-icon="link"></span></button>
+        <input id="fileInput" type="file" multiple hidden>
         <button class="stop hidden" id="stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="Stop" data-i18n-aria="Stop"><span data-icon="stop"></span></button>
         <button class="send" id="send" type="button" title="Send" aria-label="Send" data-i18n-title="Send" data-i18n-aria="Send"><span data-icon="arrow-up"></span></button>
       </div>
@@ -104,9 +116,9 @@
 <div class="ghost" id="ghost" role="status" aria-live="polite"></div>
 
 <svg class="svg-defs" aria-hidden="true" focusable="false">
-  <filter id="liquid-border" x="-25%" y="-40%" width="150%" height="180%">
-    <feTurbulence type="fractalNoise" baseFrequency="0.016 0.028" numOctaves="2" seed="4" result="noise" />
-    <feDisplacementMap in="SourceGraphic" in2="noise" scale="7" xChannelSelector="R" yChannelSelector="G" />
+  <filter id="liquid-border" x="-30%" y="-50%" width="160%" height="200%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.014 0.03" numOctaves="2" seed="7" result="noise" />
+    <feDisplacementMap in="SourceGraphic" in2="noise" scale="14" xChannelSelector="R" yChannelSelector="G" />
   </filter>
 </svg>
 

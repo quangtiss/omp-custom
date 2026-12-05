@@ -63,14 +63,20 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   previous one collapses; every expandable row shows a chevron
 - provider-grouped model picker with context, price, text/vision and reasoning metadata
 - project folder browser (server-side directory listing)
-- settings action center plus composer buttons; no slash-command syntax to memorise
+- settings action center plus composer buttons; typing `/` opens a filtered command
+  palette with descriptions, Tab/Enter completes, no syntax to memorise
+- assistant answers get a hover Copy action (whole reply) next to code-block copy
+- dark and light themes, remembered across reloads; light mode keeps WCAG AA contrast
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
 - interface language (Tiếng Việt / English) remembered across reloads
-- image paste/drop sent as real omp image content; file attachments uploaded and referenced by path
+- image paste/drop sent as real omp image content; small images keep their bytes, larger ones are resized for the model
+- other files upload (≤20 MB) and are referenced by path; any file, folder or ZIP can also be attached by its path with no copy
 - update check (and update runner) against omp-custom's VERSION
 - browser notifications when a reply finishes in a hidden/inactive tab
 - completion chime with volume control and a test button in Settings
 - native Be Vietnam Pro / Sono fonts
+- browser-tab identity: the omp hex favicon (SVG + apple-touch icon), and unread
+  replies in background chats number the tab title `(2) Chat · omp` until read
 
 ## Languages
 
@@ -122,7 +128,7 @@ running chats. One rebuild per UI change is the cheaper contract.
 ## Tests
 
 ```sh
-apps/omp-web/tests/run.sh           # unit + cargo test + sh -n + e2e + live
+apps/omp-web/tests/run.sh           # unit + cargo test + sh -n + build + e2e + live
 apps/omp-web/tests/run.sh --no-e2e  # skip the browser checks
 ```
 

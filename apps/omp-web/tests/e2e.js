@@ -520,6 +520,294 @@ const check = (name, ok, detail) => {
     }));
     check('answering the approval finishes the turn', !settled.busy && settled.gone, JSON.stringify(settled));
 
+    // Dismissing the dialog must answer omp. Hiding the node without a reply
+    // leaves the engine blocked forever; this used to require a page reload.
+    await page.fill('#input', 'approve please');
+    await page.click('#send');
+    await page.waitForSelector('.ui-prompt', { timeout: 15000 }).catch(() => {});
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    const esc = await page.evaluate(() => ({
+      gone: !document.querySelector('.ui-prompt'),
+      scrim: !document.getElementById('scrim').classList.contains('hidden'),
+    }));
+    check('Esc dismisses the engine dialog', esc.gone && !esc.scrim, JSON.stringify(esc));
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 15000 },
+    ).catch(() => {});
+    const escSettled = await page.evaluate(() => ({
+      busy: document.getElementById('composer').classList.contains('busy'),
+      text: [...document.querySelectorAll('.md')].map((m) => m.textContent).join(' '),
+    }));
+    check('Esc on the dialog still answers omp',
+      !escSettled.busy && /denied/i.test(escSettled.text), JSON.stringify(escSettled));
+
+    // Opening another modal replaces the modal root: the pending dialog must be
+    // cancelled first, not just wiped from the DOM.
+    await page.fill('#input', 'approve again');
+    await page.click('#send');
+    await page.waitForSelector('.ui-prompt', { timeout: 15000 }).catch(() => {});
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.waitForTimeout(500);
+    const modalOver = await page.evaluate(() => ({
+      dialogs: document.querySelectorAll('.ui-prompt').length,
+      settings: !!document.querySelector('.modal.settings'),
+    }));
+    check('a modal opened over the dialog cancels it',
+      modalOver.dialogs === 0 && modalOver.settings, JSON.stringify(modalOver));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 15000 },
+    ).catch(() => {});
+    const cancelSettled = await page.evaluate(() => ({
+      busy: document.getElementById('composer').classList.contains('busy'),
+    }));
+    check('a cancelled dialog does not hang the turn', !cancelSettled.busy, JSON.stringify(cancelSettled));
+
+    // An `editor` request is multi-line: the dialog must host a textarea and send
+    // the whole answer, not the first line.
+    const beforeEditor = await page.evaluate(() => ({
+      settings: !!document.querySelector('.modal.settings'),
+      scrim: !document.getElementById('scrim').classList.contains('hidden'),
+      sendDisabled: document.getElementById('send').disabled,
+      busy: document.getElementById('composer').classList.contains('busy'),
+      input: document.getElementById('input').value,
+    }));
+    check('editor step starts clean', !beforeEditor.settings && !beforeEditor.scrim, JSON.stringify(beforeEditor));
+    await page.fill('#input', 'editor please');
+    await page.click('#send');
+    await page.waitForSelector('.ui-prompt textarea', { timeout: 8000 }).catch(() => {});
+    const editorState = await page.evaluate(() => ({
+      prompts: document.querySelectorAll('.ui-prompt').length,
+      textareas: document.querySelectorAll('.ui-prompt textarea').length,
+      busy: document.getElementById('composer').classList.contains('busy'),
+      queued: document.querySelectorAll('.queue-chip').length,
+      input: document.getElementById('input').value,
+    }));
+    check('the editor dialog appears', editorState.textareas === 1, JSON.stringify(editorState));
+    const editor = await page.evaluate(() => {
+      const el = document.querySelector('.ui-prompt textarea');
+      if (!el) return null;
+      el.value = 'line one\nline two';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      // The buttons are localized; the commit action is the primary one.
+      const send = document.querySelector('.ui-prompt .btn.primary');
+      if (send) send.click();
+      return { has: true, sent: !!send };
+    });
+    check('an editor dialog hosts a textarea', !!editor && editor.has && editor.sent, JSON.stringify(editor));
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 15000 },
+    ).catch(() => {});
+    const editorSettled = await page.evaluate(() => ({
+      busy: document.getElementById('composer').classList.contains('busy'),
+      text: [...document.querySelectorAll('.md')].map((m) => m.textContent).join(' '),
+    }));
+    check('the editor answer arrives whole',
+      !editorSettled.busy && /line one\s*line two/.test(editorSettled.text), JSON.stringify(editorSettled));
+
+    // Web-first affordances: `/` lists omp commands, answers can be copied, and
+    // the light theme is a real preference, not a class toggled by hand.
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.click('#input');
+    await page.fill('#input', '/');
+    await page.waitForTimeout(400);
+    const palette = await page.evaluate(() => ({
+      open: !document.getElementById('palette').classList.contains('hidden'),
+      items: [...document.querySelectorAll('.palette-item code')].map((c) => c.textContent),
+    }));
+    check('typing / lists omp commands', palette.open && palette.items.includes('/demo'), JSON.stringify(palette));
+    await page.keyboard.press('Tab');
+    const completed = await page.evaluate(() => document.getElementById('input').value);
+    check('Tab completes the selected command', completed === '/demo', completed);
+    await page.fill('#input', '');
+
+    const copied = await page.evaluate(async () => {
+      const msgs = [...document.querySelectorAll('.msg.assistant')];
+      const btn = msgs[msgs.length - 1]?.querySelector('.msg-action');
+      if (!btn) return null;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const text = await navigator.clipboard.readText().catch(() => '');
+      return { label: btn.textContent.trim(), text };
+    });
+    check('assistant answers offer Copy', !!copied && /sao chép|copied/i.test(copied.label), JSON.stringify(copied));
+    check('Copy puts the answer on the clipboard', !!copied && copied.text.length > 20, (copied?.text || '').slice(0, 60));
+
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.waitForSelector('#setTheme', { state: 'attached' });
+    await page.click('[data-settings-tab="appearance"]');
+    await page.selectOption('#setTheme', 'light');
+    await page.waitForTimeout(250);
+    const light = await page.evaluate(() => {
+      const cs = getComputedStyle(document.body);
+      const rgb = (v) => v.match(/\d+/g).slice(0, 3).map(Number);
+      const lum = (c) => { const [r, g, b] = rgb(c).map((x) => x / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return +(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2)); };
+      return { attr: document.documentElement.dataset.theme, contrast: ratio(cs.color, cs.backgroundColor), bg: cs.backgroundColor };
+    });
+    check('the light theme applies and stays readable',
+      light.attr === 'light' && light.contrast >= 7, JSON.stringify(light));
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    const persistedTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    check('the theme choice survives a reload', persistedTheme === 'light', persistedTheme);
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.waitForSelector('#setTheme', { state: 'attached' });
+    await page.click('[data-settings-tab="appearance"]');
+    await page.selectOption('#setTheme', 'dark');
+    await page.keyboard.press('Escape');
+
+    // Browser-tab affordances: a served favicon, and unread replies numbered in
+    // the title so they are visible from any other tab.
+    const favicon = await page.evaluate(async () => {
+      const svg = await fetch('/icon.svg');
+      const png = await fetch('/icon-180.png');
+      const svgText = await svg.text();
+      const pngBody = await png.arrayBuffer();
+      return {
+        link: !!document.querySelector('link[rel="icon"][href="/icon.svg"]'),
+        apple: !!document.querySelector('link[rel="apple-touch-icon"][href="/icon-180.png"]'),
+        svg: [svg.status, svg.headers.get('content-type'), svgText.length],
+        png: [png.status, png.headers.get('content-type'), pngBody.byteLength],
+      };
+    });
+    check('the browser tab has a favicon',
+      favicon.link && favicon.apple && favicon.svg[0] === 200 && /svg/.test(favicon.svg[1])
+        && favicon.svg[2] > 300 && favicon.png[0] === 200 && favicon.png[2] > 1000,
+      JSON.stringify(favicon));
+
+    /* Attachments by local path: the server stats the target, the page uploads
+          nothing, and the prompt carries the path for omp's own tools. */
+    const attachRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-e2e-attach-'));
+    const attachFolder = path.join(attachRoot, 'data folder');
+    fs.mkdirSync(attachFolder);
+    const attachZip = path.join(attachRoot, 'data.zip');
+    fs.writeFileSync(attachZip, Buffer.from('PK\x05\x06' + '\0'.repeat(18)));
+    const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const attachPng = path.join(attachRoot, 'pixel.png');
+    fs.writeFileSync(attachPng, Buffer.from(pngB64, 'base64'));
+
+    const chipNamed = (name) => page.evaluate(
+      (n) => {
+        const row = [...document.querySelectorAll('.attachment')]
+          .find((r) => r.querySelector('.attachment-name')?.textContent === n);
+        return row ? {
+          sub: row.querySelector('.attachment-sub')?.textContent || '',
+          kind: row.className,
+        } : null;
+      },
+      name,
+    );
+
+    await page.click('#pathBtn');
+    await page.fill('#pathInput', attachFolder);
+    await page.click('#pathGo');
+    await page.waitForFunction(
+      (name) => [...document.querySelectorAll('.attachment-name')].some((n) => n.textContent === name),
+      'data folder',
+      { timeout: 8000 },
+    ).catch(() => {});
+    const folderChip = await chipNamed('data folder');
+    check('a folder attaches by path as a folder',
+      !!folderChip && /thư mục|folder/i.test(folderChip.sub), JSON.stringify(folderChip));
+
+    await page.click('#pathBtn');
+    await page.fill('#pathInput', attachZip);
+    await page.click('#pathGo');
+    await page.waitForFunction(
+      (name) => [...document.querySelectorAll('.attachment-name')].some((n) => n.textContent === name),
+      'data.zip',
+      { timeout: 8000 },
+    ).catch(() => {});
+    const zipChip = await chipNamed('data.zip');
+    check('a ZIP attaches by path with its size',
+      !!zipChip && /KB|MB/.test(zipChip.sub), JSON.stringify(zipChip));
+
+    await page.click('#pathBtn');
+    await page.fill('#pathInput', path.join(attachRoot, 'missing.bin'));
+    await page.click('#pathGo');
+    await page.waitForFunction(
+      () => /Không tìm thấy|not found/i.test(document.getElementById('pathHint')?.textContent || ''),
+      { timeout: 8000 },
+    ).catch(() => {});
+    const badPath = await page.evaluate(() => ({
+      hint: document.getElementById('pathHint')?.textContent || '',
+      chips: document.querySelectorAll('.attachment').length,
+    }));
+    check('a bad path explains the failure and adds nothing',
+      badPath.chips === 2 && /Không tìm thấy|not found/i.test(badPath.hint), JSON.stringify(badPath));
+    await page.click('#pathCancel');
+
+    // A folder dropped from the OS cannot carry a path; it must not upload a
+    // 0-byte file, and the hint must point at the path picker.
+    const folderDrop = await page.evaluate(() => {
+      const before = document.querySelectorAll('.attachment').length;
+      const proto = DataTransferItem.prototype;
+      const original = proto.webkitGetAsEntry;
+      proto.webkitGetAsEntry = function () { return { isDirectory: true }; };
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'ignored.txt', { type: 'text/plain' }));
+      document.getElementById('composerWrap').dispatchEvent(
+        new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }),
+      );
+      proto.webkitGetAsEntry = original;
+      return {
+        before,
+        after: document.querySelectorAll('.attachment').length,
+        ghost: document.getElementById('ghost')?.textContent || '',
+      };
+    });
+    check('a folder drop is refused with the path hint',
+      folderDrop.after === folderDrop.before && /thư mục|folder/i.test(folderDrop.ghost),
+      JSON.stringify(folderDrop));
+
+    // Small images keep their original bytes; omp downsizes them itself.
+    await page.setInputFiles('#fileInput', attachPng);
+    await page.waitForSelector('.attachment.image img', { timeout: 8000 }).catch(() => {});
+    const pngSrc = await page.evaluate(
+      () => document.querySelector('.attachment.image img')?.src || '',
+    );
+    check('a small PNG is attached without re-encoding',
+      pngSrc.split(',')[1] === pngB64, pngSrc.slice(0, 40));
+    const accept = await page.evaluate(() => document.getElementById('fileInput').accept);
+    check('the file picker accepts archives', accept === '', accept);
+
+    await page.evaluate(() => document.querySelector('.attachment.image .attachment-remove')?.click());
+    await page.fill('#input', 'inspect the attachments');
+    await page.click('#send');
+    const echoedPaths = await page.waitForFunction(
+      (paths) => {
+        const text = [...document.querySelectorAll('.md')].map((m) => m.textContent).join(' ');
+        return paths.every((p) => text.includes(p));
+      },
+      [attachFolder, attachZip],
+      { timeout: 20000 },
+    ).then(() => true).catch(() => false);
+    check('the prompt carries both local paths to omp', echoedPaths);
+
+    fs.rmSync(attachRoot, { recursive: true, force: true });
+
+    await page.evaluate(() => document.getElementById('newBtn').click());
+    await page.waitForTimeout(400);
+    await page.fill('#input', 'long many tools please');
+    await page.click('#send');
+    await page.waitForTimeout(300);
+    await page.evaluate(() => document.querySelectorAll('.tab')[0].click());
+    const unreadTitle = await page.waitForFunction(
+      () => document.title.startsWith('(1) '),
+      { timeout: 40000 },
+    ).then(() => page.evaluate(() => document.title)).catch(() => null);
+    check('an unread reply numbers the tab title', !!unreadTitle, unreadTitle || 'timeout');
+    await page.evaluate(() => document.querySelectorAll('.tab')[1].click());
+    await page.waitForTimeout(500);
+    const readTitle = await page.evaluate(() => document.title);
+    check('reading the chat clears the number', !readTitle.startsWith('('), readTitle);
+
   } finally {
     await browser.close();
     srv.kill('SIGTERM');

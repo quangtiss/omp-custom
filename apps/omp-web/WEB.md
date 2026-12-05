@@ -49,6 +49,8 @@ Ngắn gọn, chỉ ràng buộc. Mọi thứ khác đọc `README.md`.
     tiếp cho tới khi host trả `extension_ui_response`. Đây là đường tool approval
     (`--approval-mode always-ask`) — bỏ qua là treo lượt. Request không hỗ trợ
     phải `cancelled`, không được im lặng. Đóng hộp thoại = huỷ, không treo.
+    Esc, bấm scrim hay mở một modal khác đều phải trả `cancelled` *trước khi*
+    gỡ node khỏi modal root; thay `innerHTML` mà không trả lời là treo engine.
 13. Không đọc lại file session khi `(mtime, size)` không đổi, và chỉ một lần
     quét session chạy tại một thời điểm: mỗi lượt phát sinh nhiều `list` và
     mỗi tab có child riêng. Buffer của phiên park có trần và pop `O(1)`.

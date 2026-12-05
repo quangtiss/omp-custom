@@ -123,6 +123,45 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     check('the turn completes after the drop', !(await busy(page)), 'still busy');
     check('no page errors on reconnect', errors.length === 0, errors.join('; '));
 
+    /* Layout invariants: the message column, the composer and the activity
+          rows must share their edges, and icon-only controls must centre their
+          glyph. These regressed silently before, so measure instead of eyeballing. */
+    const aligned = await page.evaluate(() => {
+      const R = (e) => e && e.getBoundingClientRect();
+      const head = document.querySelector('.turn-activity .ta-head');
+      const tool = document.querySelector('.tool-head');
+      return {
+        mdRight: Math.round(R(document.querySelector('.msg.assistant .md'))?.right || 0),
+        composerRight: Math.round(R(document.getElementById('composer'))?.right || 0),
+        mark: head ? Math.round(R(head.querySelector('.ts-mark'))?.left || 0) : null,
+        glyph: tool ? Math.round(R(tool.querySelector('.tool-glyph'))?.left || 0) : null,
+        time: head ? Math.round(R(head.querySelector('.ts-time'))?.left || 0) : null,
+        name: tool ? Math.round(R(tool.querySelector('.tool .name'))?.left || 0) : null,
+        controls: [...document.querySelectorAll('#composer .composer-btn, #composer .send, #composer .stop')]
+          .map((e) => Math.round(e.getBoundingClientRect().width))
+          .filter((w) => w > 0),
+        off: [...document.querySelectorAll('.icon-btn, #composer .composer-btn, #composer .send, #composer .stop, .tab-close')]
+          .flatMap((b) => {
+            if ([...b.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return [];
+            const svg = b.querySelector('svg');
+            if (!svg) return [];
+            const br = b.getBoundingClientRect();
+            const sr = svg.getBoundingClientRect();
+            const dx = +(sr.left + sr.width / 2 - (br.left + br.width / 2)).toFixed(2);
+            const dy = +(sr.top + sr.height / 2 - (br.top + br.height / 2)).toFixed(2);
+            return Math.abs(dx) > 0.75 || Math.abs(dy) > 0.75 ? [{ cls: String(b.className), dx, dy }] : [];
+          }),
+      };
+    });
+    check('messages and the composer share one column',
+      aligned.mdRight > 0 && Math.abs(aligned.mdRight - aligned.composerRight) <= 1, JSON.stringify(aligned));
+    check('activity rows share the status glyph column',
+      aligned.mark !== null && aligned.glyph !== null && Math.abs(aligned.mark - aligned.glyph) <= 1, JSON.stringify(aligned));
+    check('activity rows share the text column',
+      aligned.time !== null && aligned.name !== null && Math.abs(aligned.time - aligned.name) <= 1, JSON.stringify(aligned));
+    check('composer controls share one size', new Set(aligned.controls).size === 1, JSON.stringify(aligned.controls));
+    check('icon-only controls centre their glyph', aligned.off.length === 0, JSON.stringify(aligned.off));
+
     /* 2. Opening the same session from a second window must be refused, not
           spawn a second agent that writes the same transcript. */
     const page2 = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -143,19 +182,25 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     check('no page errors on the duplicate window', errors2.length === 0, errors2.join('; '));
 
     /* 3. The phone layout: nothing may overflow and the rail must open. */
-    const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const phone = await phoneCtx.newPage();
     const errors3 = watchErrors(phone);
     await phone.goto(a.url);
     await phone.waitForSelector('#input', { timeout: 15000 });
     const layout = await phone.evaluate(() => {
       const r = document.getElementById('composerWrap')?.getBoundingClientRect();
+      const send = document.getElementById('send').getBoundingClientRect();
       return {
         overflow: document.scrollingElement.scrollWidth - window.innerWidth,
         composer: !!r && r.top < window.innerHeight && r.bottom > 0,
+        coarse: matchMedia('(pointer: coarse)').matches,
+        send: [Math.round(send.width), Math.round(send.height)],
       };
     });
     check('the phone layout does not overflow', layout.overflow <= 0, JSON.stringify(layout));
     check('the composer is reachable on a phone', layout.composer, JSON.stringify(layout));
+    check('touch controls meet the 44px target',
+      layout.coarse && layout.send[0] >= 44 && layout.send[1] >= 44, JSON.stringify(layout));
     await phone.click('#mobileRail');
     await phone.waitForTimeout(400);
     const rail = await phone.evaluate(() => {
@@ -164,7 +209,7 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     });
     check('the mobile rail opens', rail);
     check('no page errors on the phone', errors3.length === 0, errors3.join('; '));
-    await phone.close();
+    await phoneCtx.close();
     await page2.close();
     await page.close();
 

@@ -76,6 +76,7 @@
     keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h.01M18 14h.01M10 14h4"/>',
     external: '<path d="M14 5h5v5M19 5l-8 8"/><path d="M18 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     paperclip: '<path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.2 3.2 0 1 1 4.5 4.5L9.5 17.5a1.6 1.6 0 0 1-2.3-2.3L15 7.4"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1-1"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/>',
     file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
     diff: '<path d="M8 3v12M4 9h8M8 21h8M14 3h6v6M20 3l-7 7"/>',
@@ -106,6 +107,7 @@
     drafts: {},
     lastFolder: '',
     language: 'vi',
+    theme: 'dark',
     sound: true,
     soundVolume: 0.9,
     shortcuts: {},
@@ -133,6 +135,7 @@
     helloCwd: '',
     modal: null,
     modalKind: null,
+    pathPending: null,
     modalOpener: null,
     menuAnchor: null,
     pendingOpener: null,
@@ -189,6 +192,7 @@
   function applyPrefs() {
     const p = S.prefs;
     if (window.I18N && window.I18N.language !== (p.language || 'vi')) window.I18N.setLanguage(p.language || 'vi');
+    document.documentElement.dataset.theme = p.theme === 'light' ? 'light' : 'dark';
     document.documentElement.style.setProperty('--font-scale', String(p.fontScale));
     document.documentElement.style.setProperty('--rail-w', `${p.railWidth}px`);
     document.documentElement.style.setProperty('--activity-w', `${p.activityWidth}px`);
@@ -231,7 +235,20 @@
     if (!entry) return;
     UI_PROMPTS.delete(id);
     entry.node.remove();
-    if (!UI_PROMPTS.size) $('scrim').classList.add('hidden');
+    // Keep the backdrop while another modal (settings) is still open behind it.
+    if (!UI_PROMPTS.size && !S.modal) $('scrim').classList.add('hidden');
+  }
+
+  // Answer every pending engine dialog with `cancelled` and remove it. omp blocks
+  // on these, so hiding the node without replying deadlocks the turn for good.
+  function cancelUiPrompts() {
+    for (const [id, entry] of UI_PROMPTS) {
+      const tab = entry.tab || activeTab();
+      if (tab) tab.send({ type: 'ui_response', request: { type: 'extension_ui_response', id, cancelled: true } });
+      entry.node.remove();
+    }
+    UI_PROMPTS.clear();
+    if (!S.modal) $('scrim').classList.add('hidden');
   }
 
   function promptUi(tab, req) {
@@ -280,11 +297,19 @@
       const opts = row();
       opts.append(button(T('Cancel'), () => answer({ confirmed: false })), button(T('Continue'), () => answer({ confirmed: true }), true));
     } else if (req.method === 'input' || req.method === 'editor') {
-      const field = document.createElement('input');
-      field.type = req.secret ? 'password' : 'text';
+      // `editor` is the multi-line variant: Enter is a newline there and
+      // Cmd/Ctrl+Enter commits, so a long answer is not squashed into one line.
+      const field = req.method === 'editor' ? document.createElement('textarea') : document.createElement('input');
+      if (req.method === 'editor') field.rows = 6;
+      else field.type = req.secret ? 'password' : 'text';
       field.placeholder = req.placeholder || '';
       field.value = req.prefill || '';
-      field.addEventListener('keydown', (e) => { if (e.key === 'Enter') answer({ value: field.value }); });
+      field.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (req.method === 'input' || e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          answer({ value: field.value });
+        }
+      });
       body.appendChild(field);
       const opts = row();
       opts.append(button(T('Cancel'), () => answer({ cancelled: true })), button(T('Send'), () => answer({ value: field.value }), true));
@@ -326,10 +351,10 @@
       row().appendChild(button(T('Cancel'), () => answer({ cancelled: true }), true));
     }
     node.append(head, body);
-    UI_PROMPTS.set(req.id, { node });
+    UI_PROMPTS.set(req.id, { node, tab });
     $('modalRoot').appendChild(node);
     $('scrim').classList.remove('hidden');
-    const first = node.querySelector('input') || node.querySelector('.btn.primary') || node.querySelector('.btn');
+    const first = node.querySelector('input, textarea') || node.querySelector('.btn.primary') || node.querySelector('.btn');
     if (first) first.focus();
   }
 
@@ -797,9 +822,47 @@
           ghost(v.message || T('Upload failed'));
           break;
         }
+        case 'path_attached': {
+          const current = S.pathPending === v.id;
+          if (current) S.pathPending = null;
+          if (this.attachments.length >= MAX_ATTACHMENTS) {
+            const message = T('Up to {0} files per message', { 0: MAX_ATTACHMENTS });
+            if (current && $('pathHint')) $('pathHint').textContent = message;
+            else ghost(message);
+            if (current && S.modalKind === 'path') closeModal();
+            break;
+          }
+          this.attachments.push({
+            id: v.id, name: String(v.name || 'file'), mime: 'application/octet-stream',
+            size: Number(v.size) || 0, kind: 'file', status: 'ready',
+            path: String(v.path || ''), isDir: !!v.isDir,
+          });
+          if (this === activeTab()) renderAttachments();
+          // A stale reply (modal already closed or reopened) must not close the
+          // dialog the user is working in now.
+          if (current && S.modalKind === 'path') closeModal();
+          break;
+        }
+        case 'path_attach_failed': {
+          const current = S.pathPending === v.id;
+          if (current) S.pathPending = null;
+          const hint = $('pathHint');
+          const message = pathErrorText(v);
+          if (current && S.modalKind === 'path' && hint) {
+            hint.textContent = message;
+            hint.title = String(v.message || '');
+            $('pathGo')?.removeAttribute('disabled');
+          } else {
+            ghost(message);
+          }
+          break;
+        }
         case 'commands':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
-          if (this === activeTab() && S.modalKind === 'settings') renderSettingsCommands();
+          if (this === activeTab()) {
+            if (S.modalKind === 'settings') renderSettingsCommands();
+            drawPalette();
+          }
           break;
         case 'command_output':
           if (v.text) this.addMsg({ role: 'command', text: String(v.text) });
@@ -1001,8 +1064,9 @@
           break;
         case 'update_result':
           closeModal();
-          ghost(v.ok ? T('Updated — reloading…') : T('Update failed'));
-          if (v.ok) setTimeout(() => location.reload(), 1200);
+          // The page is served by the running server; a reload would load the
+          // same embedded assets. The new binary only takes over after a restart.
+          ghost(v.ok ? T('Updated — restart omp-web to use the new version') : T('Update failed'));
           break;
         case 'dirs':
           S.dirs = v;
@@ -1281,6 +1345,7 @@
     add.appendChild(svgEl('plus'));
     add.addEventListener('click', () => createTab({}));
     root.appendChild(add);
+    updateDocTitle();
     const activeEl = root.querySelector('.tab.active');
     if (activeEl) requestAnimationFrame(() => {
       const left = activeEl.offsetLeft;
@@ -1299,6 +1364,16 @@
     const span = document.createElement('span');
     span.innerHTML = icon(name);
     return span.firstChild;
+  }
+
+  // The browser tab is the only place a user sees a reply while another chat is
+  // open, so unread replies number it: "(2) Chat · omp".
+  function updateDocTitle() {
+    const t = activeTab();
+    const unread = S.tabs.filter((x) => x.unread).length;
+    const base = t ? `${titleText(t.title, t.path)} · omp` : 'omp';
+    const title = unread ? `(${unread}) ${base}` : base;
+    if (document.title !== title) document.title = title;
   }
 
   function renderHeader() {
@@ -1324,7 +1399,7 @@
     $('liveText').textContent = t.busy ? T('replying') : '';
     const pct = t.window ? Math.min(100, Math.round((t.tokens / t.window) * 100)) : 0;
     $('meterFill').style.width = `${pct}%`;
-    document.title = `${titleText(t.title, t.path)} · omp`;
+    updateDocTitle();
   }
 
   function sameSession(t, s) {
@@ -1914,6 +1989,21 @@
       md.className = 'md';
       m._mdDone = 0;
       body.appendChild(md);
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
+      actions.hidden = true;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'msg-action';
+      copy.innerHTML = `${icon('copy')}<span>${T('Copy')}</span>`;
+      copy.addEventListener('click', async () => {
+        await copyText(m.text || '');
+        copy.querySelector('span').textContent = T('Copied');
+        setTimeout(() => { copy.querySelector('span').textContent = T('Copy'); }, 1200);
+      });
+      actions.appendChild(copy);
+      body.appendChild(actions);
+      m._actions = actions;
       wrap.append(avatar, body);
       return wrap;
     }
@@ -2118,6 +2208,7 @@
   function paintMsg(m, streamTick = false) {
     if (!m._el) return;
     if (m.role === 'assistant') {
+      if (m._actions) m._actions.hidden = !!m.streaming;
       const target = m._el.querySelector('.md');
       if (m.streaming) {
         m._streamed = true;
@@ -2265,6 +2356,19 @@
     scheduleStreamTick();
   }
 
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+    }
+  }
+
   function decorate(root) {
     root.querySelectorAll('a[href]').forEach((a) => {
       a.target = '_blank';
@@ -2280,15 +2384,7 @@
       b.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
-        try { await navigator.clipboard.writeText(pre.dataset.code || ''); }
-        catch {
-          const ta = document.createElement('textarea');
-          ta.value = pre.dataset.code || '';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-        }
+        await copyText(pre.dataset.code || '');
         b.textContent = T('Copied');
         setTimeout(() => { b.textContent = T('Copy'); }, 1200);
       });
@@ -2334,9 +2430,14 @@
     renderAttachments();
     renderQueue();
     updatePending();
+    drawPalette();
   }
 
   const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif)$/i;
+  // Small PNG/JPEG/WebP bytes are sent as-is: re-encoding them through a canvas
+  // throws away text sharpness, and omp already downsizes large images itself.
+  const RAW_IMAGE_TYPES = /^image\/(png|jpe?g|webp)$/i;
+  const RAW_IMAGE_MAX = 800_000;
   const MAX_ATTACHMENTS = 8;
   const MAX_UPLOAD = 20 * 1024 * 1024;
 
@@ -2393,9 +2494,10 @@
       return;
     }
     for (const file of files) {
-      if (file.size > MAX_UPLOAD) { ghost(T('{0}: file exceeds 20 MB', {0: file.name})); continue; }
+      if (file.size > MAX_UPLOAD) { ghost(T('{0}: file exceeds 20 MB — use Attach by path', {0: file.name})); continue; }
       const id = `a${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const image = IMAGE_TYPES.test(file.type);
+      const keepOriginal = image && file.size <= RAW_IMAGE_MAX && RAW_IMAGE_TYPES.test(file.type);
       const item = {
         id, name: file.name || 'file', mime: file.type || 'application/octet-stream',
         size: file.size, kind: image ? 'image' : 'file', status: image ? 'ready' : 'uploading',
@@ -2403,11 +2505,11 @@
       t.attachments.push(item);
       renderAttachments();
       try {
-        const dataUrl = image ? await prepareImage(file) : await readDataUrl(file);
+        const dataUrl = image && !keepOriginal ? await prepareImage(file) : await readDataUrl(file);
         if (image) {
           item.preview = dataUrl;
           item.b64 = dataUrl.split(',')[1] || '';
-          item.mime = dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png';
+          item.mime = /^data:([^;,]+)/.exec(dataUrl)?.[1] || file.type || item.mime;
         } else {
           if (!t.send({ type: 'upload', id, name: item.name, mime: item.mime, data: dataUrl.split(',')[1] || '' })) {
             item.status = 'error'; item.error = 'disconnected';
@@ -2450,7 +2552,7 @@
       name.title = a.name;
       const sub = document.createElement('span');
       sub.className = 'attachment-sub';
-      sub.textContent = a.status === 'uploading' ? T('uploading…') : a.status === 'error' ? (a.error || T('upload failed')) : attachmentSize(a.size);
+      sub.textContent = a.status === 'uploading' ? T('uploading…') : a.status === 'error' ? (a.error || T('upload failed')) : a.isDir ? T('folder') : attachmentSize(a.size);
       meta.append(name, sub);
       const x = document.createElement('button');
       x.type = 'button';
@@ -2592,6 +2694,7 @@
     });
     t.attachments = [];
     input.value = '';
+    hidePalette();
     t.draft = '';
     saveDraft(t);
     autosize();
@@ -2607,6 +2710,7 @@
     t.addMsg({ role: 'user', text, attachments: sentAttachments(attachments) });
     t.attachments = [];
     input.value = '';
+    hidePalette();
     t.draft = '';
     saveDraft(t);
     autosize();
@@ -2686,6 +2790,68 @@
     renderQueue();
   }
 
+  /* ── slash palette ───────────────────────────────────────────── */
+  let paletteIndex = 0;
+  let paletteItems = [];
+
+  function paletteQuery() {
+    const m = /^\/([^\s]*)$/.exec(input.value);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function hidePalette() {
+    const root = $('palette');
+    if (root) root.classList.add('hidden');
+    paletteItems = [];
+  }
+
+  function insertCommand(c) {
+    input.value = `/${c.name}`;
+    const t = activeTab();
+    if (t) { t.draft = input.value; saveDraft(t); }
+    autosize();
+    hidePalette();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  // Typing `/` is the CLI habit: list omp's commands with what they do, filter as
+  // the user types, and let Tab/Enter complete instead of memorising names.
+  function drawPalette() {
+    const root = $('palette');
+    if (!root) return;
+    const t = activeTab();
+    const q = paletteQuery();
+    if (!t || q == null || document.activeElement !== input || !t.commands.length) {
+      hidePalette();
+      return;
+    }
+    const hits = t.commands
+      .filter((c) => [c.name, ...(c.aliases || []), c.description || ''].join(' ').toLowerCase().includes(q))
+      .slice(0, 40);
+    if (!hits.length) { hidePalette(); return; }
+    paletteItems = hits;
+    paletteIndex = Math.max(0, Math.min(paletteIndex, hits.length - 1));
+    root.textContent = '';
+    hits.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `palette-item${i === paletteIndex ? ' active' : ''}`;
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', i === paletteIndex ? 'true' : 'false');
+      const code = document.createElement('code');
+      code.textContent = `/${c.name}`;
+      const desc = document.createElement('span');
+      desc.className = 'palette-desc';
+      desc.textContent = c.description || '';
+      b.append(code, desc);
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); insertCommand(c); });
+      root.appendChild(b);
+    });
+    root.classList.remove('hidden');
+    root.querySelector('.palette-item.active')?.scrollIntoView({ block: 'nearest' });
+  }
+
   function sendPrompt(steer = false) {
     const t = activeTab();
     if (!t) return;
@@ -2737,10 +2903,22 @@
   }
 
   function autosize() {
+    const t = activeTab();
+    const stick = !!(t && t.stick);
+    const before = input.offsetHeight;
+    const scrollBefore = transcript.scrollTop;
+    // Measuring needs the composer collapsed; for that layout pass the
+    // transcript is taller and clamps its scrollTop. Put it back in the same
+    // task, or every keystroke nudges the transcript once.
     input.style.height = 'auto';
     const max = Math.max(120, Math.round(window.innerHeight * 0.4));
-    input.style.height = `${Math.min(input.scrollHeight, max)}px`;
+    const next = Math.min(input.scrollHeight, max);
+    input.style.height = `${next}px`;
     input.style.maxHeight = `${max}px`;
+    // A pinned transcript keeps its bottom edge on screen; a reader who scrolled
+    // up stays exactly where they were.
+    const wanted = stick ? scrollBefore + (next - before) : scrollBefore;
+    if (Math.abs(transcript.scrollTop - wanted) >= 1) transcript.scrollTop = wanted;
   }
 
   function abortTurn() {
@@ -2968,12 +3146,19 @@
     const t = activeTab();
     if (!t) return;
     const node = document.createElement('div');
-    node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
+    node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><div class="popover-search"><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"><button class="icon-btn" id="modelRefresh" type="button" title="${esc(T('Refresh models'))}" aria-label="${esc(T('Refresh models'))}">${icon('refresh')}</button></div><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
     node.classList.add('model-popover');
     openPopover($('modelBtn'), node, 560);
     const search = $('modelSearch');
     let timer = 0;
     S.modelIndex = 0;
+    $('modelRefresh').addEventListener('click', () => {
+      S.modelQuery = search.value;
+      S.modelsLoading = true;
+      renderModelList();
+      t.send({ type: 'models', query: search.value });
+      search.focus();
+    });
     search.addEventListener('input', () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -3123,6 +3308,61 @@
           }
         };
         send(start);
+      },
+    });
+  }
+
+  // The browser cannot hand a page an absolute path, so the server resolves it.
+  // It only stats the target: omp's own tools read the file later.
+  const PATH_ERRORS = {
+    empty: 'Enter a path',
+    line_break: 'That path is not valid',
+    not_found: 'Path not found on this machine',
+    denied: 'No permission to read that path',
+    unreadable: 'Could not read that path',
+  };
+
+  // Server codes are stable; the OS detail stays in the title so the UI text is
+  // translated without losing why the stat failed.
+  function pathErrorText(v) {
+    const code = String(v.code || '');
+    if (PATH_ERRORS[code]) return T(PATH_ERRORS[code]);
+    return `${T('Attach failed')}: ${String(v.message || '')}`;
+  }
+
+  function openPathModal() {
+    const t = activeTab();
+    if (!t) return;
+    S.pathPending = null;
+    const body = `<div class="dir-path"><input id="pathInput" type="text" placeholder="${esc(T('Path on the machine running omp'))}" spellcheck="false" aria-label="${esc(T('Path'))}"><button class="btn" id="pathGo">${T('Attach')}</button></div><div class="empty-note" id="pathHint">${esc(T('File, folder or ZIP — it stays where it is; only the path is sent.'))}</div>`;
+    openModal({
+      title: T('Attach by path'),
+      kind: 'path',
+      body,
+      footer: `<button class="btn" id="pathCancel">${T('Cancel')}</button>`,
+      onMount: () => {
+        const input = $('pathInput');
+        const hint = $('pathHint');
+        const attach = () => {
+          if (S.pathPending) return;
+          const path = input.value.trim();
+          if (!path) { input.focus(); return; }
+          if (t.attachments.length >= MAX_ATTACHMENTS) {
+            hint.textContent = T('Up to {0} files per message', { 0: MAX_ATTACHMENTS });
+            return;
+          }
+          const id = `p${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          if (!t.send({ type: 'attach_path', id, path })) {
+            hint.textContent = T('Connection lost');
+            return;
+          }
+          S.pathPending = id;
+          $('pathGo')?.setAttribute('disabled', 'disabled');
+          hint.textContent = T('Checking path…');
+        };
+        $('pathGo').onclick = attach;
+        $('pathCancel').onclick = closeModal;
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); attach(); } });
       },
     });
   }
@@ -3301,6 +3541,8 @@
           <section class="settings-pane" role="tabpanel" data-settings-pane="appearance">
             <h3 class="settings-title">Language</h3>
             <div class="settings-field"><label for="setLanguage">Interface language</label><select id="setLanguage">${I18N.languages.map((l) => `<option value="${esc(l.code)}" ${p.language === l.code ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
+            <h3 class="settings-title">${T('Theme')}</h3>
+            <div class="settings-field"><label for="setTheme">${T('Theme')}</label><select id="setTheme"><option value="dark" ${p.theme === 'light' ? '' : 'selected'}>${T('Dark')}</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>${T('Light')}</option></select></div>
             <h3 class="settings-title">Density & layout</h3>
             <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><output id="setFontVal">${Math.round(p.fontScale * 100)}%</output></div></div>
             <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><output id="setRailVal">${p.railWidth}px</output></div></div>
@@ -3378,6 +3620,11 @@
           renderAll();
           renderStarters(true);
           setTimeout(openSettings, 0);
+        };
+        $('setTheme').onchange = (e) => {
+          p.theme = e.target.value === 'light' ? 'light' : 'dark';
+          applyPrefs();
+          savePrefs();
         };
         ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
         ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
@@ -3489,6 +3736,9 @@
   /* ── modals ──────────────────────────────────────────────────── */
 
   function openModal({ title, body, footer = '', small = false, kind, onMount }) {
+    // The modal root is about to be replaced; a pending engine dialog would be
+    // removed along with it and omp would wait forever for its answer.
+    if (UI_PROMPTS.size) cancelUiPrompts();
     const ae = document.activeElement;
     S.modalOpener = S.pendingOpener && S.pendingOpener.isConnected
       ? S.pendingOpener
@@ -3520,6 +3770,8 @@
   }
 
   function closeModal() {
+    if (UI_PROMPTS.size) cancelUiPrompts();
+    if (S.modalKind === 'path') S.pathPending = null;
     $('modalRoot').textContent = '';
     $('scrim').classList.add('hidden');
     S.modal = null;
@@ -3625,13 +3877,51 @@
 
   window.addEventListener('pagehide', () => { clearTimeout(draftTimer); savePrefs(); });
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    const t = activeTab();
+    if (t && t.unread) {
+      t.unread = false;
+      renderTabs();
+    }
+    updateDocTitle();
+  });
+
   input.addEventListener('input', () => {
     const t = activeTab();
     if (t) { t.draft = input.value; saveDraft(t); }
     autosize();
+    paletteIndex = 0;
+    drawPalette();
   });
 
+  input.addEventListener('blur', () => setTimeout(hidePalette, 120));
+
   input.addEventListener('keydown', (e) => {
+    const open = paletteItems.length > 0 && !$('palette').classList.contains('hidden');
+    if (open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        paletteIndex = (paletteIndex + step + paletteItems.length) % paletteItems.length;
+        drawPalette();
+        return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); hidePalette(); return; }
+      if (e.key === 'Tab') { e.preventDefault(); insertCommand(paletteItems[paletteIndex]); return; }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const cmd = paletteItems[paletteIndex];
+        const needsArgs = !!(cmd.input && (cmd.input.hint || cmd.input.type));
+        const typed = input.value.trim();
+        // A bare "/" or a command that takes arguments only completes; running
+        // something the user has not seen yet would be a surprise.
+        if (typed === '/' || needsArgs) { insertCommand(cmd); return; }
+        insertCommand(cmd);
+        sendPrompt(!!e.altKey);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       sendPrompt(!!e.altKey);
@@ -3658,6 +3948,7 @@
       return;
     }
     if (e.key === 'Escape') {
+      if (UI_PROMPTS.size) { cancelUiPrompts(); return; }
       if (S.modal) { closeModal(); return; }
       if (S.popover) { closePopover(); return; }
       if (S.menu) { closeMenu(); return; }
@@ -3681,6 +3972,7 @@
 
   window.addEventListener('resize', autosize);
   $('attachBtn').addEventListener('click', () => $('fileInput').click());
+  $('pathBtn').addEventListener('click', openPathModal);
   $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
   input.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
@@ -3693,7 +3985,20 @@
   dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drop-target'); });
   dropZone.addEventListener('drop', (e) => {
     e.preventDefault(); dropZone.classList.remove('drop-target');
-    addFiles(e.dataTransfer?.files || []);
+    const dt = e.dataTransfer;
+    const items = dt ? [...dt.items] : [];
+    // A folder arrives as a 0-byte File; uploading that is junk, so drop it and
+    // point at the path picker while still accepting the real files in the drop.
+    let skippedFolder = false;
+    const picked = [];
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry?.();
+      if (entry && entry.isDirectory) { skippedFolder = true; continue; }
+      const file = item.kind === 'file' ? item.getAsFile() : null;
+      if (file) picked.push(file);
+    }
+    if (skippedFolder) ghost(T("Folder drop isn't supported — use Attach by path"));
+    addFiles(items.length ? picked : (dt?.files || []));
   });
 
   function updatePending() {
@@ -3943,12 +4248,7 @@
   $('conn').addEventListener('click', () => { refreshSessions(); ghost(T('Refreshing…')); });
   $('scrim').addEventListener('click', () => {
     // A dialog omp is waiting on must be answered even when dismissed: cancel it.
-    for (const [id, entry] of UI_PROMPTS) {
-      const t = activeTab();
-      if (t) t.send({ type: 'ui_response', request: { type: 'extension_ui_response', id, cancelled: true } });
-      entry.node.remove();
-    }
-    UI_PROMPTS.clear();
+    cancelUiPrompts();
     closeModal();
   });
 

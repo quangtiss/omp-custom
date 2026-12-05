@@ -13,9 +13,13 @@ echo "== install.sh syntax"
 sh -n ../../install.sh
 
 if [ "${1:-}" = "--no-e2e" ]; then exit 0; fi
+# web/ is embedded at build time: a browser test against a stale binary passes
+# the old JS and hides real regressions. Always embed the current sources first.
+echo "== build (release, embeds web/)"
+cargo build --release --quiet
 if [ ! -x target/release/omp-web ]; then
-  echo "no target/release/omp-web; skipping e2e (run cargo build --release first)"
-  exit 0
+  echo "no target/release/omp-web; skipping e2e (build failed?)"
+  exit 1
 fi
 echo "== e2e (skips when playwright is missing)"
 node tests/e2e.js

@@ -90,6 +90,8 @@ async fn main() {
     }
     let router = Router::new()
         .route("/", get(index))
+        .route("/icon.svg", get(icon_svg))
+        .route("/icon-180.png", get(icon_png))
         .route("/app.css", get(css))
         .route("/app.js", get(js))
         .route("/stream-md.js", get(stream_md))
@@ -133,6 +135,28 @@ fn web_asset(mime: &'static str, embedded: &'static str) -> Response {
 
 async fn index() -> Response {
     web_asset("text/html; charset=utf-8", include_str!("../web/index.html"))
+}
+
+async fn icon_svg() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_str!("../web/icon.svg"),
+    )
+        .into_response()
+}
+
+async fn icon_png() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        &include_bytes!("../web/icon-180.png")[..],
+    )
+        .into_response()
 }
 
 async fn css() -> Response {
@@ -614,6 +638,29 @@ async fn handle_command(
                 }
             }
         }
+        "attach_path" => {
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            match describe_local_path(v["path"].as_str().unwrap_or_default()) {
+                Ok(info) => {
+                    let _ = tx.send(json!({
+                        "type": "path_attached",
+                        "id": id,
+                        "path": info.path,
+                        "name": info.name,
+                        "size": info.size,
+                        "isDir": info.is_dir,
+                    }));
+                }
+                Err(err) => {
+                    let _ = tx.send(json!({
+                        "type": "path_attach_failed",
+                        "id": id,
+                        "code": err.code,
+                        "message": err.message,
+                    }));
+                }
+            }
+        }
         "remove_queued" => {
             if let Some(s) = session.as_mut() {
                 s.rpc(json!({
@@ -1083,6 +1130,89 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(v);
         }
     }
+}
+
+// ── attachments by local path ─────────────────────────────────────────
+
+#[derive(Debug)]
+struct LocalPathInfo {
+    path: String,
+    name: String,
+    size: u64,
+    is_dir: bool,
+}
+
+/// A stable `code` lets the UI translate the failure; `message` carries the
+/// server detail for logs and unrecognised errors.
+#[derive(Debug)]
+struct PathError {
+    code: &'static str,
+    message: String,
+}
+
+impl PathError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+// U+2028/U+2029 render as breaks in some model transcripts even though they
+// are not `\n`, so they are as unsafe in the prompt block as a real newline.
+fn has_line_break(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+}
+
+/// Metadata only: the path is a reference for omp's own tools, so this endpoint
+/// must never read or return file contents.
+fn describe_local_path(raw: &str) -> Result<LocalPathInfo, PathError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(PathError::new("empty", "path is empty"));
+    }
+    // The path lands verbatim in the prompt's attachment block; a line break
+    // there would start a fake bullet.
+    if has_line_break(trimmed) {
+        return Err(PathError::new("line_break", "path contains a line break"));
+    }
+    let expanded = if trimmed == "~" {
+        home()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let meta = std::fs::metadata(&expanded).map_err(|e| {
+        let code = match e.kind() {
+            std::io::ErrorKind::NotFound => "not_found",
+            std::io::ErrorKind::PermissionDenied => "denied",
+            _ => "unreadable",
+        };
+        PathError::new(code, format!("{trimmed}: {e}"))
+    })?;
+    // The omp child runs with the chat's cwd, which may differ from the server's;
+    // a relative path would resolve somewhere else inside the agent.
+    let resolved = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&expanded))
+            .unwrap_or(expanded)
+    };
+    let name = resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| trimmed.to_string());
+    if has_line_break(&name) {
+        return Err(PathError::new("line_break", "file name contains a line break"));
+    }
+    Ok(LocalPathInfo {
+        path: resolved.display().to_string(),
+        name,
+        size: meta.len(),
+        is_dir: meta.is_dir(),
+    })
 }
 
 // ── uploaded attachments ──────────────────────────────────────────────
@@ -1766,6 +1896,11 @@ fn held_ids(ids: &[String]) -> Vec<String> {
 const CUSTOM_VERSION_URL: &str =
     "https://raw.githubusercontent.com/quangtiss/omp-custom/main/VERSION";
 
+// The repo VERSION is the one version source (AGENTS.md). A source build has no
+// install stamp; falling back to CARGO_PKG_VERSION would report 0.1.0 and nag an
+// update on every page open.
+const REPO_VERSION: &str = include_str!("../../../VERSION");
+
 fn installed_custom_version() -> String {
     let p = home().join(".omp/agent/.omp-custom.json");
     if let Ok(text) = std::fs::read_to_string(p) {
@@ -1774,6 +1909,10 @@ fn installed_custom_version() -> String {
                 return ver.to_string();
             }
         }
+    }
+    let repo = REPO_VERSION.trim();
+    if !repo.is_empty() {
+        return repo.to_string();
     }
     env!("CARGO_PKG_VERSION").to_string()
 }
@@ -1819,6 +1958,20 @@ fn run_update(tx: &UnboundedSender<Value>) {
             .unwrap_or(false)
             || Command::new("sh")
                 .args(["-c", "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        #[cfg(windows)]
+        // There is no sh on Windows; the supported installer is install.ps1.
+        let ok = ok
+            || Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+                    ])
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
@@ -2030,7 +2183,7 @@ mod tests {
     #[test]
     fn parked_child_is_not_reaped_inside_its_grace_window() {
         // `detach` stamps the clock; a reload must have those 60 s to come back.
-        let mut session = Session {
+        let session = Session {
             id: 1,
             child: None,
             stdin: Arc::new(Mutex::new(None)),
@@ -2135,5 +2288,62 @@ mod tests {
     fn version_comparison_accepts_prefixes() {
         assert!(parse_version("v1.2.3") > parse_version("1.2.2"));
         assert_eq!(parse_version("1.2.3-beta"), parse_version("1.2.3"));
+    }
+
+    #[test]
+    fn describe_local_path_reads_file_and_folder_metadata() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-path-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("note.txt"), b"hi").unwrap();
+
+        let file = describe_local_path(&format!("  {}/note.txt  ", dir.display())).unwrap();
+        assert_eq!(file.name, "note.txt");
+        assert_eq!(file.size, 2);
+        assert!(!file.is_dir);
+
+        let folder = describe_local_path(&dir.join("folder").display().to_string()).unwrap();
+        assert_eq!(folder.name, "folder");
+        assert!(folder.is_dir);
+
+        // `~/` resolves against HOME; the home directory itself is enough to
+        // prove the expansion without touching the user's files.
+        let tilde = describe_local_path("~/").unwrap();
+        assert_eq!(Path::new(&tilde.path), home().as_path());
+        assert!(tilde.is_dir);
+
+        // The omp child runs in the chat's cwd, so a relative path must leave
+        // this endpoint absolute or the agent would resolve it elsewhere.
+        let relative = describe_local_path("Cargo.toml").unwrap();
+        assert_eq!(relative.name, "Cargo.toml");
+        assert!(Path::new(&relative.path).is_absolute());
+        assert!(relative.path.ends_with("Cargo.toml"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn describe_local_path_rejects_missing_empty_and_newline_paths() {
+        assert_eq!(describe_local_path("   ").unwrap_err().code, "empty");
+        assert_eq!(
+            describe_local_path("/tmp/fake\npath").unwrap_err().code,
+            "line_break"
+        );
+        assert_eq!(
+            describe_local_path("/tmp/fake\u{2028}path").unwrap_err().code,
+            "line_break"
+        );
+        assert_eq!(
+            describe_local_path("/definitely/not/here/omp-web.txt")
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
     }
 }

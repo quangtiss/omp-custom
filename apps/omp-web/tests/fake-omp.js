@@ -153,6 +153,11 @@ const answerPrompt = async () => {
   state.data.todoPhases[0].tasks[0].status = 'completed';
   send(state);
 
+  const editorMode = promptText.includes('editor');
+  if (editorMode) {
+    send({ type: 'extension_ui_request', id: 'ask-editor', method: 'editor', title: 'Paste the notes', prefill: '' });
+    return;
+  }
   const approveMode = promptText.includes('approve');
   if (approveMode) {
     // Real omp blocks here: no message_update, no prompt_result until the host
@@ -216,7 +221,15 @@ const answerPrompt = async () => {
     timestamp: new Date(ts).toISOString(),
     message,
   });
-  const finalText = text.join('');
+  const attachedSuffix = (() => {
+    const attached = promptText.split('\n').filter((l) => l.startsWith('- ')).join('\n');
+    return attached ? `\n\nAttached paths:\n${attached}` : '';
+  })();
+  if (attachedSuffix) {
+    send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: attachedSuffix } });
+    await sleep(60);
+  }
+  const finalText = text.join('') + attachedSuffix;
   const rows = [
     JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
     line(started, { role: 'user', content: [{ type: 'text', text: promptText || 'fake prompt' }] }),
@@ -255,6 +268,12 @@ rl.on('line', (line) => {
   // A tool approval, exactly like the real child: the turn must not finish until
   // the host answers the `select`. `fake prompt` triggers it so e2e can cover it.
   if (v.type === 'extension_ui_response') {
+    if (v.id === 'ask-editor') {
+      const value = v.cancelled === true ? '(cancelled)' : String(v.value || '');
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: `Editor got: ${value}` } });
+      setTimeout(() => send({ type: 'prompt_result' }), 60);
+      return;
+    }
     if (v.id === 'ask-approve') {
       approved = v.cancelled !== true && v.value === 'Approve';
       send({ type: 'tool_execution_start', toolCallId: 'ap', toolName: 'bash', args: { command: 'echo approved' } });
