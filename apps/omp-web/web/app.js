@@ -2375,8 +2375,19 @@
       a.rel = 'noreferrer noopener';
     });
     root.querySelectorAll('pre').forEach((pre) => {
-      if (pre.querySelector('.copy-code')) return;
+      // The button must not live inside the horizontally scrolling <pre>, or it
+      // slides out of view when a long line is scrolled. Wrap first, then pin it
+      // to the wrapper so only the code moves.
+      pre.querySelectorAll(':scope > .copy-code').forEach((n) => n.remove());
+      let wrap = pre.parentElement;
+      if (!wrap || !wrap.classList.contains('code-wrap')) {
+        wrap = document.createElement('div');
+        wrap.className = 'code-wrap';
+        pre.parentNode.insertBefore(wrap, pre);
+        wrap.appendChild(pre);
+      }
       pre.dataset.code = (pre.querySelector('code') || pre).textContent;
+      if (wrap.querySelector(':scope > .copy-code')) return;
       const b = document.createElement('button');
       b.className = 'copy-code';
       b.type = 'button';
@@ -2388,7 +2399,7 @@
         b.textContent = T('Copied');
         setTimeout(() => { b.textContent = T('Copy'); }, 1200);
       });
-      pre.appendChild(b);
+      wrap.appendChild(b);
     });
   }
 

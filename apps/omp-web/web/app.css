@@ -279,6 +279,8 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .md th { background: var(--bg2); color: var(--text); font-weight: 500; }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 15px 0; }
 .md img { max-width: 100%; border-radius: 8px; }
+.md .code-wrap { position: relative; margin: 9px 0; }
+.md .code-wrap > pre { margin: 0; }
 .copy-code { position: absolute; top: 6px; right: 6px; padding: 2px 7px; background: var(--bg2); color: var(--dim); border: 1px solid var(--border); border-radius: 5px; font-size: calc(10px * var(--font-scale)); }
 .copy-code:hover { color: var(--text); border-color: var(--border-strong); }
 

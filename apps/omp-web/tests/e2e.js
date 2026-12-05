@@ -637,6 +637,36 @@ const check = (name, ok, detail) => {
     check('assistant answers offer Copy', !!copied && /sao chép|copied/i.test(copied.label), JSON.stringify(copied));
     check('Copy puts the answer on the clipboard', !!copied && copied.text.length > 20, (copied?.text || '').slice(0, 60));
 
+    // A long code line scrolls horizontally; the copy button must stay on the
+    // visible edge instead of riding the scroll out of view.
+    const copyPinned = await page.evaluate(async () => {
+      const pre = [...document.querySelectorAll('.md pre')].find((p) => p.querySelector('code'));
+      const btn = pre?.parentElement?.querySelector(':scope > .copy-code');
+      if (!pre || !btn) return { found: false };
+      const code = pre.querySelector('code');
+      const original = code.textContent;
+      code.textContent = `const long = "${'x'.repeat(600)}";`;
+      pre.scrollLeft = pre.scrollWidth;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const button = btn.getBoundingClientRect();
+      const viewport = pre.getBoundingClientRect();
+      const out = {
+        found: true,
+        scroll: pre.scrollLeft,
+        insidePre: !!pre.querySelector('.copy-code'),
+        wrapped: pre.parentElement.classList.contains('code-wrap'),
+        buttonRight: Math.round(button.right),
+        preRight: Math.round(viewport.right),
+      };
+      code.textContent = original;
+      pre.scrollLeft = 0;
+      return out;
+    });
+    check('the code copy button stays pinned while the block scrolls',
+      copyPinned.found && copyPinned.scroll > 0 && copyPinned.wrapped && !copyPinned.insidePre
+        && Math.abs(copyPinned.buttonRight - copyPinned.preRight) <= 12,
+      JSON.stringify(copyPinned));
+
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
     await page.waitForSelector('#setTheme', { state: 'attached' });
     await page.click('[data-settings-tab="appearance"]');
