@@ -281,7 +281,9 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .md img { max-width: 100%; border-radius: 8px; }
 .md .code-wrap { position: relative; margin: 9px 0; }
 .md .code-wrap > pre { margin: 0; }
-.copy-code { position: absolute; top: 6px; right: 6px; padding: 2px 7px; background: var(--bg2); color: var(--dim); border: 1px solid var(--border); border-radius: 5px; font-size: calc(10px * var(--font-scale)); }
+.copy-code { position: absolute; top: 6px; right: 6px; padding: 2px 7px; background: var(--bg2); color: var(--dim); border: 1px solid var(--border); border-radius: 5px; font-size: calc(10px * var(--font-scale)); opacity: 0; pointer-events: none; transition: opacity .12s; }
+.code-wrap:hover > .copy-code, .code-wrap:focus-within > .copy-code, .copy-code:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .copy-code { opacity: 1; pointer-events: auto; } }
 .copy-code:hover { color: var(--text); border-color: var(--border-strong); }
 
 /* Activity rows stay one line while running; open only on demand. */

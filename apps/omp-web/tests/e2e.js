@@ -667,6 +667,21 @@ const check = (name, ok, detail) => {
         && Math.abs(copyPinned.buttonRight - copyPinned.preRight) <= 12,
       JSON.stringify(copyPinned));
 
+    // The button must not sit on the code until the reader is on the block.
+    await page.mouse.move(4, 4);
+    await page.waitForTimeout(200);
+    const idleOpacity = await page.evaluate(
+      () => getComputedStyle(document.querySelector('.code-wrap > .copy-code')).opacity,
+    );
+    await page.hover('.md .code-wrap');
+    await page.waitForTimeout(200);
+    const hoverOpacity = await page.evaluate(
+      () => getComputedStyle(document.querySelector('.code-wrap > .copy-code')).opacity,
+    );
+    check('the code copy button only appears on hover',
+      idleOpacity === '0' && hoverOpacity === '1',
+      JSON.stringify({ idle: idleOpacity, hover: hoverOpacity }));
+
     await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
     await page.waitForSelector('#setTheme', { state: 'attached' });
     await page.click('[data-settings-tab="appearance"]');
