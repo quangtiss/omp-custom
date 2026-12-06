@@ -114,11 +114,16 @@ update_web() {
   ( cd "$WEB_APP" && cargo build --release --quiet )
   # A stale binary only takes effect after the server restarts; do it here so the
   # user does not have to remember. A running instance is discovered by the wrapper.
-  if command -v omp-web >/dev/null 2>&1; then
+  if [ "$restart_instances" = 1 ] && command -v omp-web >/dev/null 2>&1; then
     # Restart each running instance in place so the port, token and launch folder
     # the user already has keep working. The state file records the folder, and
     # --no-open avoids spawning a second browser tab for a build the page asked for.
     state_dir="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
+    # A restart kills the omp child of every open chat, so say so before doing it.
+    busy_count=$(pgrep -fl 'omp --mode rpc' 2>/dev/null | wc -l | tr -d ' ')
+    if [ "${busy_count:-0}" != 0 ]; then
+      say "Có $busy_count phiên omp đang mở — khởi động lại omp-web sẽ dừng chúng (dùng --no-restart để giữ nguyên)."
+    fi
     say "Đang khởi động lại omp-web…"
     for f in "$state_dir"/*.state; do
       [ -f "$f" ] || continue
@@ -175,9 +180,11 @@ check_all() {
 target=""
 check_only=0
 # Flags may come in any order: the web bridge calls `web --quiet`.
+restart_instances=1
 for arg in "$@"; do
   case "$arg" in
     --quiet|-q) QUIET=1 ;;
+    --no-restart) restart_instances=0 ;;
     --check|check) check_only=1 ;;
     -h|--help) ;;
     custom|web|engine|all) target="$arg" ;;
@@ -201,6 +208,7 @@ Dùng: omp-custom-update [custom|web|engine|all|--check|--quiet]
   all              web, engine, rồi custom
   --check          báo từng tầng có bản mới hay không (exit 10 nếu có)
   --quiet          chỉ in lỗi
+  --no-restart     với "web": chỉ build, không khởi động lại instance đang chạy
 
 Biến môi trường:
   OMP_AGENT_DIR   thư mục agent (~/.omp/agent)
