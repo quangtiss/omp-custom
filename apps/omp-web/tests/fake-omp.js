@@ -353,6 +353,13 @@ rl.on('line', (line) => {
     case 'abort':
       send({ type: 'prompt_result' });
       break;
+    case 'update_check':
+      send({ type: 'update', current: '0.2.4', latest: '0.2.5', available: true, engine: '19.4.4' });
+      break;
+    case 'update_run':
+      // The bridge answers with update_result; the fake never updates anything.
+      send({ type: 'update_result', layer: v.layer || 'custom', ok: true, detail: '' });
+      break;
     default:
       if (v.id) send({ type: 'response', id: v.id, command: v.type, success: true, data: {} });
       break;

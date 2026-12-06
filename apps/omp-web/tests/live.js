@@ -234,6 +234,59 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     check('Enter on a failed spawn retries instead of hanging', /thử lại|retry/i.test(still.hint || ''), JSON.stringify(still));
     check('no page errors on the failed spawn', errors4.length === 0, errors4.join('; '));
     await bad.close();
+
+    /* 5. A child that exits right after `ready` (a refused resume: the session
+          header is corrupt) must say why and offer a fresh chat, not strand the
+          tab on "omp exited". */
+    const refused = await boot({ OMP_BIN: path.join(ROOT, 'tests/fake-omp-exit.js') }, '/tmp');
+    servers.push(refused.srv);
+    const dead = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    const errors5 = watchErrors(dead);
+    await dead.goto(refused.url);
+    await dead.waitForSelector('#input', { timeout: 15000 });
+    await dead.waitForSelector('.notice', { timeout: 15000 }).catch(() => {});
+    const deadState = await dead.evaluate(() => ({
+      notice: document.querySelector('.notice')?.textContent || '',
+      retry: !!document.querySelector('.notice-retry'),
+    }));
+    check('a refused resume explains the real reason',
+      /Cannot resume session/.test(deadState.notice), JSON.stringify(deadState));
+    check('a dead child offers a fresh chat', deadState.retry, JSON.stringify(deadState));
+    await dead.evaluate(() => document.querySelector('.notice-retry')?.click());
+    await dead.waitForTimeout(800);
+    const recovered = await dead.evaluate(() => ({
+      tabs: document.querySelectorAll('.tab').length,
+      notices: document.querySelectorAll('.notice').length,
+    }));
+    // The replacement child is the same failing stub, so its own notice is
+    // expected; what matters is a fresh tab opened next to the dead one.
+    check('the retry button starts a clean tab',
+      recovered.tabs >= 2, JSON.stringify(recovered));
+    check('no page errors on the refused resume', errors5.length === 0, errors5.join('; '));
+    await dead.close();
+
+    /* 6. A damaged session file (header record lost) is refused before a child
+          is spawned, with the reason and a way out. */
+    const corrupt = path.join(SESSION_DIR, 'corrupt-session.jsonl');
+    fs.writeFileSync(corrupt, `${JSON.stringify({ type: 'custom', customType: 'session_exit' })}\n`);
+    const c = await boot({}, '/tmp');
+    servers.push(c.srv);
+    const broken = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    const errors6 = watchErrors(broken);
+    await broken.addInitScript((p) => {
+      localStorage.setItem('omp-web-tabs-v1', JSON.stringify({ paths: [p], active: p }));
+    }, corrupt);
+    await broken.goto(c.url);
+    await broken.waitForSelector('.notice', { timeout: 15000 }).catch(() => {});
+    const brokenState = await broken.evaluate(() => ({
+      notice: document.querySelector('.notice')?.textContent || '',
+      retry: !!document.querySelector('.notice-retry'),
+    }));
+    check('a corrupt session is refused with its reason',
+      /header/.test(brokenState.notice), JSON.stringify(brokenState));
+    check('a corrupt session offers a fresh chat', brokenState.retry, JSON.stringify(brokenState));
+    check('no page errors on the corrupt session', errors6.length === 0, errors6.join('; '));
+    await broken.close();
   } finally {
     await browser.close();
     for (const s of servers) s.kill('SIGTERM');

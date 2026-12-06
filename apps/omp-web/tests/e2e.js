@@ -861,6 +861,18 @@ const check = (name, ok, detail) => {
 
     fs.rmSync(attachRoot, { recursive: true, force: true });
 
+    // Updates are three independent layers, each with its own action.
+    await page.evaluate(() => document.getElementById('updateBadge').click());
+    await page.waitForSelector('#modalRoot [data-update-run]', { timeout: 8000 });
+    const updateRows = await page.evaluate(() => ({
+      title: document.querySelector('#modalRoot h2')?.textContent,
+      layers: [...document.querySelectorAll('#modalRoot [data-update-layer]')].map((b) => b.dataset.updateLayer),
+    }));
+    check('the update dialog lists custom, web and engine separately',
+      updateRows.title === 'Cập nhật' && ['custom', 'web', 'engine'].every((l) => updateRows.layers.includes(l)),
+      JSON.stringify(updateRows));
+    await page.keyboard.press('Escape');
+
     await page.evaluate(() => document.getElementById('newBtn').click());
     await page.waitForTimeout(400);
     await page.fill('#input', 'long many tools please');

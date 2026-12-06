@@ -1088,12 +1088,20 @@
           if (v.available) ghost(T('Update available: v{0}', {0: v.latest}));
           if (S.modalKind === 'update') renderUpdateModal();
           break;
-        case 'update_result':
+        case 'update_result': {
           closeModal();
-          // The page is served by the running server; a reload would load the
-          // same embedded assets. The new binary only takes over after a restart.
-          ghost(v.ok ? T('Updated — restart omp-web to use the new version') : T('Update failed'));
+          const layer = String(v.layer || '');
+          if (v.ok) {
+            // custom/engine take effect at the next omp start; a web rebuild is
+            // restarted by the updater itself.
+            ghost(layer === 'web' || layer === 'all'
+              ? T('Updated — omp-web was restarted')
+              : T('Updated — restart omp to use the new version'));
+          } else {
+            ghost(`${T('Update failed')}${v.detail ? `: ${v.detail}` : ''}`);
+          }
           break;
+        }
         case 'dirs':
           S.dirs = v;
           renderFolderList();
@@ -1111,15 +1119,33 @@
           if (hit) closeTab(hit.id, true);
           renderSessions();
           break;
-        case 'eof':
+        case 'unresumable': {
+          // The file cannot be resumed at all; keep the tab but make the way out
+          // obvious, and name the reason instead of the generic exit notice.
+          this.ready = false;
+          this.offline = true;
+          this.addMsg({ role: 'notice', text: String(v.message || T('This session cannot be resumed.')), retry: true });
+          renderAll();
+          break;
+        }
+        case 'eof': {
           this.offline = true;
           this.ready = false;
           this.busy = false;
           this.closeText();
           this.finishTools();
-          this.addMsg({ role: 'notice', text: T('omp exited — start a new chat.') });
+          // A refused resume (corrupt header, missing model) exits in
+          // milliseconds; the bridge now forwards why, so say it and offer a way
+          // forward instead of stranding the tab on a dead composer.
+          const reason = String(v.reason || '').trim();
+          this.addMsg({
+            role: 'notice',
+            text: reason ? T('omp exited: {0}', { 0: reason }) : T('omp exited — start a new chat.'),
+            retry: true,
+          });
           renderAll();
           break;
+        }
         case 'error':
           this.addMsg({ role: 'notice', text: v.message || 'omp error' });
           // A spawn failure never sends `ready`; without this the composer stays
@@ -2106,6 +2132,16 @@
     const n = document.createElement('div');
     n.className = 'notice';
     n.textContent = m.text || '';
+    // A dead child (refused resume, crash) leaves the tab unusable; one click
+    // starts a fresh chat in the same folder instead of reloading the page.
+    if (m.retry) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn notice-retry';
+      b.textContent = T('Start a new chat');
+      b.addEventListener('click', () => { createTab({ cwd: m.cwd || activeTab()?.cwd || '' }); });
+      n.appendChild(b);
+    }
     return n;
   }
 
@@ -3748,31 +3784,46 @@
   function openUpdateModal() {
     S.modalKind = 'update';
     S.update = S.update || null;
-    const u = S.update;
     openModal({
-      title: 'Update omp-custom',
+      title: 'Updates',
       kind: 'update',
       small: true,
       body: `<div id="updateBody">${renderUpdateBody()}</div>`,
-      footer: `<button class="btn" id="updateClose">Close</button><button class="btn" id="updateCheck">Check again</button>${u && u.available ? '<button class="btn primary" id="updateRun">Update now</button>' : ''}`,
+      footer: `<button class="btn" id="updateClose">Close</button><button class="btn" id="updateCheck">Check again</button>`,
       onMount: () => {
         $('updateClose').onclick = closeModal;
         $('updateCheck').onclick = () => { checkUpdates(); setTimeout(renderUpdateModal, 600); };
-        if ($('updateRun')) $('updateRun').onclick = () => {
-          if (!confirm('Run the omp-custom updater now?')) return;
-          const t = activeTab() || S.tabs[0];
-          if (t) t.send({ type: 'update_run' });
-          closeModal();
-          ghost(T('Updating…'));
-        };
+        for (const b of document.querySelectorAll('#modalRoot [data-update-run]')) {
+          b.onclick = () => runUpdateLayer(b.dataset.updateRun, b.dataset.updateLabel);
+        }
       },
     });
   }
 
+  function runUpdateLayer(layer, label) {
+    if (!confirm(T('Run the {0} update now?', { 0: label }))) return;
+    const t = activeTab() || S.tabs[0];
+    const sent = t ? t.send({ type: 'update_run', layer }) : false;
+    closeModal();
+    ghost(sent === false ? T('Connection lost') : T('Updating…'));
+  }
+
+  // Each layer is listed on its own line: they are updated independently, and a
+  // web rebuild restarts this server while custom/engine wait for the next start.
   function renderUpdateBody() {
     const u = S.update;
     if (!u) return `<p class="muted">${T('Not checked yet.')}</p>`;
-    return `<p>${T('Installed')}: <strong>${esc(u.current || '—')}</strong></p><p>${T('Latest')}: <strong>${esc(u.latest || '—')}</strong></p><p class="muted">${u.available ? T('A new version is available.') : T('You are on the latest version.')}</p>`;
+    // The row always lists the layer; the action appears only when that layer
+    // has something newer, so "check" never offers a pointless update.
+    const row = (name, state, layer, label, showAction) => `<div class="update-row" data-update-layer="${esc(layer)}"><div class="grow"><strong>${esc(name)}</strong><div class="muted">${state}</div></div>${showAction ? `<button class="btn" type="button" data-update-run="${esc(layer)}" data-update-label="${esc(label)}">${T('Update')}</button>` : ''}</div>`;
+    const custom = u.available
+      ? T('A new version is available: {0}', { 0: `${u.current || '—'} → ${u.latest}` })
+      : T('You are on the latest version ({0}).', { 0: u.current || '—' });
+    return [
+      row(T('omp-custom'), custom, 'custom', T('omp-custom'), !!u.available),
+      row(T('Web UI'), T('Rebuilds the omp-web binary and restarts it'), 'web', T('Web UI'), true),
+      row(T('omp engine'), u.engine ? T('Installed {0}', { 0: u.engine }) : T('Not found'), 'engine', T('omp engine'), true),
+    ].join('');
   }
 
   function renderUpdateModal() {

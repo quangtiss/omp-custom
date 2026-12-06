@@ -66,16 +66,27 @@ Bind chỉ loopback; URL có token. Chi tiết tính năng và shortcut:
 
 ## Cập nhật
 
-Một version chung cho cả repo (`VERSION`). Mỗi lần cài, `install.sh` ghi `~/.omp/agent/.omp-custom.json` để CLI và web biết bản đang dùng.
+Một version chung cho cả repo (`VERSION`). Mỗi lần cài, `install.sh`/`install.ps1` ghi `~/.omp/agent/.omp-custom.json` để CLI và web biết bản đang dùng.
+
+Ba tầng cập nhật, ba chủ sở hữu khác nhau — không tầng nào tự đè tầng kia:
+
+| Tầng | Là gì | Lệnh |
+| --- | --- | --- |
+| `custom` | repo này: config, extensions, skills, source web | `omp-custom-update` |
+| `web` | binary server `omp-web` build từ checkout | `omp-custom-update web` (build lại rồi restart instance đang chạy) |
+| `engine` | omp thượng nguồn | `omp update` (hoặc `omp-custom-update engine`) |
 
 ```sh
-omp-custom-update          # cập nhật config + extension + source web
-omp-custom-update --check  # chỉ kiểm tra, exit 10 nếu có bản mới
+omp-custom-update --check   # báo cả ba tầng; exit 10 nếu có bản mới
+omp-custom-update web       # build lại omp-web, restart các instance
+omp-custom-update all       # web -> engine -> custom
 ```
 
-- **CLI**: extension `update-check.ts` kiểm tra tối đa 12 giờ/lần; có bản mới thì báo trong omp kèm gợi ý gõ `/update`. `/update` chạy `omp-custom-update` và nhắc khởi động lại.
-- **Web UI**: kiểm tra `VERSION` khi mở; có bản mới thì hiện pill cập nhật, bấm để xem/chạy updater.
+- **CLI**: extension `update-check.ts` kiểm tra `VERSION` tối đa 12 giờ/lần; `/update` chạy updater custom.
+- **Web UI**: pill khi mở; modal liệt kê đúng ba dòng, mỗi dòng một nút.
 - Tắt kiểm tra: `OMP_CUSTOM_NO_UPDATE_CHECK=1`.
+
+`omp-custom-update web` coi binary là cũ khi có file trong `apps/omp-web/src` hoặc `web/` mới hơn binary; `--check` dựa vào đó.
 
 ## Sau khi cài
 

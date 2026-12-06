@@ -281,6 +281,11 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .md img { max-width: 100%; border-radius: 8px; }
 .md .code-wrap { position: relative; margin: 9px 0; }
 .md .code-wrap > pre { margin: 0; }
+.update-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border-muted); }
+.update-row:last-child { border-bottom: 0; }
+.update-row .grow { min-width: 0; }
+.update-row .btn { flex: 0 0 auto; }
+.notice-retry { margin-left: 10px; }
 .copy-code { position: absolute; top: 6px; right: 6px; padding: 2px 7px; background: var(--bg2); color: var(--dim); border: 1px solid var(--border); border-radius: 5px; font-size: calc(10px * var(--font-scale)); opacity: 0; pointer-events: none; transition: opacity .12s; }
 .code-wrap:hover > .copy-code, .code-wrap:focus-within > .copy-code, .copy-code:focus-visible { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .copy-code { opacity: 1; pointer-events: auto; } }

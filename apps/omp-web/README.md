@@ -93,6 +93,23 @@ object there; no UI code changes are needed.
 Browser-reserved shortcuts such as Cmd+T cannot be captured by a page, so the
 web build uses Alt.
 
+## Updates
+
+Three layers, each updated on its own train; they never overwrite each other:
+
+| Layer | What it is | Command |
+| --- | --- | --- |
+| `omp-custom` | this repo: config, extensions, skills, web sources | `omp-custom-update` |
+| `web` | the `omp-web` server binary built from this checkout | `omp-custom-update web` (rebuilds, then restarts a running instance) |
+| `engine` | upstream omp itself | `omp update` |
+
+`omp-custom-update --check` reports all three; `omp-custom-update all` runs web,
+engine, then custom. The web pill opens the same three rows with one button each.
+
+A server build is stale when any file under `apps/omp-web/src` or `web/` is newer
+than the binary, so a source checkout is what "update web" fixes; a shipped
+binary elsewhere only changes with `omp-custom-update all`.
+
 ## Limits
 
 - Browser tabs each keep their own omp child; closing the tab kills it.

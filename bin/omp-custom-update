@@ -1,13 +1,31 @@
 #!/usr/bin/env sh
-# Update omp-custom: config, extensions/skills, and the web UI source.
-#   omp-custom-update           update now
-#   omp-custom-update --check   report whether a newer version exists
-#   omp-custom-update --quiet   update without the extra chatter
+# Update omp-custom, the pieces it owns, or the omp engine underneath.
+#
+#   omp-custom-update                 custom: config, extensions, skills (default)
+#   omp-custom-update web             rebuild the omp-web binary and restart it
+#   omp-custom-update engine          update the omp engine itself
+#   omp-custom-update all             web, then engine, then custom
+#   omp-custom-update --check         report every layer that has an update
+#   omp-custom-update --quiet         fewer messages (used by the web UI)
+#
+# Layers stay separate because they have separate owners and release trains:
+#   custom  this repo's VERSION (config/extensions/skills/web sources)
+#   web     the omp-web server binary compiled from this repo
+#   engine  upstream omp, updated with `omp update`
 set -eu
 
 RAW="https://raw.githubusercontent.com/quangtiss/omp-custom/main"
 AGENT_DIR="${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}"
 STAMP="$AGENT_DIR/.omp-custom.json"
+WEB_APP="${OMP_WEB_DIR:-$HOME/Projects/omp-custom/apps/omp-web}"
+QUIET=0
+
+say() {
+  [ "$QUIET" = 1 ] || printf '%s\n' "$*"
+}
+err() {
+  printf '%s\n' "$*" >&2
+}
 
 installed_version() {
   [ -f "$STAMP" ] || return 0
@@ -20,9 +38,13 @@ fetch() {
   elif command -v wget >/dev/null 2>&1; then
     wget -qO- "$1"
   else
-    echo "Cần curl hoặc wget." >&2
+    err "Cần curl hoặc wget."
     return 1
   fi
+}
+
+latest_version() {
+  fetch "$RAW/VERSION" 2>/dev/null | tr -d '[:space:]'
 }
 
 newer() {
@@ -39,31 +61,162 @@ newer() {
   }'
 }
 
-case "${1:-}" in
-  --check)
-    cur="$(installed_version)"
-    latest="$(fetch "$RAW/VERSION" 2>/dev/null | tr -d '[:space:]')"
-    [ -n "$latest" ] || { echo "Không kiểm tra được bản mới (offline?)." >&2; exit 1; }
+engine_version() {
+  command -v omp >/dev/null 2>&1 || return 0
+  omp --version 2>/dev/null | sed -n 's#^omp/##p' | head -n 1
+}
+
+# The wrapper picks a source build when one exists; that binary is what serves
+# the page, so its freshness is what "web" means.
+web_binary() {
+  if [ -n "${OMP_WEB_BIN:-}" ] && [ -x "$OMP_WEB_BIN" ]; then
+    printf '%s\n' "$OMP_WEB_BIN"
+    return 0
+  fi
+  if [ -x "$HOME/.local/bin/omp-web-server" ]; then
+    printf '%s\n' "$HOME/.local/bin/omp-web-server"
+    return 0
+  fi
+  if [ -x "$WEB_APP/target/release/omp-web" ]; then
+    printf '%s\n' "$WEB_APP/target/release/omp-web"
+    return 0
+  fi
+  return 0
+}
+
+# A source build is stale when any source file is newer than the binary.
+web_stale() {
+  bin=$(web_binary)
+  [ -n "$bin" ] || { echo missing; return 0; }
+  [ -d "$WEB_APP" ] || { echo current; return 0; }
+  if [ -n "$(find "$WEB_APP/src" "$WEB_APP/web" -newer "$bin" -type f -print -quit 2>/dev/null)" ]; then
+    echo stale
+  else
+    echo current
+  fi
+}
+
+update_custom() {
+  say "Đang cập nhật omp-custom (config, extensions, skills)…"
+  fetch "$RAW/install.sh" | sh
+}
+
+update_web() {
+  if [ ! -d "$WEB_APP" ]; then
+    err "Không thấy $WEB_APP; đặt OMP_WEB_DIR trỏ tới apps/omp-web."
+    return 1
+  fi
+  if ! command -v cargo >/dev/null 2>&1; then
+    err "Thiếu cargo — cài Rust (https://rustup.rs) rồi chạy lại: omp-custom-update web"
+    return 1
+  fi
+  say "Đang build lại omp-web…"
+  ( cd "$WEB_APP" && cargo build --release --quiet )
+  # A stale binary only takes effect after the server restarts; do it here so the
+  # user does not have to remember. A running instance is discovered by the wrapper.
+  if command -v omp-web >/dev/null 2>&1; then
+    # Restart each running instance in place so the port, token and launch folder
+    # the user already has keep working. The state file records the folder, and
+    # --no-open avoids spawning a second browser tab for a build the page asked for.
+    state_dir="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
+    say "Đang khởi động lại omp-web…"
+    for f in "$state_dir"/*.state; do
+      [ -f "$f" ] || continue
+      port=$(basename "$f" .state)
+      saved_cwd=$(sed -n 's/^cwd=//p' "$f" | head -n 1)
+      [ -n "$saved_cwd" ] || saved_cwd="$PWD"
+      omp-web stop "$port" >/dev/null 2>&1 || true
+      omp-web start --port "$port" --cwd "$saved_cwd" --no-open >/dev/null 2>&1 || true
+    done
+  fi
+  say "omp-web đã build lại."
+}
+
+update_engine() {
+  if ! command -v omp >/dev/null 2>&1; then
+    err "Không thấy lệnh omp trong PATH."
+    return 1
+  fi
+  say "Đang cập nhật engine omp…"
+  omp update
+}
+
+check_all() {
+  cur="$(installed_version)"
+  latest="$(latest_version)"
+  status=0
+
+  if [ -n "$latest" ]; then
     if [ -z "$cur" ]; then
-      echo "Chưa có stamp cài đặt; bản mới trên main: $latest"
-      exit 0
+      echo "custom: chưa có stamp cài đặt; bản mới trên main: $latest"
+      status=10
+    elif newer "$latest" "$cur"; then
+      echo "custom: có bản mới $latest (đang dùng $cur)"
+      status=10
+    else
+      echo "custom: mới nhất ($cur)"
     fi
-    if newer "$latest" "$cur"; then
-      echo "Có bản mới: $latest (đang dùng $cur)"
-      echo "Chạy: omp-custom-update"
-      exit 10
-    fi
-    echo "Đã là bản mới nhất: $cur"
-    ;;
-  --quiet|"")
-    fetch "$RAW/install.sh" | sh
-    ;;
+  else
+    echo "custom: không kiểm tra được (offline?)"
+  fi
+
+  case "$(web_stale)" in
+    stale) echo "web: binary cũ hơn source — chạy: omp-custom-update web"; status=10 ;;
+    missing) echo "web: chưa build — chạy: omp-custom-update web" ;;
+    *) echo "web: khớp source" ;;
+  esac
+
+  eng="$(engine_version)"
+  echo "engine: omp ${eng:-chưa cài} (kiểm tra bản mới: omp update --check)"
+
+  return "$status"
+}
+
+target=""
+check_only=0
+# Flags may come in any order: the web bridge calls `web --quiet`.
+for arg in "$@"; do
+  case "$arg" in
+    --quiet|-q) QUIET=1 ;;
+    --check|check) check_only=1 ;;
+    -h|--help) ;;
+    custom|web|engine|all) target="$arg" ;;
+    *)
+      err "Tham số không hợp lệ: $arg"
+      err "Dùng: omp-custom-update [custom|web|engine|all|--check]"
+      exit 2
+      ;;
+  esac
+done
+if [ "$check_only" = 1 ]; then check_all; exit $?; fi
+[ -n "$target" ] || target=custom
+case "${1:-}" in
   -h|--help)
-    echo "Dùng: omp-custom-update [--check|--quiet]"
+    cat <<'EOF'
+Dùng: omp-custom-update [custom|web|engine|all|--check|--quiet]
+
+  (không tham số)  cập nhật omp-custom: config, extensions, skills
+  web              build lại binary omp-web rồi khởi động lại instance đang chạy
+  engine           cập nhật engine omp bằng `omp update`
+  all              web, engine, rồi custom
+  --check          báo từng tầng có bản mới hay không (exit 10 nếu có)
+  --quiet          chỉ in lỗi
+
+Biến môi trường:
+  OMP_AGENT_DIR   thư mục agent (~/.omp/agent)
+  OMP_WEB_DIR     checkout apps/omp-web (~/Projects/omp-custom/apps/omp-web)
+  OMP_WEB_BIN     binary omp-web đang dùng
+EOF
     ;;
-  *)
-    echo "Tham số không hợp lệ: $1" >&2
-    echo "Dùng: omp-custom-update [--check|--quiet]" >&2
-    exit 2
+esac
+
+case "$target" in
+  custom) update_custom ;;
+  web) update_web ;;
+  engine) update_engine ;;
+  all)
+    update_web
+    update_engine
+    update_custom
     ;;
 esac

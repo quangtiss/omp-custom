@@ -424,6 +424,18 @@ async fn handle_command(
                 drop(s);
             }
             let p = PathBuf::from(path);
+            // A file whose header is missing cannot be resumed by omp at all;
+            // say so and offer a fresh chat instead of a bare "omp exited".
+            if !has_session_header(&p) {
+                let _ = tx.send(json!({
+                    "type": "unresumable",
+                    "path": path,
+                    "message": json!(format!(
+                        "Session này bị hỏng phần header (thiếu record \"session\") nên omp không resume được: {path}"
+                    )),
+                }));
+                return;
+            }
             let owner_key = session_owner_key(&p);
             // Reserve the lease now: the awaits below give a second socket a
             // window to pass the same check and spawn a duplicate agent on this
@@ -731,7 +743,7 @@ async fn handle_command(
             }
         }
         "update_check" => check_update(tx),
-        "update_run" => run_update(tx),
+        "update_run" => run_update(v["layer"].as_str().unwrap_or_default(), tx),
         _ => {}
     }
 }
@@ -834,6 +846,8 @@ struct Session {
     title: String,
     busy: bool,
     ended: bool,
+    // Last stderr lines of the child, so a refused resume can say why.
+    exit_reason: Arc<Mutex<String>>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
     conn: u64,
     owner_key: Option<String>,
@@ -959,7 +973,10 @@ fn spawn_session(
         .current_dir(if cwd.is_empty() { "/" } else { cwd })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        // A refused resume (a corrupt session header, a missing model) exits in
+        // milliseconds and explains itself only on stderr. Swallowing that left the
+        // page with a bare "omp exited"; keep the last lines to report.
+        .stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawn {bin} in {}: {e}", if cwd.is_empty() { "/" } else { cwd }))?;
@@ -968,6 +985,24 @@ fn spawn_session(
         let _ = child.wait();
         return Err("omp stdout unavailable".into());
     };
+    let err = child.stderr.take();
+    let reason: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    if let Some(pipe) = err {
+        let reason = reason.clone();
+        thread::spawn(move || {
+            let mut buf = String::new();
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                // Keep the tail only: a stack trace's useful line is near the end.
+                buf.push_str(&line);
+                buf.push('\n');
+                if buf.len() > 4000 {
+                    let cut = buf.len() - 4000;
+                    buf.drain(..cut);
+                }
+            }
+            *reason.lock().unwrap() = buf;
+        });
+    }
     let handle = child.stdin.take();
     let stdin = Arc::new(Mutex::new(handle));
     let id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
@@ -997,6 +1032,7 @@ fn spawn_session(
         sink,
         buffer,
         last_attached: Arc::new(Mutex::new(Instant::now())),
+        exit_reason: reason,
         cwd: if cwd.is_empty() { "/".into() } else { cwd.to_string() },
         path: resume.map(str::to_string),
         title: String::new(),
@@ -1036,7 +1072,10 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
     if v["type"] == "__eof" {
         session.ended = true;
         session.busy = false;
-        let _ = tx.send(json!({"type": "eof"}));
+        // Give the stderr reader a beat to drain before the page asks why.
+        std::thread::sleep(Duration::from_millis(60));
+        let raw = session.exit_reason.lock().unwrap().clone();
+        let _ = tx.send(json!({"type": "eof", "reason": summarize_exit(&raw)}));
         return;
     }
     match v["type"].as_str().unwrap_or_default() {
@@ -1154,6 +1193,25 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(v);
         }
     }
+}
+
+// A refused resume prints a stack trace whose last `error:` line is the useful
+// one; a crash without context keeps its last non-empty stderr line instead.
+fn summarize_exit(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let pick = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("error:") || l.contains("Error:"))
+        .or_else(|| lines.last());
+    let Some(line) = pick else { return String::new() };
+    let text = line.trim().trim_start_matches("error:").trim();
+    let text = text.split("\n").next().unwrap_or(text);
+    text.chars().take(300).collect()
 }
 
 // ── attachments by local path ─────────────────────────────────────────
@@ -1875,6 +1933,13 @@ fn trash_session(path: &Path) -> std::io::Result<()> {
     std::fs::rename(path, target)
 }
 
+// A session file is resumable only when its head carries a `session` record;
+// omp refuses the rest with a stack trace. Check here so the page can explain
+// it before spawning a process that exits in milliseconds.
+fn has_session_header(path: &Path) -> bool {
+    read_record(path, "session").is_some()
+}
+
 fn session_id(path: &Path) -> String {
     read_record(path, "session")
         .and_then(|v| v["id"].as_str().map(str::to_string))
@@ -1963,32 +2028,59 @@ fn check_update(tx: &UnboundedSender<Value>) {
             .as_deref()
             .and_then(|l| Some(parse_version(l)? > parse_version(&current)?))
             .unwrap_or(false);
+        // The engine ships on its own train; report it rather than pretend one
+        // VERSION covers both.
+        let engine = Command::new("omp")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().trim_start_matches("omp/").to_string())
+            .filter(|s| !s.is_empty());
         let _ = tx.send(json!({
             "type": "update",
             "current": current,
             "latest": latest,
             "available": available,
+            "engine": engine,
         }));
     });
 }
 
-fn run_update(tx: &UnboundedSender<Value>) {
+// Three independent layers, three different owners:
+//   custom — this repo's config/extensions/skills (VERSION stamp)
+//   engine — upstream omp itself (`omp update`)
+//   web    — the omp-web binary, rebuilt from the checkout when the installer
+//            shipped sources (the default here)
+// Keeping them apart means the web UI can never drag a custom update across an
+// engine regression, or vice versa.
+fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
+    let layer = layer.to_string();
     let tx = tx.clone();
     tokio::task::spawn_blocking(move || {
-        let ok = Command::new("omp-custom-update")
-            .arg("--quiet")
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-            || Command::new("sh")
-                .args(["-c", "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+        #[cfg(not(windows))]
+        let out = match layer.as_str() {
+            "engine" => Command::new("omp").arg("update").output(),
+            "web" => Command::new("omp-custom-update").args(["web", "--quiet"]).output(),
+            "all" => Command::new("omp-custom-update").args(["all", "--quiet"]).output(),
+            _ => Command::new("omp-custom-update").arg("--quiet").output(),
+        };
+        // Windows has no sh updater: the custom layer installs through
+        // install.ps1, and the web layer is a cargo build of the same checkout.
         #[cfg(windows)]
-        // There is no sh on Windows; the supported installer is install.ps1.
-        let ok = ok
-            || Command::new("powershell")
+        let out = {
+            let web = || {
+                let dir = std::env::var("OMP_WEB_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| home().join("Projects/omp-custom/apps/omp-web"));
+                Command::new("cargo")
+                    .args(["build", "--release", "--quiet"])
+                    .current_dir(dir)
+                    .output()
+            };
+            let custom = || {
+                Command::new("powershell")
                     .args([
                         "-NoProfile",
                         "-ExecutionPolicy",
@@ -1996,10 +2088,26 @@ fn run_update(tx: &UnboundedSender<Value>) {
                         "-Command",
                         "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
                     ])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-        let _ = tx.send(json!({"type": "update_result", "ok": ok}));
+                    .output()
+            };
+            match layer.as_str() {
+                "engine" => Command::new("omp").arg("update").output(),
+                "web" => web(),
+                "all" => web().and_then(|_| custom()),
+                _ => custom(),
+            }
+        };
+        let (ok, detail) = match out {
+            Ok(o) => {
+                let mut text = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                if text.is_empty() {
+                    text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                }
+                (o.status.success(), text.chars().take(400).collect::<String>())
+            }
+            Err(e) => (false, e.to_string()),
+        };
+        let _ = tx.send(json!({"type": "update_result", "layer": layer, "ok": ok, "detail": detail}));
     });
 }
 
@@ -2214,6 +2322,7 @@ mod tests {
             sink: Arc::new(Mutex::new(None)),
             buffer: Arc::new(Mutex::new(VecDeque::new())),
             last_attached: Arc::new(Mutex::new(Instant::now())),
+            exit_reason: Arc::new(Mutex::new(String::new())),
             cwd: "/".into(),
             path: None,
             title: String::new(),
@@ -2295,6 +2404,7 @@ mod tests {
             sink: Arc::new(Mutex::new(None)),
             buffer: Arc::new(Mutex::new(VecDeque::new())),
             last_attached: Arc::new(Mutex::new(Instant::now())),
+            exit_reason: Arc::new(Mutex::new(String::new())),
             cwd: "/".into(),
             path: None,
             title: String::new(),
@@ -2350,6 +2460,44 @@ mod tests {
         assert!(relative.path.ends_with("Cargo.toml"));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_session_with_its_header_record_is_resumable() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-header-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.jsonl");
+        let bad = dir.join("bad.jsonl");
+        std::fs::write(&good, "{\"type\":\"title\",\"title\":\"t\"}\n{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/tmp\"}\n").unwrap();
+        // What a killed writer leaves behind: only the exit record.
+        std::fs::write(&bad, "{\"type\":\"custom\",\"customType\":\"session_exit\"}\n").unwrap();
+        assert!(has_session_header(&good));
+        assert!(!has_session_header(&bad));
+        assert!(!has_session_header(&dir.join("missing.jsonl")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn summarize_exit_keeps_the_last_error_line() {
+        let refused = "1909 |     this.#V = undefined;\n\
+             at open (cli.js:3320:16)\n\
+             error: Cannot resume session \"/x.jsonl\": the session header is missing or malformed. The file was not modified.\n\
+             at #st (cli.js:1914:22)\n\
+             at open (cli.js:3320:16)";
+        let out = summarize_exit(refused);
+        assert!(out.starts_with("Cannot resume session"));
+        assert!(!out.contains('\n'));
+        assert!(out.len() <= 300);
+        assert_eq!(summarize_exit(""), "");
+        // A crash with no `error:` prefix still reports its last line.
+        assert_eq!(summarize_exit("segfault\nbye"), "bye");
     }
 
     #[test]

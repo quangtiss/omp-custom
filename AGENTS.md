@@ -29,10 +29,15 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 - `install.sh`/`install.ps1` phải idempotent: cài omp nếu thiếu, sao lưu file cũ, copy
   config/extension/skill, cài `omp-custom-update`, ghi version stamp. Installer **không**
   tải app desktop; web UI chạy từ source trong `apps/omp-web`.
-- Cập nhật chỉ bằng **một lệnh hoặc một cú bấm**:
-  - `omp-custom-update` (hoặc `--check`) trên CLI.
-  - Pill cập nhật trong web UI.
-  - `/update` trong omp.
+- Cập nhật chỉ bằng **một lệnh hoặc một cú bấm**, nhưng tách theo tầng vì mỗi
+  tầng có chủ sở hữu và lịch phát hành riêng — đừng gộp thành một nút duy nhất:
+  - `omp-custom-update` — config/extension/skill của repo này.
+  - `omp-custom-update web` — build lại binary `omp-web` rồi restart instance.
+  - `omp-custom-update engine` (hoặc `omp update`) — engine omp thượng nguồn.
+  - `omp-custom-update --check` liệt kê cả ba; `omp-custom-update all` chạy web →
+    engine → custom.
+  - Pill cập nhật trong web hiện đúng ba dòng, mỗi dòng một nút.
+  - `/update` trong omp vẫn là lệnh custom (giữ tương thích cũ).
 - Một nguồn version duy nhất: `VERSION`. Mọi artifact/CLI/web đọc cùng số này.
   Mỗi lần phát hành: tăng `VERSION`, tag `vX.Y.Z`.
 
