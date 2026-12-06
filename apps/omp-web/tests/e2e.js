@@ -687,15 +687,29 @@ const check = (name, ok, detail) => {
     await page.evaluate(() => document.getElementById('modelBtn').click());
     await page.waitForSelector('.model-row.current', { timeout: 8000 });
     const pickerFocus = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('.model-row')];
       const active = document.querySelector('.model-row.active');
+      const list = document.querySelector('.popover-list')?.getBoundingClientRect();
+      const currentRow = document.querySelector('.model-row.current')?.getBoundingClientRect();
       return {
         active: active?.querySelector('.m-name')?.textContent || '',
         current: !!active?.classList.contains('current'),
         refreshButtons: document.querySelectorAll('.model-provider .model-refresh').length,
+        // A tick must mean "this chat uses it", never "the cursor is here".
+        ticks: rows.filter((r) => r.querySelector('.model-check svg'))
+          .map((r) => r.querySelector('.m-name')?.textContent),
+        rowHeight: Math.round(rows[0]?.getBoundingClientRect().height || 0),
+        popoverWidth: Math.round(document.querySelector('.model-popover')?.getBoundingClientRect().width || 0),
+        currentVisible: !!(list && currentRow && currentRow.top >= list.top - 1 && currentRow.bottom <= list.bottom + 1),
       };
     });
     check('the model picker opens on the current model',
       pickerFocus.current && pickerFocus.active === 'Fake Model', JSON.stringify(pickerFocus));
+    check('only the model in use carries a tick',
+      pickerFocus.ticks.length === 1 && pickerFocus.ticks[0] === 'Fake Model', JSON.stringify(pickerFocus.ticks));
+    check('the current model is scrolled into view', pickerFocus.currentVisible, JSON.stringify(pickerFocus));
+    check('rows are tall and the popover wide enough to read',
+      pickerFocus.rowHeight >= 56 && pickerFocus.popoverWidth >= 640, JSON.stringify(pickerFocus));
     check('each provider has its own refresh control',
       pickerFocus.refreshButtons === 2, JSON.stringify(pickerFocus));
     await page.evaluate(() => document.querySelector('.model-refresh[data-provider="fake"]')?.click());

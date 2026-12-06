@@ -129,6 +129,7 @@
     modelTotal: 0,
     modelIndex: 0,
     modelFollowCurrent: false,
+    modelListOpen: false,
     modelRefreshing: '',
     modelRefreshId: '',
     modelRefreshTimer: 0,
@@ -1061,7 +1062,10 @@
         case 'available_commands_update':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
           break;
-        case 'models':
+        case 'models': {
+          // Rows are per session, so a late reply for a tab that is no longer
+          // active must not repaint (or re-centre) the picker of the new one.
+          if (!S.modelListOpen || this !== activeTab()) break;
           S.models = Array.isArray(v.rows) ? v.rows : [];
           S.modelTotal = Number(v.total) || S.models.length;
           S.modelsLoading = false;
@@ -1073,6 +1077,7 @@
           S.modelIndex = Math.min(S.modelIndex, Math.max(0, S.models.length - 1));
           renderModelList();
           break;
+        }
         case 'models_refresh_failed':
           if (v.id && v.id === S.modelRefreshId) {
             clearTimeout(S.modelRefreshTimer);
@@ -3128,6 +3133,7 @@
   }
 
   function closePopover() {
+    S.modelListOpen = false;
     if (S.popover) { S.popover.remove(); S.popover = null; }
   }
 
@@ -3228,6 +3234,7 @@
     openPopover($('modelBtn'), node, 560);
     const search = $('modelSearch');
     let timer = 0;
+    S.modelListOpen = true;
     S.modelIndex = 0;
     S.modelFollowCurrent = true;
     const cachedCurrent = (S.models || []).findIndex((r) => r.current === true);
@@ -3341,14 +3348,17 @@
         const i = index++;
         const b = document.createElement('button');
         b.type = 'button';
+        // The keyboard cursor is a highlight only; the checkmark is reserved for
+        // the model this chat already uses, so a tick never means "the cursor".
         b.className = 'model-row' + (i === S.modelIndex ? ' active' : '') + (r.current ? ' current' : '');
         b.style.setProperty('--prov', providerTone(provider));
-        b.innerHTML = `<span class="model-rail"></span><span class="model-main"><span class="model-top"><span class="m-name">${esc(r.name || r.id || 'model')}</span>${r.current ? `<span class="m-badge current">${T('Current')}</span>` : ''}${(r.roles || []).map((x) => `<span class="m-badge role">${esc(x.label || x.role || '')}</span>`).join('')}</span><span class="m-idline"><span class="m-id">${esc(r.id || '')}</span><span class="m-provider">${esc(provider)}</span></span><span class="m-meta">${modelBadges(r)}</span></span><span class="model-check">${i === S.modelIndex ? icon('check') : ''}</span>`;
+        b.innerHTML = `<span class="model-rail"></span><span class="model-main"><span class="model-top"><span class="m-name">${esc(r.name || r.id || 'model')}</span>${(r.roles || []).map((x) => `<span class="m-badge role">${esc(x.label || x.role || '')}</span>`).join('')}<span class="m-provider">${esc(provider)}</span></span><span class="m-idline"><span class="m-id">${esc(r.id || '')}</span><span class="m-meta">${modelBadges(r)}</span></span></span><span class="model-check">${r.current ? icon('check') : ''}</span>`;
         b.addEventListener('click', () => selectModel(r));
         root.appendChild(b);
       }
     }
-    root.querySelector('.model-row.active')?.scrollIntoView({ block: 'nearest' });
+    // Centre the chat's own model, not merely the first row that fits.
+    root.querySelector('.model-row.current')?.scrollIntoView({ block: 'center' });
   }
 
   function openEffortPicker() {

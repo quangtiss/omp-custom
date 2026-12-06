@@ -642,8 +642,8 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 /* model picker */
 .popover { width: 390px; border-color: var(--border-strong); box-shadow: 0 22px 60px rgba(0,0,0,.6); }
 .model-popover {
-  width: min(560px, calc(100vw - 32px)) !important;
-  height: min(72vh, 600px);
+  width: min(680px, calc(100vw - 32px)) !important;
+  height: min(82vh, 780px);
   max-height: calc(100vh - 32px);
 }
 .model-popover .popover-list { flex: 1; min-height: 0; }
@@ -660,29 +660,33 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .model-provider .model-refresh:hover { background: var(--selected); color: var(--text); }
 .model-provider .model-refresh[disabled] { opacity: .55; }
 .model-provider .model-refresh.refreshing svg { animation: spin .75s linear infinite; }
-.model-row { position: relative; align-items: flex-start; gap: 9px; min-height: 50px; padding: 8px 9px; border: 1px solid transparent; }
+.model-row { position: relative; align-items: center; gap: 11px; min-height: 62px; padding: 10px 12px 10px 14px; border: 1px solid transparent; border-radius: 8px; }
 .model-row:hover { border-color: var(--border-muted); background: var(--selected); }
-.model-row.active { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--bg2)); }
-.model-row.current { background: color-mix(in srgb, var(--accent) 12%, var(--bg2)); }
-.model-row .model-rail { position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 2px; background: var(--prov); opacity: .55; }
+/* The keyboard cursor moves; it must never be mistaken for the chosen model. */
+.model-row.active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--bg2)); }
+.model-row.current { background: color-mix(in srgb, var(--accent) 16%, var(--bg2)); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: inset 3px 0 0 var(--accent); }
+.model-row.current .m-name { color: var(--accent-bright); font-weight: 600; }
+.model-row.current:hover { background: color-mix(in srgb, var(--accent) 22%, var(--bg2)); }
+.model-row .model-rail { position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px; border-radius: 2px; background: var(--prov); opacity: .55; }
 .model-row .model-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .model-row .m-id { margin-left: 0; max-width: none; }
-.model-row .m-provider { margin-left: auto; }
-.model-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.m-name { color: var(--text); font-size: calc(12.5px * var(--font-scale)); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-idline { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.m-id { color: var(--dim); font-family: var(--mono); font-size: calc(9.5px * var(--font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-provider { color: var(--prov); font-size: calc(9px * var(--font-scale)); font-family: var(--mono); text-transform: uppercase; letter-spacing: .5px; flex: 0 0 auto; }
-.m-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-.m-badge { border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; color: var(--dim); font-size: calc(9px * var(--font-scale)); font-family: var(--mono); line-height: 1.6; }
+.model-provider { padding: 11px 12px 6px; font-size: calc(11px * var(--font-scale)); }
+.model-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.m-name { color: var(--text); font-size: calc(14px * var(--font-scale)); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-idline { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
+.m-id { color: var(--dim); font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-provider { margin-left: auto; color: var(--prov); font-size: calc(10px * var(--font-scale)); font-family: var(--mono); text-transform: uppercase; letter-spacing: .5px; flex: 0 0 auto; }
+.m-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.m-badge { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; color: var(--dim); font-size: calc(10px * var(--font-scale)); font-family: var(--mono); line-height: 1.6; }
 .m-badge.ctx { color: var(--info); border-color: rgba(111,178,255,.24); }
 .m-badge.vision { color: var(--success); border-color: rgba(95,208,160,.24); }
 .m-badge.reasoning { color: var(--warning); border-color: rgba(240,184,102,.24); }
 .m-badge.price { color: var(--text2); }
 .m-badge.current { color: var(--accent-bright); border-color: rgba(139,124,255,.35); background: rgba(139,124,255,.09); }
 .m-badge.role { color: var(--text2); }
-.model-row .model-check { position: absolute; right: 7px; top: 6px; color: var(--accent-bright); font-size: 15px; line-height: 1; }
-.model-row .model-main { padding-right: 14px; }
+/* Reserved gutter keeps names aligned whether or not a row is the current one. */
+.model-row .model-check { flex: 0 0 20px; display: grid; place-items: center; color: var(--success); }
+.model-row .model-check svg { width: 18px; height: 18px; stroke-width: 2.6; }
 
 /* settings control center */
 .modal.settings { width: min(940px, 100%); max-height: min(86vh, 760px); min-width: 0; }
@@ -883,6 +887,9 @@ html { color-scheme: dark; }
 [data-theme="light"] .settings-toggle { background: rgba(16, 24, 40, .02); }
 [data-theme="light"] .bubble-attachment { border-color: rgba(16, 24, 40, .14); background: rgba(16, 24, 40, .04); }
 [data-theme="light"] .popover-head { background: linear-gradient(180deg, rgba(16, 24, 40, .03), transparent); }
+[data-theme="light"] .model-row.current { background: color-mix(in srgb, var(--accent) 13%, #fff); }
+[data-theme="light"] .model-row.current:hover { background: color-mix(in srgb, var(--accent) 18%, #fff); }
+[data-theme="light"] .model-row .model-check { color: var(--success); }
 [data-theme="light"] .md code { color: #4a3ad0; }
 [data-theme="light"] .md pre,
 [data-theme="light"] .tool .detail { background: #f1f4fa; }
