@@ -1122,8 +1122,12 @@
         case 'unresumable': {
           // The file cannot be resumed at all; keep the tab but make the way out
           // obvious, and name the reason instead of the generic exit notice.
+          // Drop the path too, or every reload restores the same damaged tab and
+          // shows the same error again.
           this.ready = false;
           this.offline = true;
+          this.path = null;
+          saveTabs();
           this.addMsg({ role: 'notice', text: String(v.message || T('This session cannot be resumed.')), retry: true });
           renderAll();
           break;
