@@ -77,6 +77,22 @@ apps/omp-web/tests/run.sh --no-e2e # bỏ phần browser
 - Đụng DOM/asset/route: chạy e2e. Playwright không phải dep của repo; thiếu thì skip
   (đặt `PLAYWRIGHT_PATH` nếu nó nằm ngoài `npm root -g`).
 
+## Test thì dựng server riêng, đừng mượn server người dùng
+
+`8787` là phiên thật của người dùng (token ở `~/.local/share/omp-web/token`). Mở
+browser vào đó — kể cả Playwright headless — sẽ tạo tab mới, spawn child `omp`,
+giữ session lease và làm lượt đang chạy của họ dừng giữa chừng.
+
+```sh
+# đúng: cổng riêng, token riêng, cwd riêng, engine giả
+OMP_BIN=tests/fake-omp.js OMP_WEB_TOKEN=test-token \
+  ./target/release/omp-web --port 8971 --no-open --cwd /tmp &
+# xong: kill đúng PID vừa tạo
+```
+
+Chỉ được *đọc* trạng thái server thật (`omp-web status`, log, `*.state`), không
+điều khiển và không kill theo tiền tố cổng.
+
 ## Giới hạn đã biết
 
 - Hàng đợi sự kiện tới từng socket là unbounded. Tab bị treo/pause hoàn toàn có

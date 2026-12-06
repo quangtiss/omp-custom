@@ -102,6 +102,14 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
     khớp cả server người dùng đang mở (8787) và cắt ngang phiên của họ. Kill
     theo **PID** hoặc **cổng chính xác** (`pkill -f "port 8961"`). Server test
     phải chạy cổng riêng, `--cwd` riêng, và dừng ngay sau khi xong.
+11b. **Không bao giờ mở browser (Playwright, `open`, tab thủ công) vào server
+    người dùng đang chạy** — mặc định 8787 và token `~/.local/share/omp-web/token`.
+    Trang đó là phiên thật của họ: mở tab mới sẽ spawn thêm child `omp`, lấy
+    session lease, và làm lượt đang chạy của họ dừng giữa chừng. Kiểm UI phải
+    dựng **server riêng** trên cổng riêng (≠8787), `OMP_WEB_TOKEN` riêng,
+    `--cwd` riêng (ngoài dự án), `OMP_BIN=tests/fake-omp.js`; xong thì kill
+    đúng PID. Muốn xem tình trạng server thật thì chỉ đọc: `omp-web status`,
+    log, và file state — không điều khiển nó.
 12. Dừng server phải thu hồi **mọi** child `omp --mode rpc`: SIGTERM không chạy
     destructor, nên child mồ côi sẽ giữ session lease và tiếp tục ghi transcript
     (đúng lý do "session đang mở ở omp khác"). `CHILDREN` + `watch_shutdown()`
