@@ -50,6 +50,17 @@ else
   fi
 fi
 
+# `sh install.sh` reports $0 as the bare name, so the branch above finds nothing
+# and the run silently installs the published tarball -- a local edit then looks
+# applied while the machine keeps the old file. Fall back to the script's own
+# directory when the shell exposes it.
+if [ -z "$REPO_DIR" ] && [ -n "${BASH_SOURCE:-}" ]; then
+  HERE="$(cd "$(dirname "$BASH_SOURCE")" 2>/dev/null && pwd || true)"
+  if [ -n "$HERE" ] && [ -f "$HERE/config/config.yml" ]; then
+    REPO_DIR="$HERE"
+  fi
+fi
+
 if [ -z "$REPO_DIR" ]; then
   echo "Đang tải omp-custom ($REF)..."
   CLEANUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/omp-custom.XXXXXX")"
