@@ -12,8 +12,11 @@ computer:
   maxHeight: 2400
 modelRoles:
   default: commandcode/deepseek/deepseek-v4.1-flash
-  task: omniroute/qwen-cld/deepseek-v4.1-flash-1017
-  smol: omniroute/qwen-cld/deepseek-v4.1-flash-1017
+  # `omniroute/qwen-cld/deepseek-v4.1-flash-1017` không còn trong model registry
+  # (2026-12-07) → mọi vai phụ đều "does not resolve to a compatible model",
+  # làm judge/unexpected-stop/smol không chạy được.
+  task: commandcode/deepseek/deepseek-v4.1-flash-fast
+  smol: commandcode/deepseek/deepseek-v4.1-flash-fast
   image: openrouter/google/gemini-3-pro-image
 async:
   # Job widget/caption authors call an auxiliary model for every job; keep
@@ -68,3 +71,13 @@ defaultThinkingLevel: low
 setupVersion: 3
 update:
   auto: false
+# Judge mặc định gọi TypeSafe Jev qua openrouter; key openrouter của máy này trả
+# 401 ("User not found") nên mọi judge (unexpected-stop, ttsr, auto-thinking)
+# đều thất bại. `llm` = dùng chính model của phiên.
+providers:
+  judgmentProvider: llm
+features:
+  # Agent tự tiếp tục khi nó thông báo việc sắp làm rồi dừng giữa lượt (kiểu
+  # "Giờ thêm i18n keys:"). "mechanical" chỉ bắt lượt rỗng; "smart" phân loại
+  # cả lượt chỉ có text.
+  unexpectedStopDetection: smart

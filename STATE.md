@@ -93,6 +93,31 @@ snapshot APFS duy nhất là snapshot hệ thống).
 - `install.sh` **không prune** skill đã bị bỏ khỏi repo — muốn gỡ trên máy phải xoá tay.
   Đây là hành vi có chủ đích (tránh xoá skill người dùng tự thêm), nhưng phải biết.
 
+## Sự cố 2026-12-07 (b): "chat cứ bị đứt liên tục"
+
+Triệu chứng: agent trả lời xong một câu dẫn ("Giờ thêm i18n keys:") rồi lượt
+kết thúc, không gọi tool. Người dùng phải gõ "tiếp tục" 6 lần.
+
+Bằng chứng (đo, không suy đoán):
+
+- `~/.omp/logs/omp.2026-12-07.49996.log`: 12 lượt, **11 lượt `stopReason:stop`
+  có text**, 1 lượt `aborted`. Không có `error`, không có stream stall.
+- Transcript `.jsonl` của phiên: các lượt "đứt" có `usage.output` = **11, 12,
+  27, 42 token** — đúng một câu dẫn, không phải cắt ngang.
+- Nguyên nhân do đó nằm ở **phía model**: nó phát text rồi dừng (`stop`), không
+  phải web/WS/compaction. `compaction.shouldCompact` chỉ bật 1 lần (lúc 10:34,
+  692k/690k) và đã chạy xong.
+- omp có cơ chế chữa đúng ca này: `features.unexpectedStopDetection`
+  (mặc định `mechanical` = chỉ retry lượt **rỗng**, nên lượt "có một câu dẫn"
+  lọt qua). `smart` phân loại thêm lượt text-only bằng model nhỏ.
+
+Đã sửa: `features.unexpectedStopDetection: smart` trong `config/config.yml`
+(repo) và `~/.omp/agent/config.yml` (máy). Cần restart omp để có hiệu lực.
+
+Nếu vẫn đứt: kiểm tra `features.unexpectedStopDetection` còn `smart` không, và
+xem log có dòng `"message":"agent_end maintenance routing"` với
+`"route":"unexpected-stop-handled"` hay không.
+
 ## Lệnh kiểm tra tối thiểu
 
 ```sh
