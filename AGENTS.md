@@ -75,7 +75,8 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 
 ## Quy tắc cho agent
 
-1. Đọc `AGENTS.md` + `README.md` + `VERSIONS.md` trước khi sửa.
+1. Đọc `AGENTS.md` + `README.md` + `VERSIONS.md` + `STATE.md` trước khi sửa. `STATE.md`
+   ghi các quyết định đã chốt và số đo; đừng đo lại hay đảo lại quyết định mà không có lý do mới.
 2. Không commit `target/`, `dist/`, `.DS_Store`, `__pycache__/`.
 3. Thay đổi CLI mà web cần hiển thị → cập nhật cả hai, giữ parity.
 4. Đụng tới update/install phải sửa đồng thời: `VERSION`, `install.sh`, `install.ps1`,
