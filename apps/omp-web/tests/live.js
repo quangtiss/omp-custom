@@ -8,6 +8,7 @@ const { execSync, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 
 function resolvePlaywright() {
   const attempt = (spec) => { try { return require(spec); } catch { return null; } };
@@ -51,7 +52,12 @@ const check = (name, ok, detail) => {
 };
 
 async function boot(env = {}, cwd = '/tmp') {
-  const PORT = 8900 + Math.floor(Math.random() * 80);
+  // A random port in 8900-8979 still collides with the server another check left
+  // on a fixed 8913; ask the OS for a free one instead of guessing.
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const PORT = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
   const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', cwd], {
     env: {
       ...process.env,

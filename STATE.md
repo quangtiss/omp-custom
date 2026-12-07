@@ -114,6 +114,17 @@ Bằng chứng (đo, không suy đoán):
 Đã sửa: `features.unexpectedStopDetection: smart` trong `config/config.yml`
 (repo) và `~/.omp/agent/config.yml` (máy). Cần restart omp để có hiệu lực.
 
+Hai lỗi phụ phát hiện khi kiểm chứng, cùng nằm trong commit đó:
+
+- `modelRoles.task` / `.smol` trỏ `omniroute/qwen-cld/deepseek-v4.1-flash-1017`,
+  model không còn trong registry → log kêu `Fallback chain for role 'judge'
+  does not resolve to a compatible model`. Đổi sang
+  `commandcode/deepseek/deepseek-v4.1-flash-fast` (đã thử `omp -p` sống).
+- `judgmentProvider: llm`: judge mặc định gọi `openrouter/typesafe/jev-1.14`,
+  key openrouter trên máy trả **401 User not found**, nên mọi judge
+  (unexpected-stop, ttsr, auto-thinking) đều fail. `omp -p` sau khi sửa:
+  không còn dòng `judgment candidate failed`.
+
 Nếu vẫn đứt: kiểm tra `features.unexpectedStopDetection` còn `smart` không, và
 xem log có dòng `"message":"agent_end maintenance routing"` với
 `"route":"unexpected-stop-handled"` hay không.
@@ -123,5 +134,11 @@ xem log có dòng `"message":"agent_end maintenance routing"` với
 ```sh
 sh -n install.sh && echo ok
 omp skill list >/dev/null && echo skills-ok
-cd apps/omp-web && cargo test --release
+cd apps/omp-web && sh tests/run.sh     # unit + cargo + build + e2e + live
 ```
+
+`tests/e2e.js` và `tests/live.js` tự tìm playwright theo thứ tự: `PLAYWRIGHT_PATH`
+→ `playwright` cấp phát hiện được → `playwright` lồng trong một CLI global (ví dụ
+`@playwright/cli`, `omniroute`). Trước 2026-12-07 bước thứ ba không có nên cả hai
+bộ test **SKIP im lặng** trên máy này dù playwright có sẵn. Nếu chromium thiếu
+bản khớp: `npx playwright@<version khớp> install chromium`.
