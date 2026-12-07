@@ -178,9 +178,12 @@ không nhảy, không nhấp nháy**. Một thao tác phải cho cảm giác t�
 
 - Thông tin thuộc về phiên (thời lượng lượt, kết quả tool, tên, model, queue) phải
   lấy từ session/RPC hoặc được server ghi vào transcript — **không** chỉ giữ trong DOM.
-- Tab đang mở và tab active phải sống sót F5 (lưu path vào localStorage, resume khi
-  boot); draft theo path cũng khôi phục. Plan hiện tại khôi phục từ `todoPhases`;
-  các bản plan cũ chỉ là snapshot live, không ghi vào session.
+- Chỉ một chat hiện trên màn hình tại một thời điểm (không còn tab strip). Chat
+  đang hiện và chat **đang replying** ở nền phải sống sót F5 (lưu path vào
+  localStorage, resume khi boot); draft theo path cũng khôi phục. Mở chat khác thì
+  chat idle bị đóng (giết child, tránh tiến trình ngầm vô chủ), chat busy thì ở lại
+  nền và vẫn vào rail. Plan hiện tại khôi phục từ `todoPhases`; các bản plan cũ chỉ
+  là snapshot live, không ghi vào session.
 - Đã có bug “Worked for Ns” mất sau F5; đừng lặp lại. Khi thêm badge/status mới, tự hỏi:
   reload trang này thì nó còn không? Nếu không, lưu vào message/session hoặc bỏ.
 - Thứ được phép ephemeral: trạng thái mở/đóng activity, vị trí scroll, draft chưa gửi
