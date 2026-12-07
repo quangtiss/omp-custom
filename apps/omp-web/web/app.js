@@ -138,6 +138,9 @@
     dirs: null,
     folderPath: '',
     helloCwd: '',
+    // Every session path a scan has shown this page. A tab's own file must have
+    // been seen here before a later scan going quiet can mean "it disappeared".
+    knownPaths: new Set(),
     modal: null,
     modalKind: null,
     pathPending: null,
@@ -179,9 +182,16 @@
       // One chat is on screen at a time, so the visible one comes back on a
       // reload; a chat still replying in the background comes back too, or its
       // turn would be lost. Every other chat is resumed from the rail.
-      const active = activeTab()?.path || null;
-      const paths = S.tabs.filter((t) => t.path && (t.path === active || t.busy)).map((t) => t.path);
-      localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active }));
+      // A `lost` tab is deliberately NOT saved: its transcript lives only in the
+      // page, so a reload cannot restore it. Saving the path would make the next
+      // boot resume a missing file and silently start a new chat instead.
+      const active = activeTab();
+      const keep = active && !active.lost ? active.path : null;
+      const paths = S.tabs.filter((t) => t.path && !t.lost && (t.path === keep || t.busy)).map((t) => t.path);
+      // `known` is every path this page has seen in a scan. A later scan that no
+      // longer lists one of them means the file disappeared mid-session; a path
+      // that was never listed is just a chat whose file omp has not written yet.
+      localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active: keep, known: [...S.knownPaths] }));
     } catch {}
   }
 
@@ -191,9 +201,12 @@
       const paths = Array.isArray(saved?.paths)
         ? saved.paths.filter((p) => typeof p === 'string' && p).slice(0, 12)
         : [];
-      return { paths, active: typeof saved?.active === 'string' ? saved.active : null };
+      const known = Array.isArray(saved?.known)
+        ? saved.known.filter((p) => typeof p === 'string' && p).slice(0, 200)
+        : [];
+      return { paths, active: typeof saved?.active === 'string' ? saved.active : null, known };
     } catch {
-      return { paths: [], active: null };
+      return { paths: [], active: null, known: [] };
     }
   }
 
@@ -383,6 +396,10 @@
       this.path = opts.path || null;
       this.flags = Array.isArray(opts.flags) ? opts.flags.slice() : [];
       this.thread = opts.thread || null;
+      // Set when the tab's own file is confirmed gone from the store (the rail
+      // scan stopped seeing it). The transcript still lives in this tab, so the
+      // user can read and copy it, but nothing will be written to disk.
+      this.lost = false;
       this.title = opts.title || '';
       this.msgs = [];
       this.msgStart = null;
@@ -632,7 +649,31 @@
           }
           break;
         case 'sessions':
+          // `complete: false` means the store could not be read at all; an empty
+          // list there must not be read as "every file was deleted".
           S.sessions = Array.isArray(v.items) ? v.items : [];
+          {
+            // Only a path the store listed before may be called lost: a new chat
+            // whose file omp has not written yet is simply not listed yet.
+            const seen = [...S.knownPaths];
+            const gone = new Set(window.Format.lostAfterScan(seen, S.sessions, v.complete));
+            if (v.complete !== false) {
+              for (const s of S.sessions) if (s && s.path) S.knownPaths.add(s.path);
+            }
+            // A tab whose file the store no longer lists is still usable: the child
+            // holds the transcript in memory and keeps appending. Mark it so the
+            // rail warns instead of hiding it.
+            for (const t of S.tabs) {
+              if (!t.path || t.lost || !gone.has(t.path)) continue;
+              t.lost = true;
+              // Say it in the chat too: the rail badge is easy to miss and this is
+              // the only warning before a restart takes the transcript.
+              if (t.msgs.length) {
+                t.addMsg({ role: 'notice', text: T('This chat is no longer on disk. The transcript above lives only in this browser tab — copy what you need before restarting omp-web.') });
+              }
+            }
+            saveTabs();
+          }
           renderSessions();
           break;
         case 'session_started': {
@@ -1128,10 +1169,25 @@
           renderSessions();
           break;
         case 'unresumable': {
-          // The file cannot be resumed at all. Drop the path first, or every
-          // reload restores the same tab and repeats this.
+          // The file cannot be resumed at all.
           this.ready = false;
           this.offline = true;
+          if (v.code === 'missing' && this.msgs.length) {
+            // The transcript is on screen but the file is gone: this tab holds the
+            // only copy. Spawning `new` here would clear it through session_started
+            // and silently erase the conversation, so keep it, mark it, and let the
+            // user copy it out. Close the chat to start over.
+            this.lost = true;
+            this.addMsg({
+              role: 'notice',
+              text: T('This chat is no longer on disk. The transcript above lives only in this browser tab — copy what you need before restarting omp-web.'),
+            });
+            saveTabs();
+            renderAll();
+            break;
+          }
+          // Drop the path first, or every reload restores the same tab and repeats
+          // this.
           this.path = null;
           saveTabs();
           if (v.code === 'missing') {
@@ -1245,6 +1301,9 @@
       // A tab restored from localStorage has not reached the server yet, so its
       // live state is unknown: closing it now would kill a turn still running.
       if (t.id === keepId || t.busy || t.reconnecting || !t.connected) continue;
+      // A lost tab's transcript exists only in this page: closing it destroys the
+      // last copy, so it stays until the user closes it explicitly.
+      if (t.lost) continue;
       // Text typed, or files attached, in a chat that never reached disk has
       // nowhere to be restored from, so that chat stays until it is sent or cleared.
       if (!t.path && (t.draft || t.attachments.length || t.pending.length)) continue;
@@ -1283,10 +1342,11 @@
 
   function openSession(s) {
     closeMobileRail();
-    // A synthetic rail row stands for a tab that has no session file yet; its
-    // "path" is `live:<tabId>`, and resuming it would fail. Focus the tab instead.
+    // A synthetic rail row belongs to a tab with no scannable file (no name yet,
+    // a file not listed while replying, or one that disappeared). Opening it must
+    // focus that tab; resuming its pseudo-path would spawn or fail.
     if (s.synthetic) {
-      const live = S.tabs.find((t) => `live:${t.id}` === s.path);
+      const live = tabForSynthetic(s);
       if (live) activateTab(live.id);
       return;
     }
@@ -1444,6 +1504,14 @@
     updateDocTitle();
   }
 
+  // A synthetic rail row belongs to a tab, never to a file: `tab:<tabId>` maps
+  // back to it so opening the row focuses the live chat instead of resuming a
+  // pseudo-path that is not a session file.
+  function tabForSynthetic(s) {
+    const id = String(s.path || '').replace(/^tab:/, '');
+    return S.tabs.find((t) => t.id === id) || null;
+  }
+
   function sameSession(t, s) {
     return !!t && !!s && t.path === s.path;
   }
@@ -1478,17 +1546,27 @@
     const match = (s) => !q || (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q);
     const archived = new Set(S.prefs.archived || []);
     const collapsed = new Set(S.prefs.collapsedFolders || []);
-    // A chat that is still running has no session file yet, so omp's list cannot
-    // contain it. Give it a synthetic row: the rail must show the live state.
-    // A running chat is often not in omp's list yet (the file lands when the turn
-    // ends, and a resumed one is scanned without the live flags), so add its row.
+    // A chat whose session file is gone from omp's list must still have a row:
+    // the store is scanned off disk, so a file removed underneath a live child
+    // (trash, cleanup, disk trouble) leaves the tab usable and invisible. A
+    // blank untitled chat is the one thing excluded — it is the "New chat" tab,
+    // not a conversation, and giving it a row would duplicate itself everywhere.
+    // `lost` marks a row whose transcript lives only in memory.
+    // A row is needed when a tab has no row of its own in the scan: no path yet
+    // (untouched chats excepted), a path the scan has not listed yet while the
+    // chat is replying, or a file that disappeared mid-session (`lost`).
     const synthetic = S.tabs
-      .filter((t) => t.busy && !S.sessions.some((s) => t.path && s.path === t.path))
+      .filter((t) => (t.path
+        ? !S.sessions.some((s) => s.path === t.path) && (t.busy || t.lost)
+        : !t.isUntouched()))
       .map((t) => ({
-        path: `live:${t.id}`, title: t.title || T('New chat'), cwd: t.cwd, age: '',
+        // Keyed by tab whenever the scan has no row for it: `tabForSynthetic`
+        // maps that key back to the tab, so no pseudo-path can ever be resumed.
+        path: `tab:${t.id}`,
+        title: t.title || T('New chat'), cwd: t.cwd, age: '',
         // Same ordering key as a saved chat, so a live row does not jump around
         // the folder while it runs.
-        started: t.turnStart || 0, synthetic: true,
+        started: t.turnStart || 0, synthetic: true, lost: t.lost,
       }));
     // One order for the whole rail: when the chat was started. Sorting by mtime
     // made every open/refresh move rows; this key never changes for a chat.
@@ -1593,12 +1671,12 @@
   function sessionRow(s, isArchived, archived) {
     const b = document.createElement('div');
     b.className = 'session';
-    const openTab = s.synthetic ? S.tabs.find((t) => `live:${t.id}` === s.path) : tabForSession(s);
+    const openTab = s.synthetic ? tabForSynthetic(s) : tabForSession(s);
     if (openTab && openTab.id === S.activeId) b.classList.add('active');
     const replyingNow = !!(openTab && openTab.busy);
     if (replyingNow) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
-    const kind = s.fork ? T('forked continuation') : T('session');
+    const kind = s.lost ? T('unsaved chat') : (s.fork ? T('forked continuation') : T('session'));
     b.title = `${titleText(s.title, s.path)} · ${kind}`;
     const main = document.createElement('button');
     main.type = 'button';
@@ -1617,8 +1695,13 @@
     const replying = replyingNow;
     const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
     const forkHint = s.fork ? ' · fork' : '';
-    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}`;
+    const lostHint = s.lost ? ' · ' + T('not saved — memory only') : '';
+    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}${lostHint}`;
     sub.classList.toggle('live', replying);
+    if (s.lost) {
+      b.classList.add('lost');
+      dot.title = T('This chat is not on disk. Restarting omp-web loses it.');
+    }
     body.append(title, sub);
     main.append(dot, body);
     main.addEventListener('click', () => openSession(s));
@@ -2499,9 +2582,11 @@
     $('composer').classList.toggle('busy', t.busy);
     $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
     $('busyHint').textContent = t.busy ? T('omp is running…') : '';
-    $('hintText').textContent = t.ready
-      ? (t.busy ? T('Enter to queue · Alt+Enter to steer') : T('Enter to send · Shift+Enter newline · paste or drop files'))
-      : (t.offline ? T('omp failed to start — press Enter to retry') : T('omp is starting…'));
+    $('hintText').textContent = t.lost
+      ? T('This chat is not on disk — copy it before restarting omp-web')
+      : t.ready
+        ? (t.busy ? T('Enter to queue · Alt+Enter to steer') : T('Enter to send · Shift+Enter newline · paste or drop files'))
+        : (t.offline ? T('omp failed to start — press Enter to retry') : T('omp is starting…'));
     renderAttachments();
     renderQueue();
     updatePending();
@@ -2799,6 +2884,9 @@
   // occupied lease). The socket is still open; only the agent is missing.
   function retryStart(t) {
     if (!t.ws || t.ws.readyState !== WebSocket.OPEN) { ghost(T('Connection lost')); return; }
+    // A lost tab must not respawn: `new` would clear the only copy of the
+    // transcript through session_started.
+    if (t.lost) { ghost(T('This chat is not on disk — copy it before restarting omp-web')); return; }
     t.offline = false;
     t.ready = false;
     t.send(t.path ? { type: 'resume', path: t.path } : { type: 'new', cwd: t.cwd, args: t.flags });
@@ -2807,6 +2895,9 @@
   }
 
   function sendNow(t, item) {
+    // Nothing can be written for a lost chat, and omp has no child for it: the
+    // only correct answer is to keep the transcript and refuse the send.
+    if (t.lost) { ghost(T('This chat is not on disk — copy it before restarting omp-web')); return false; }
     const payload = promptPayload(t, item.text, item.attachments || []);
     ensureNotifyPermission();
     primeAudio();
@@ -3007,6 +3098,16 @@
   /* ── session menus ───────────────────────────────────────────── */
 
   function sessionMenu(s, anchor, isArchived) {
+    // A lost chat has no file: rename writes the transcript back from disk and
+    // delete would move nothing. Offering both would look like it worked.
+    if (s.lost) {
+      openMenu(anchor, [
+        { label: 'Copy transcript', icon: 'copy', action: () => copyTranscript(tabForSynthetic(s)) },
+        { sep: true },
+        { label: 'Close chat', icon: 'x', danger: true, action: () => { const t = tabForSynthetic(s); if (t) closeTab(t.id, true); } },
+      ]);
+      return;
+    }
     openMenu(anchor, [
       { label: 'Rename', icon: 'pencil', action: () => openRename(s) },
       {
@@ -3017,6 +3118,21 @@
       { sep: true },
       { label: 'Delete', icon: 'trash', danger: true, action: () => confirmTrash(s) },
     ]);
+  }
+
+  // The only copy of a lost transcript is this tab's DOM; the messages array is
+  // the plain-text source, so copy that instead of scraping rendered HTML.
+  function copyTranscript(t) {
+    if (!t) return;
+    const text = t.msgs.map((m) => {
+      if (m.role === 'user') return `## You\n\n${m.text || ''}`;
+      if (m.role === 'assistant') return `## omp\n\n${m.text || ''}`;
+      if (m.role === 'notice') return `> ${m.text || ''}`;
+      return '';
+    }).filter(Boolean).join('\n\n');
+    const done = () => ghost(T('Transcript copied'));
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => ghost(T('Copy failed')));
+    else ghost(T('Copy failed'));
   }
 
   function toggleArchive(path) {
@@ -4399,6 +4515,7 @@
     if (t && t.busy) updatePending();
   }, 1000);
   const savedTabs = loadTabs();
+  for (const p of savedTabs.known) S.knownPaths.add(p);
   booting = true;
   if (savedTabs.paths.length) {
     // The visible chat goes last so it starts out active: the others are chats

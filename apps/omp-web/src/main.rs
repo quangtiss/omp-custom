@@ -768,11 +768,21 @@ fn send_sessions(tx: &UnboundedSender<Value>, cache: &Arc<Mutex<HashMap<PathBuf,
     let tx = tx.clone();
     let cache = cache.clone();
     tokio::task::spawn_blocking(move || {
-        let items = {
+        let scanned = {
             let _guard = SCAN_LOCK.lock().unwrap();
             scan_sessions(&cache)
         };
-        let _ = tx.send(json!({"type": "sessions", "items": items}));
+        // `complete: false` means the store could not be read at all. The page must
+        // not treat an unreadable directory as "every file is gone" and mark live
+        // chats as unsaved; an empty-but-readable store is a real empty store.
+        match scanned {
+            Some(items) => {
+                let _ = tx.send(json!({"type": "sessions", "items": items, "complete": true}));
+            }
+            None => {
+                let _ = tx.send(json!({"type": "sessions", "items": [], "complete": false}));
+            }
+        }
     });
 }
 
@@ -1541,13 +1551,15 @@ fn session_created(path: &Path) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + Duration::from_millis((secs * 1000 + ms) as u64))
 }
 
-fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Vec<Value> {
+fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Option<Vec<Value>> {
     // (created, modified, row): created orders the rail, modified only labels the age.
     let mut rows: Vec<(SystemTime, SystemTime, Value)> = Vec::new();
     let mut memo = cache.lock().unwrap();
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    // A store that cannot be read is not an empty store: reporting `[]` would tell
+    // the page every live chat lost its file. None says "unknown, keep what you have".
     let Ok(dirs) = std::fs::read_dir(sessions_root()) else {
-        return Vec::new();
+        return None;
     };
     for dir in dirs.flatten() {
         let Ok(files) = std::fs::read_dir(dir.path()) else {
@@ -1604,7 +1616,7 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Vec
     // Keep every resumable file: CLI resume exposes each continuation branch.
     // Forks share a cache key but are distinct conversations with their own transcript.
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    rows.into_iter().map(|(_, _, row)| row).collect()
+    Some(rows.into_iter().map(|(_, _, row)| row).collect())
 }
 
 fn age_label(modified: SystemTime) -> String {

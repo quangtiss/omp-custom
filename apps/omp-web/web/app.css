@@ -152,6 +152,9 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
   animation: spin .75s linear infinite;
 }
 .session.done .status-dot { background: var(--success); }
+/* The file is gone but the chat is alive in memory: amber, and it says so. */
+.session.lost .status-dot { background: var(--warning); }
+.session.lost .session-sub { color: var(--warning); }
 .session-body { min-width: 0; flex: 1; }
 .session-title { display: block; color: var(--text2); font-size: calc(12.6px * var(--font-scale)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session.active .session-title { color: var(--text); font-weight: 500; }

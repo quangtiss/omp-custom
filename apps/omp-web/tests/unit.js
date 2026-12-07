@@ -96,7 +96,7 @@ t('trailing blank lines still commit the block above', () => {
 });
 
 // Duration label: one unit, no decimals, escalates s -> m -> h -> d.
-const { duration } = require('../web/format.js');
+const { duration, lostAfterScan } = require('../web/format.js');
 t('duration under a minute shows seconds', () => {
   assert.strictEqual(duration(0), '0s');
   assert.strictEqual(duration(999), '0s');
@@ -110,6 +110,18 @@ t('duration escalates to minutes, hours, days', () => {
   assert.strictEqual(duration(86_399_000), '23h');
   assert.strictEqual(duration(86_400_000), '1d');
   assert.strictEqual(duration(1_000_000_000), '11d');
+});
+
+// A live chat whose file vanished must still be reported, but an unreadable store
+// knows nothing and must never mark every open chat as unsaved.
+t('lostAfterScan flags only chats missing from a complete scan', () => {
+  const items = [{ path: '/s/a.jsonl' }, { path: '/s/b.jsonl' }];
+  assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl', '/s/b.jsonl'], items, true), []);
+  assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl', '/s/gone.jsonl'], items, true), ['/s/gone.jsonl']);
+  assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl'], [], true), ['/s/a.jsonl']);
+  assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl'], [], false), []);
+  assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl'], items, undefined), []);
+  assert.deepStrictEqual(lostAfterScan(null, items, true), []);
 });
 
 if (failed) {

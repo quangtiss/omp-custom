@@ -22,7 +22,16 @@ function resolvePlaywright() {
   if (direct) return direct;
   try {
     const globalRoot = execSync('npm root -g', { encoding: 'utf8' }).trim();
-    return attempt(path.join(globalRoot, 'playwright'));
+    const nested = attempt(path.join(globalRoot, 'playwright'));
+    if (nested) return nested;
+    // A global CLI can carry playwright as its own dependency (omniroute here);
+    // without this the browser checks silently SKIP on a machine that has one.
+    for (const dir of fs.readdirSync(globalRoot)) {
+      if (dir.startsWith('.')) continue;
+      const dep = attempt(path.join(globalRoot, dir, 'node_modules', 'playwright'));
+      if (dep) return dep;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -62,7 +71,7 @@ const check = (name, ok, detail) => {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const url = `http://127.0.0.1:${PORT}/?token=${TOKEN}`;
-  const browser = await pw.chromium.launch();
+  const browser = await pw.chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('server did not start')), 15000);

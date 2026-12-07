@@ -16,7 +16,16 @@ function resolvePlaywright() {
   if (direct) return direct;
   try {
     const globalRoot = execSync('npm root -g', { encoding: 'utf8' }).trim();
-    return attempt(path.join(globalRoot, 'playwright'));
+    const nested = attempt(path.join(globalRoot, 'playwright'));
+    if (nested) return nested;
+    // A global CLI can carry playwright as its own dependency; without this the
+    // browser checks silently SKIP on a machine that has one.
+    for (const dir of fs.readdirSync(globalRoot)) {
+      if (dir.startsWith('.')) continue;
+      const dep = attempt(path.join(globalRoot, dir, 'node_modules', 'playwright'));
+      if (dep) return dep;
+    }
+    return null;
   } catch { return null; }
 }
 
@@ -70,7 +79,7 @@ const watchErrors = (page) => {
 const busy = (page) => page.evaluate(() => document.getElementById('composer').classList.contains('busy'));
 
 (async () => {
-  const browser = await pw.chromium.launch();
+  const browser = await pw.chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
   const servers = [];
   try {
     /* 1. A dropped socket must reconnect and keep the running turn on screen. */

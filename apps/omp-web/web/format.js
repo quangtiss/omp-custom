@@ -13,5 +13,16 @@
     return `${Math.floor(s / 86400)}d`;
   }
 
-  return { duration };
+  // Which open chats lost a file the store had already shown. A chat that has not
+  // written its file yet is NOT lost: omp names the file when the turn starts, so
+  // marking it early would flag every new chat and lock its composer.
+  // `complete: false` means the directory could not be read at all, so nothing is
+  // known and no chat may be flagged.
+  function lostAfterScan(seen, items, complete) {
+    if (complete === false) return [];
+    const onDisk = new Set((items || []).map((s) => s && s.path));
+    return (seen || []).filter((p) => p && !onDisk.has(p));
+  }
+
+  return { duration, lostAfterScan };
 });
