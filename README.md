@@ -3,6 +3,7 @@
 Cấu hình [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) của tôi: theme, status line, model, extension, skill — và web UI chạy trong browser. Mục đích: máy mới, hệ điều hành nào cũng chỉ cần một lệnh là có lại môi trường quen dùng — kể cả khi chưa cài omp. Dùng CLI hay web đều được; config dùng chung.
 
 > Agent/contributor: đọc [AGENTS.md](AGENTS.md) trước khi sửa repo này.
+> Trạng thái đã chốt (skill nào bỏ, số đo context, sự cố đã xảy ra): [STATE.md](STATE.md).
 
 ## Cài một lệnh
 
