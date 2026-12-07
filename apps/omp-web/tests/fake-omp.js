@@ -27,9 +27,18 @@ const resumeAt = process.argv.indexOf('--resume');
 const sessionDir = process.env.OMP_E2E_SESSION_DIR
   || pathlib.join(os.homedir(), '.local/share/omp-web/fake-sessions');
 fs.mkdirSync(sessionDir, { recursive: true });
+// Real omp names a session after the instant it was created; the rail orders on
+// that stamp, so the stub must carry one too or it would sort by mtime.
+const stampName = () => {
+  const d = new Date();
+  const p2 = (n, w = 2) => String(n).padStart(w, '0');
+  return `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T`
+    + `${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}-`
+    + `${p2(d.getUTCMilliseconds(), 3)}Z_fake-${process.pid}`;
+};
 const sessionFile = resumeAt >= 0 && process.argv[resumeAt + 1]
   ? process.argv[resumeAt + 1]
-  : pathlib.join(sessionDir, `fake-${process.pid}.jsonl`);
+  : pathlib.join(sessionDir, `${stampName()}.jsonl`);
 let promptText = '';
 
 const state = {

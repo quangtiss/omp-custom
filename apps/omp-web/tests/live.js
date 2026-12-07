@@ -140,7 +140,7 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
         controls: [...document.querySelectorAll('#composer .composer-btn, #composer .send, #composer .stop')]
           .map((e) => Math.round(e.getBoundingClientRect().width))
           .filter((w) => w > 0),
-        off: [...document.querySelectorAll('.icon-btn, #composer .composer-btn, #composer .send, #composer .stop, .tab-close')]
+        off: [...document.querySelectorAll('.icon-btn, #composer .composer-btn, #composer .send, #composer .stop')]
           .flatMap((b) => {
             if ([...b.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return [];
             const svg = b.querySelector('svg');
@@ -255,13 +255,14 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     await dead.evaluate(() => document.querySelector('.notice-retry')?.click());
     await dead.waitForTimeout(800);
     const recovered = await dead.evaluate(() => ({
-      tabs: document.querySelectorAll('.tab').length,
-      notices: document.querySelectorAll('.notice').length,
+      retries: document.querySelectorAll('.notice-retry').length,
+      composers: document.querySelectorAll('.composer').length,
     }));
     // The replacement child is the same failing stub, so its own notice is
-    // expected; what matters is a fresh tab opened next to the dead one.
-    check('the retry button starts a clean tab',
-      recovered.tabs >= 2, JSON.stringify(recovered));
+    // expected; what matters is that the retry left a usable chat behind, not a
+    // dead composer or a stack of half-open chats.
+    check('the retry button starts a clean chat',
+      recovered.retries >= 1 && recovered.composers === 1, JSON.stringify(recovered));
     check('no page errors on the refused resume', errors5.length === 0, errors5.join('; '));
     await dead.close();
 
@@ -325,10 +326,22 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     await p2.waitForTimeout(600);
     await p2.evaluate(() => document.getElementById('newBtn').click());
     await p2.waitForTimeout(500);
-    await p2.fill('#input', 'running chat please');
+    await p2.fill('#input', 'long many tools please');
     await p2.click('#send');
     await p2.waitForTimeout(700);
-    const tabsBefore = await p2.evaluate(() => document.querySelectorAll('.tab').length);
+
+    // One chat is on screen at a time, but a replying chat keeps running while
+    // another is opened: it must stay in the rail with its live badge, then be
+    // reachable again through its own row.
+    await p2.evaluate(() => document.getElementById('newBtn').click());
+    await p2.waitForTimeout(700);
+    const split = await p2.evaluate(() => ({
+      live: document.getElementById('railLive').textContent,
+      running: document.querySelectorAll('.session.running').length,
+      busy: document.getElementById('composer').classList.contains('busy'),
+    }));
+    check('opening another chat leaves the replying one running in the rail',
+      !!split.live && split.running >= 1 && !split.busy, JSON.stringify(split));
     const clickedLive = await p2.evaluate(() => {
       const rows = [...document.querySelectorAll('.session')];
       const live = rows.find((r) => r.classList.contains('running'));
@@ -338,15 +351,53 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     });
     await p2.waitForTimeout(900);
     const liveOpen = await p2.evaluate(() => ({
-      tabs: document.querySelectorAll('.tab').length,
       notices: [...document.querySelectorAll('.notice')].map((n) => n.textContent),
+      text: [...document.querySelectorAll('.msg.user .bubble')].map((m) => m.textContent).join(' '),
     }));
     check('the live rail row exists while a chat runs', clickedLive);
-    check('opening a live rail row focuses its tab instead of resuming a pseudo-path',
-      clickedLive && liveOpen.tabs === tabsBefore && liveOpen.notices.length === 0,
-      JSON.stringify({ tabsBefore, liveOpen }));
+    check('opening a live rail row returns to that chat instead of resuming a pseudo-path',
+      clickedLive && liveOpen.notices.length === 0 && /long many tools please/.test(liveOpen.text),
+      JSON.stringify(liveOpen));
     check('no page errors on the live rail row', errors8.length === 0, errors8.join('; '));
     await p2.close();
+
+    /* 9. Shortcuts must match the physical key: on macOS Option+N yields a dead
+          `e.key`, so a handler comparing letters silently never fires. */
+    const p9 = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    const errors9 = watchErrors(p9);
+    await p9.goto(a.url);
+    await p9.waitForSelector('#input', { timeout: 15000 });
+    await p9.waitForTimeout(500);
+    await p9.fill('#input', 'unsent draft');
+    const chords = await p9.evaluate(async () => {
+      const press = (init) => document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+      // Option+N on a Mac keyboard: physical KeyN, composed (dead) key.
+      press({ key: 'Dead', code: 'KeyN', altKey: true });
+      await new Promise((r) => setTimeout(r, 400));
+      const afterAlt = document.getElementById('input').value;
+      press({ key: ',', code: 'Comma', altKey: true });
+      await new Promise((r) => setTimeout(r, 300));
+      const modal = !!document.querySelector('.modal');
+      document.querySelector('.modal .btn')?.click();
+      return { afterAlt, modal };
+    });
+    check('Option+letter fires the shortcut even when e.key is composed',
+      chords.afterAlt === '', JSON.stringify(chords));
+    check('Option-comma opens settings', chords.modal, JSON.stringify(chords));
+    const metaChord = await p9.evaluate(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 300));
+      const closed = !document.querySelector('.modal');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Dead', code: 'KeyO', metaKey: true, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 400));
+      const folder = !!document.querySelector('.modal');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      return { closed, folder };
+    });
+    check('Cmd+letter works too (the modifier users on macOS reach for)',
+      metaChord.closed && metaChord.folder, JSON.stringify(metaChord));
+    check('no page errors on the shortcuts', errors9.length === 0, errors9.join('; '));
+    await p9.close();
   } finally {
     await browser.close();
     for (const s of servers) s.kill('SIGTERM');

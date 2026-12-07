@@ -548,7 +548,7 @@ const check = (name, ok, detail) => {
     await page.fill('#input', 'approve again');
     await page.click('#send');
     await page.waitForSelector('.ui-prompt', { timeout: 15000 }).catch(() => {});
-    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', altKey: true, bubbles: true })));
     await page.waitForTimeout(500);
     const modalOver = await page.evaluate(() => ({
       dialogs: document.querySelectorAll('.ui-prompt').length,
@@ -720,7 +720,7 @@ const check = (name, ok, detail) => {
     check('a provider refresh re-reads the picker', refreshedModel);
     await page.keyboard.press('Escape');
 
-    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', altKey: true, bubbles: true })));
     await page.waitForSelector('#setTheme', { state: 'attached' });
     await page.click('[data-settings-tab="appearance"]');
     await page.selectOption('#setTheme', 'light');
@@ -739,7 +739,7 @@ const check = (name, ok, detail) => {
     await page.waitForSelector('#input', { timeout: 15000 });
     const persistedTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     check('the theme choice survives a reload', persistedTheme === 'light', persistedTheme);
-    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', altKey: true, bubbles: true })));
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', altKey: true, bubbles: true })));
     await page.waitForSelector('#setTheme', { state: 'attached' });
     await page.click('[data-settings-tab="appearance"]');
     await page.selectOption('#setTheme', 'dark');
@@ -892,16 +892,46 @@ const check = (name, ok, detail) => {
     await page.fill('#input', 'long many tools please');
     await page.click('#send');
     await page.waitForTimeout(300);
-    await page.evaluate(() => document.querySelectorAll('.tab')[0].click());
+    // Only one chat is on screen at a time: open another while this one replies,
+    // so its reply lands in the background and the browser title must count it.
+    await page.evaluate(() => document.getElementById('newBtn').click());
     const unreadTitle = await page.waitForFunction(
       () => document.title.startsWith('(1) '),
       { timeout: 40000 },
     ).then(() => page.evaluate(() => document.title)).catch(() => null);
     check('an unread reply numbers the tab title', !!unreadTitle, unreadTitle || 'timeout');
-    await page.evaluate(() => document.querySelectorAll('.tab')[1].click());
-    await page.waitForTimeout(500);
-    const readTitle = await page.evaluate(() => document.title);
-    check('reading the chat clears the number', !readTitle.startsWith('('), readTitle);
+    const reopened = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.session')]
+        .find((r) => /long many tools/.test(r.textContent || ''));
+      if (!row) return false;
+      row.querySelector('.session-main')?.click();
+      return true;
+    });
+    await page.waitForTimeout(600);
+    const readState = await page.evaluate(() => ({
+      title: document.title,
+      text: [...document.querySelectorAll('.msg.user .bubble')].map((m) => m.textContent).join(' '),
+    }));
+    check('the rail row brings the background chat back',
+      reopened && /long many tools please/.test(readState.text), JSON.stringify(readState));
+    check('reading the chat clears the number', !readState.title.startsWith('('), readState.title);
+
+    // The rail must not reshuffle when a chat is opened: rows are ordered by when
+    // each chat started, not by the file mtime that resuming rewrites.
+    const railOrder = async () => page.evaluate(() => [...document.querySelectorAll('#sessionList .session .session-title')]
+      .map((n) => n.textContent));
+    const orderBefore = await railOrder();
+    const targetRow = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('#sessionList .session')];
+      const row = rows[rows.length - 1];
+      row?.querySelector('.session-main')?.click();
+      return row ? row.querySelector('.session-title')?.textContent : null;
+    });
+    await page.waitForTimeout(1200);
+    const orderAfter = await railOrder();
+    check('the rail keeps its order when a chat is opened',
+      orderBefore.length > 1 && JSON.stringify(orderBefore) === JSON.stringify(orderAfter),
+      JSON.stringify({ targetRow, orderBefore, orderAfter }));
 
   } finally {
     await browser.close();
