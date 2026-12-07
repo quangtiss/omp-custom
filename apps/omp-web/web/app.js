@@ -1125,14 +1125,21 @@
           renderSessions();
           break;
         case 'unresumable': {
-          // The file cannot be resumed at all; keep the tab but make the way out
-          // obvious, and name the reason instead of the generic exit notice.
-          // Drop the path too, or every reload restores the same damaged tab and
-          // shows the same error again.
+          // The file cannot be resumed at all. Drop the path first, or every
+          // reload restores the same tab and repeats this.
           this.ready = false;
           this.offline = true;
           this.path = null;
           saveTabs();
+          if (v.code === 'missing') {
+            // A chat that never reached the disk has no transcript to lose: it
+            // was empty. Restart it in the same folder silently instead of
+            // claiming something is broken.
+            this.offline = false;
+            this.send({ type: 'new', cwd: this.cwd, args: this.flags });
+            renderAll();
+            break;
+          }
           this.addMsg({ role: 'notice', text: String(v.message || T('This session cannot be resumed.')), retry: true });
           renderAll();
           break;
@@ -1252,6 +1259,13 @@
 
   function openSession(s) {
     closeMobileRail();
+    // A synthetic rail row stands for a tab that has no session file yet; its
+    // "path" is `live:<tabId>`, and resuming it would fail. Focus the tab instead.
+    if (s.synthetic) {
+      const live = S.tabs.find((t) => `live:${t.id}` === s.path);
+      if (live) activateTab(live.id);
+      return;
+    }
     const open = S.tabs.find((t) => sameSession(t, s));
     if (open) { activateTab(open.id); return; }
     const t = activeTab();

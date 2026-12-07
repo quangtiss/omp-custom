@@ -287,6 +287,66 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     check('a corrupt session offers a fresh chat', brokenState.retry, JSON.stringify(brokenState));
     check('no page errors on the corrupt session', errors6.length === 0, errors6.join('; '));
     await broken.close();
+
+    /* 7. A chat that never wrote its file (fresh chat, then reload) is missing,
+          not corrupt: the notice must not claim a damaged header. */
+    const ghostPath = path.join(SESSION_DIR, 'never-written.jsonl');
+    const g = await boot({}, '/tmp');
+    servers.push(g.srv);
+    const ghost = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    const errors7 = watchErrors(ghost);
+    await ghost.addInitScript((p) => {
+      localStorage.setItem('omp-web-tabs-v1', JSON.stringify({ paths: [p], active: p }));
+    }, ghostPath);
+    await ghost.goto(g.url);
+    await ghost.waitForSelector('.notice', { timeout: 15000 }).catch(() => {});
+    await ghost.waitForTimeout(800);
+    const ghostState = await ghost.evaluate(() => ({
+      notice: document.querySelector('.notice')?.textContent || '',
+      retry: !!document.querySelector('.notice-retry'),
+      ready: !!document.querySelector('#composer:not(.busy)') && !document.getElementById('hintText')?.textContent.includes('khôi phục'),
+      hint: document.getElementById('hintText')?.textContent || '',
+    }));
+    // A chat that never hit the disk was empty, so it restarts silently rather
+    // than showing an error the user cannot act on.
+    check('an unsaved chat is not reported as corrupt',
+      !/header/.test(ghostState.notice), JSON.stringify(ghostState));
+    check('an unsaved chat recovers without an error notice',
+      ghostState.notice === '' && ghostState.ready, JSON.stringify(ghostState));
+    check('no page errors on the unsaved chat', errors7.length === 0, errors7.join('; '));
+    await ghost.close();
+
+    /* 8. Opening the rail's synthetic row for a live chat must focus that tab,
+          not resume a `live:<id>` pseudo-path as if it were a session file. */
+    const p2 = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    const errors8 = watchErrors(p2);
+    await p2.goto(a.url);
+    await p2.waitForSelector('#input', { timeout: 15000 });
+    await p2.waitForTimeout(600);
+    await p2.evaluate(() => document.getElementById('newBtn').click());
+    await p2.waitForTimeout(500);
+    await p2.fill('#input', 'running chat please');
+    await p2.click('#send');
+    await p2.waitForTimeout(700);
+    const tabsBefore = await p2.evaluate(() => document.querySelectorAll('.tab').length);
+    const clickedLive = await p2.evaluate(() => {
+      const rows = [...document.querySelectorAll('.session')];
+      const live = rows.find((r) => r.classList.contains('running'));
+      if (!live) return false;
+      live.querySelector('.session-main')?.click();
+      return true;
+    });
+    await p2.waitForTimeout(900);
+    const liveOpen = await p2.evaluate(() => ({
+      tabs: document.querySelectorAll('.tab').length,
+      notices: [...document.querySelectorAll('.notice')].map((n) => n.textContent),
+    }));
+    check('the live rail row exists while a chat runs', clickedLive);
+    check('opening a live rail row focuses its tab instead of resuming a pseudo-path',
+      clickedLive && liveOpen.tabs === tabsBefore && liveOpen.notices.length === 0,
+      JSON.stringify({ tabsBefore, liveOpen }));
+    check('no page errors on the live rail row', errors8.length === 0, errors8.join('; '));
+    await p2.close();
   } finally {
     await browser.close();
     for (const s of servers) s.kill('SIGTERM');

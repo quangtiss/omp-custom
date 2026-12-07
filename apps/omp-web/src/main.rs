@@ -424,15 +424,26 @@ async fn handle_command(
                 drop(s);
             }
             let p = PathBuf::from(path);
-            // A file whose header is missing cannot be resumed by omp at all;
-            // say so and offer a fresh chat instead of a bare "omp exited".
-            if !has_session_header(&p) {
+            // Refuse what omp cannot resume, with the actual cause: a missing
+            // file is an untouched chat, not a corrupt one.
+            if let Some(block) = resume_block(&p) {
+                let (code, message) = match block {
+                    ResumeBlock::Missing => (
+                        "missing",
+                        format!("Chat này chưa lưu ra đĩa nên không resume được: {path}"),
+                    ),
+                    ResumeBlock::NoHeader => (
+                        "corrupt",
+                        format!(
+                            "Session này bị hỏng phần header (thiếu record \"session\") nên không resume được: {path}"
+                        ),
+                    ),
+                };
                 let _ = tx.send(json!({
                     "type": "unresumable",
                     "path": path,
-                    "message": json!(format!(
-                        "Session này bị hỏng phần header (thiếu record \"session\") nên omp không resume được: {path}"
-                    )),
+                    "code": code,
+                    "message": message,
                 }));
                 return;
             }
@@ -1940,6 +1951,24 @@ fn has_session_header(path: &Path) -> bool {
     read_record(path, "session").is_some()
 }
 
+/// Why a resume cannot work, as a stable code the page can translate.
+/// `missing` is normal: a fresh chat learns its `sessionFile` before it writes
+/// the file, so a reload of an untouched chat must not look corrupt.
+enum ResumeBlock {
+    Missing,
+    NoHeader,
+}
+
+fn resume_block(path: &Path) -> Option<ResumeBlock> {
+    if !path.exists() {
+        return Some(ResumeBlock::Missing);
+    }
+    if !has_session_header(path) {
+        return Some(ResumeBlock::NoHeader);
+    }
+    None
+}
+
 fn session_id(path: &Path) -> String {
     read_record(path, "session")
         .and_then(|v| v["id"].as_str().map(str::to_string))
@@ -2481,6 +2510,28 @@ mod tests {
         assert!(has_session_header(&good));
         assert!(!has_session_header(&bad));
         assert!(!has_session_header(&dir.join("missing.jsonl")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_session_is_not_reported_as_corrupt() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-block-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.jsonl");
+        let bad = dir.join("bad.jsonl");
+        std::fs::write(&good, "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/tmp\"}\n").unwrap();
+        std::fs::write(&bad, "{\"type\":\"custom\"}\n").unwrap();
+        assert!(resume_block(&good).is_none());
+        // A fresh chat knows its file before the first write; F5 must not call it corrupt.
+        assert!(matches!(resume_block(&dir.join("new.jsonl")), Some(ResumeBlock::Missing)));
+        assert!(matches!(resume_block(&bad), Some(ResumeBlock::NoHeader)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
