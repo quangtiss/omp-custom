@@ -129,6 +129,17 @@ Nếu vẫn đứt: kiểm tra `features.unexpectedStopDetection` còn `smart` k
 xem log có dòng `"message":"agent_end maintenance routing"` với
 `"route":"unexpected-stop-handled"` hay không.
 
+**Đã chứng minh end-to-end (2026-12-07, sau khi sửa):** chạy
+`omp -p --system-prompt "…reply with ONE sentence announcing what you are about
+to do, then stop"` trong `/tmp/udtest` → model chỉ nói một câu dẫn, rồi log ghi
+`agent.continue scheduled {"source":"unexpected-stop-retry"}` và
+`"route":"unexpected-stop-handled"`; lượt tự chạy tiếp và hoàn thành file.
+Trước khi sửa, cùng tình huống này kết thúc bằng `route: bottom-checkCompaction`
+và đứng im.
+
+**Còn phải làm:** phiên omp đang chạy (pid 49996, do omp-web 8787 giữ) vẫn nạp
+config cũ trong RAM; chỉ sau khi restart omp-web thì `smart` mới áp cho phiên đó.
+
 ## Lệnh kiểm tra tối thiểu
 
 ```sh
