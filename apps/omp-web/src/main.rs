@@ -1508,8 +1508,42 @@ fn session_thread(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+// A row is ordered by when the chat was *started*, never by its mtime: opening a
+// chat rewrites the file, and sorting on that made every click yank the row to the
+// top of its folder. omp names the file after its creation instant, so that
+// timestamp is stable for the life of the chat.
+fn session_created(path: &Path) -> Option<SystemTime> {
+    let name = path.file_name()?.to_str()?;
+    let (stamp, _) = name.split_once('_')?;
+    // 2026-12-07T02-03-05-351Z
+    let mut it = stamp.split(['T', '-']);
+    let y: i64 = it.next()?.parse().ok()?;
+    let mo: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.parse().ok()?;
+    let h: i64 = it.next()?.parse().ok()?;
+    let mi: i64 = it.next()?.parse().ok()?;
+    let s_: i64 = it.next()?.parse().ok()?;
+    let ms: i64 = it.next()?.trim_end_matches('Z').parse().ok()?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let (y, mo) = if mo <= 2 { (y - 1, mo + 12) } else { (y, mo) };
+    // Days since the epoch, Howard Hinnant's civil-from-days inverse.
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (mo - 3) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + h * 3600 + mi * 60 + s_;
+    if secs < 0 {
+        return None;
+    }
+    Some(SystemTime::UNIX_EPOCH + Duration::from_millis((secs * 1000 + ms) as u64))
+}
+
 fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Vec<Value> {
-    let mut rows: Vec<(SystemTime, Value)> = Vec::new();
+    // (created, modified, row): created orders the rail, modified only labels the age.
+    let mut rows: Vec<(SystemTime, SystemTime, Value)> = Vec::new();
     let mut memo = cache.lock().unwrap();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let Ok(dirs) = std::fs::read_dir(sessions_root()) else {
@@ -1558,15 +1592,19 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Vec
             };
             let mut row = entry;
             row["age"] = json!(age_label(modified));
-            rows.push((modified, row));
+            row["started"] = json!(session_created(&path)
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0));
+            rows.push((session_created(&path).unwrap_or(modified), modified, row));
         }
     }
     // Sessions deleted or trashed since the last scan must not keep a cached row.
     memo.retain(|path, _| seen.contains(path));
     // Keep every resumable file: CLI resume exposes each continuation branch.
     // Forks share a cache key but are distinct conversations with their own transcript.
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
-    rows.into_iter().map(|(_, row)| row).collect()
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    rows.into_iter().map(|(_, _, row)| row).collect()
 }
 
 fn age_label(modified: SystemTime) -> String {
@@ -2549,6 +2587,19 @@ mod tests {
         assert_eq!(summarize_exit(""), "");
         // A crash with no `error:` prefix still reports its last line.
         assert_eq!(summarize_exit("segfault\nbye"), "bye");
+    }
+
+    // The rail order must not depend on when a chat was last touched: resuming
+    // one rewrites its mtime, and sorting on that moved rows under the cursor.
+    #[test]
+    fn session_created_reads_the_stable_file_stamp() {
+        let p = Path::new("/s/2026-12-07T02-03-05-351Z_01a24e3d.jsonl");
+        let t = session_created(p).expect("stamp parses");
+        let secs = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        // 2026-12-07T02:03:05Z
+        assert_eq!(secs, 1_796_608_985);
+        assert!(session_created(Path::new("/s/no-stamp.jsonl")).is_none());
+        assert!(session_created(Path::new("/s/9999-99-99T00-00-00-000Z_x.jsonl")).is_none());
     }
 
     #[test]

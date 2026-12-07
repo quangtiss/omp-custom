@@ -91,7 +91,7 @@
     'Send': 'Gửi',
     'Other': 'Khác',
     'Your answer': 'Câu trả lời của bạn',
-    'Close tab': 'Đóng tab',
+    'Close chat': 'Đóng chat',
     'Session actions': 'Thao tác phiên',
     'Refresh sessions': 'Tải lại phiên',
     'Folders': 'Thư mục',
@@ -283,8 +283,8 @@
     'Cancel dialog': 'Huỷ hộp thoại',
     'New line': 'Xuống dòng',
     'Shortcut help': 'Trợ giúp phím tắt',
-    'Cmd+T and Cmd+W are reserved by the browser; the web build uses Alt.':
-      'Cmd+T và Cmd+W do trình duyệt giữ; bản web dùng Alt.',
+    'Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.':
+      'Alt (hoặc Cmd trên macOS) cộng một chữ cái. Cmd+T và Cmd+W do trình duyệt giữ.',
     'Saved automatically': 'Lưu tự động',
     'Language': 'Ngôn ngữ',
     'Interface language': 'Ngôn ngữ giao diện',
@@ -380,7 +380,7 @@
     'Commands with arguments open in the composer for you to finish.': 'Các command có tham số sẽ được đưa vào composer để anh nhập tiếp.',
     'Motion respects <code>prefers-reduced-motion</code>; no animation is required to understand state.': 'Hiệu ứng tôn trọng <code>prefers-reduced-motion</code>; không có animation nào là bắt buộc để hiểu trạng thái.',
     'Notifications appear only when the tab is hidden and never include transcript content.': 'Notification chỉ hiện khi tab đang ẩn; nội dung không chứa transcript.',
-    'Cmd+T and Cmd+W stay with the browser; the web app uses Alt to avoid system keys.': 'Cmd+T và Cmd+W do trình duyệt giữ; bản web dùng Alt để không đụng phím hệ thống.',
+    'Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.': 'Alt (hoặc Cmd trên macOS) cộng một chữ cái. Cmd+T và Cmd+W do trình duyệt giữ.',
     'Changes are saved automatically': 'Thay đổi được lưu tự động',
     '«{0}» replied': '«{0}» đã trả lời',
     'Vision': 'Thị giác',

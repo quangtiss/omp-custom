@@ -176,8 +176,11 @@
 
   function saveTabs() {
     try {
-      const paths = S.tabs.filter((t) => t.path).map((t) => t.path);
-      const active = S.tabs.find((t) => t.id === S.activeId && t.path)?.path || null;
+      // One chat is on screen at a time, so the visible one comes back on a
+      // reload; a chat still replying in the background comes back too, or its
+      // turn would be lost. Every other chat is resumed from the rail.
+      const active = activeTab()?.path || null;
+      const paths = S.tabs.filter((t) => t.path && (t.path === active || t.busy)).map((t) => t.path);
       localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active }));
     } catch {}
   }
@@ -663,7 +666,7 @@
           this.ready = false;
           this.offline = false;
           if (this === activeTab()) renderAll();
-          else renderTabs();
+          else renderChrome();
           break;
         }
         case 'history':
@@ -692,7 +695,7 @@
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
             if (this === activeTab()) renderTranscript();
-            renderTabs();
+            renderChrome();
           }
           break;
           }
@@ -772,7 +775,7 @@
           }
           if (this.path && !S.sessions.some((s) => s.path === this.path)) this.send({ type: 'list' });
           if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); }
-          if (metaChanged) { renderTabs(); renderSessions(); }
+          if (metaChanged) { renderChrome(); renderSessions(); }
           break;
         case 'ready':
           this.ready = true;
@@ -795,7 +798,7 @@
           this.busy = true;
           this.done = false;
           this.ready = true;
-          renderTabs();
+          renderChrome();
           renderHeader();
           renderComposer();
           updatePending();
@@ -807,7 +810,7 @@
         case 'agent_start':
           this.busy = true;
           this.done = false;
-          renderTabs();
+          renderChrome();
           renderHeader();
           renderSessions();
           renderComposer();
@@ -897,7 +900,7 @@
           ghost(T('Context cleared'));
           break;
         case 'session_info_update':
-          if (v.title) { this.title = v.title; renderTabs(); renderHeader(); renderSessions(); }
+          if (v.title) { this.title = v.title; renderChrome(); renderHeader(); renderSessions(); }
           break;
         case 'message_start':
           if (v.message && v.message.role === 'assistant') {
@@ -977,7 +980,7 @@
           this.curTools.set(toolId, tool);
           this.curTool = tool;
           if (this === activeTab()) { renderActivity(); updatePending(); this.follow(false); }
-          renderTabs();
+          renderChrome();
           break;
         }
         case 'tool_execution_update': {
@@ -1040,7 +1043,7 @@
             maybeNotify(this);
             if (!document.hidden && this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
           }
-          renderTabs();
+          renderChrome();
           renderHeader();
           renderSessions();
           renderComposer();
@@ -1115,7 +1118,7 @@
           S.sessions = S.sessions.map((s) => s.path === v.path ? { ...s, title: v.title } : s);
           for (const t of S.tabs) if (t.path === v.path) t.title = v.title;
           renderSessions();
-          renderTabs();
+          renderChrome();
           renderHeader();
           break;
         case 'trashed':
@@ -1215,26 +1218,47 @@
     return S.tabs.find((t) => t.id === S.activeId) || null;
   }
 
+  let booting = false;
+
   function createTab(opts = {}) {
     const existing = opts.path && S.tabs.find((t) => t.path === opts.path);
     if (existing) { activateTab(existing.id); return existing; }
     if (!opts.path && !opts.flags) opts = { ...opts, flags: sessionFlags() };
     const t = new ChatTab(opts);
     S.tabs.push(t);
-    if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
     S.activeId = t.id;
-    saveTabs();
+    if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
+    pruneChats(t.id);
     renderAll();
     setTimeout(() => input.focus(), 0);
     return t;
   }
 
+  // One chat is visible at a time. A background chat is only worth keeping while
+  // it is still replying (its child keeps streaming, its socket stays up) or
+  // still settling; anything idle is closed so switching never leaves unused omp
+  // children behind. A draft on a saved chat survives (drafts are keyed by path).
+  function pruneChats(keepId) {
+    // Booting restores several chats on purpose (one visible, others replying).
+    if (booting) return;
+    for (const t of [...S.tabs]) {
+      // A tab restored from localStorage has not reached the server yet, so its
+      // live state is unknown: closing it now would kill a turn still running.
+      if (t.id === keepId || t.busy || t.reconnecting || !t.connected) continue;
+      // Text typed, or files attached, in a chat that never reached disk has
+      // nowhere to be restored from, so that chat stays until it is sent or cleared.
+      if (!t.path && (t.draft || t.attachments.length || t.pending.length)) continue;
+      closeTab(t.id);
+    }
+  }
+
   function activateTab(id, focusComposer = true) {
     if (S.activeId === id) return;
     S.activeId = id;
-    saveTabs();
     const t = activeTab();
     if (t) t.unread = false;
+    pruneChats(id);
+    saveTabs();
     closeMobileRail();
     closeOverlays();
     renderAll();
@@ -1359,7 +1383,7 @@
   function renderAll() {
     applyPrefs();
     setIcons();
-    renderTabs();
+    renderChrome();
     renderHeader();
     renderSessions();
     renderTranscript();
@@ -1368,67 +1392,10 @@
     renderConn();
   }
 
-  function renderTabs() {
-    const root = $('tabstrip');
-    root.textContent = '';
-    for (const t of S.tabs) {
-      const b = document.createElement('div');
-      b.className = `tab${t.id === S.activeId ? ' active' : ''}${t.busy ? ' running' : ''}${t.done && !t.busy ? ' done' : ''}`;
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', t.id === S.activeId ? 'true' : 'false');
-      b.tabIndex = t.id === S.activeId ? 0 : -1;
-      b.title = `${titleText(t.title, t.path)}${t.cwd ? ' — ' + t.cwd : ''}`;
-      const dot = document.createElement('span');
-      dot.className = 'tab-dot';
-      const title = document.createElement('span');
-      title.className = 'tab-title';
-      title.textContent = titleText(t.title, t.path) + (t.unread ? ' •' : '');
-      const x = document.createElement('button');
-      x.className = 'tab-close';
-      x.type = 'button';
-      x.title = T('Close tab');
-      x.setAttribute('aria-label', T('Close tab'));
-      x.appendChild(svgEl('x'));
-      x.addEventListener('click', (e) => { e.stopPropagation(); closeTab(t.id); });
-      b.append(dot, title);
-      if (t.busy) {
-        const live = document.createElement('span');
-        live.className = 'tab-live';
-        live.innerHTML = '<i></i><i></i><i></i>';
-        live.title = T('replying');
-        b.appendChild(live);
-      }
-      b.append(x);
-      b.addEventListener('click', () => activateTab(t.id));
-      b.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activateTab(t.id); }
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          const i = S.tabs.findIndex((x) => x.id === t.id);
-          const next = S.tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + S.tabs.length) % S.tabs.length];
-          if (next) { activateTab(next.id, false); const el = $('tabstrip').querySelector(`[data-tab-id="${next.id}"]`); el && el.focus(); }
-        }
-      });
-      b.dataset.tabId = t.id;
-      root.appendChild(b);
-    }
-    const add = document.createElement('button');
-    add.className = 'icon-btn tab-new';
-    add.type = 'button';
-    add.title = T('New chat');
-    add.setAttribute('aria-label', T('New chat'));
-    add.appendChild(svgEl('plus'));
-    add.addEventListener('click', () => createTab({}));
-    root.appendChild(add);
+  // One chat is on screen at a time, so there is no tab strip to paint: this
+  // only keeps the browser-title unread count and the rail's live counter honest.
+  function renderChrome() {
     updateDocTitle();
-    const activeEl = root.querySelector('.tab.active');
-    if (activeEl) requestAnimationFrame(() => {
-      const left = activeEl.offsetLeft;
-      if (left < root.scrollLeft) root.scrollLeft = left;
-      else if (left + activeEl.offsetWidth > root.scrollLeft + root.clientWidth) {
-        root.scrollLeft = left + activeEl.offsetWidth - root.clientWidth;
-      }
-    });
     const running = S.tabs.filter((t) => t.busy).length;
     const badge = $('railLive');
     badge.textContent = running ? `${running} ${T('live')}` : '';
@@ -1517,8 +1484,16 @@
     // ends, and a resumed one is scanned without the live flags), so add its row.
     const synthetic = S.tabs
       .filter((t) => t.busy && !S.sessions.some((s) => t.path && s.path === t.path))
-      .map((t) => ({ path: `live:${t.id}`, title: t.title || T('New chat'), cwd: t.cwd, age: '', synthetic: true }));
-    const all = synthetic.concat(S.sessions);
+      .map((t) => ({
+        path: `live:${t.id}`, title: t.title || T('New chat'), cwd: t.cwd, age: '',
+        // Same ordering key as a saved chat, so a live row does not jump around
+        // the folder while it runs.
+        started: t.turnStart || 0, synthetic: true,
+      }));
+    // One order for the whole rail: when the chat was started. Sorting by mtime
+    // made every open/refresh move rows; this key never changes for a chat.
+    const all = synthetic.concat(S.sessions)
+      .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0));
     const recent = all.filter((s) => !archived.has(s.path) && match(s));
     const parked = all.filter((s) => archived.has(s.path) && match(s));
     const label = (text, action) => {
@@ -1552,7 +1527,11 @@
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(s);
     }
-    for (const [cwd, list] of groups) {
+    // Folders are ordered by their newest chat, so the folder order is stable too
+    // while rows inside a folder never move on their own.
+    const groupsSorted = [...groups].sort((a, b) =>
+      (Number(b[1][0]?.started) || 0) - (Number(a[1][0]?.started) || 0));
+    for (const [cwd, list] of groupsSorted) {
       const isOpen = !!q || !collapsed.has(cwd);
       let running = 0;
       for (const s of list) {
@@ -2843,7 +2822,7 @@
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: sentAttachments(item.attachments) });
     t.stick = true;
     t._pinTurn = true;
-    renderTabs();
+    renderChrome();
     renderHeader();
     renderComposer();
     updatePending();
@@ -3702,7 +3681,7 @@
           <section class="settings-pane" role="tabpanel" data-settings-pane="shortcuts">
             <h3 class="settings-title">Global</h3>
             <div class="shortcut-grid">
-              <div><span>New chat</span><kbd>Alt N</kbd></div><div><span>Close tab</span><kbd>Alt W</kbd></div>
+              <div><span>New chat</span><kbd>Alt N</kbd></div><div><span>Close chat</span><kbd>Alt W</kbd></div>
               <div><span>Choose model</span><kbd>Alt K</kbd></div><div><span>Choose folder</span><kbd>Alt O</kbd></div>
               <div><span>Refresh sessions</span><kbd>Alt R</kbd></div><div><span>Settings</span><kbd>Alt ,</kbd></div>
               <div><span>Attach files</span><kbd>Paste · Drop</kbd></div><div><span>Shortcut help</span><kbd>?</kbd></div>
@@ -3714,7 +3693,7 @@
               <div><span>Queue message</span><kbd>Enter</kbd></div><div><span>Steer current turn</span><kbd>Alt Enter</kbd></div>
               <div><span>Close overlay</span><kbd>Esc</kbd></div>
             </div>
-            <p class="settings-hint">${T('Cmd+T and Cmd+W stay with the browser; the web app uses Alt to avoid system keys.')}</p>
+            <p class="settings-hint">${T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.')}</p>
           </section>
         </div>
       </div>`;
@@ -3864,13 +3843,13 @@
       small: true,
       body: `<div style="display:grid;gap:8px;font-size:calc(12px * var(--font-scale))">
         <div class="row"><span class="grow">New chat</span><kbd>Alt N</kbd></div>
-        <div class="row"><span class="grow">Close tab</span><kbd>Alt W</kbd></div>
+        <div class="row"><span class="grow">Close chat</span><kbd>Alt W</kbd></div>
         <div class="row"><span class="grow">Choose model</span><kbd>Alt K</kbd></div>
         <div class="row"><span class="grow">Choose folder</span><kbd>Alt O</kbd></div>
         <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
-      </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">${T('Cmd+T and Cmd+W are reserved by the browser; the web build uses Alt.')}</p>`,
+      </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">${T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.')}</p>`,
       footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
       onMount: () => { $('shortcutsDone').onclick = closeModal; },
     });
@@ -4025,7 +4004,7 @@
     const t = activeTab();
     if (t && t.unread) {
       t.unread = false;
-      renderTabs();
+      renderChrome();
     }
     updateDocTitle();
   });
@@ -4103,14 +4082,16 @@
         e.preventDefault(); openShortcuts(); return;
       }
     }
-    if (!e.altKey) return;
-    const k = e.key.toLowerCase();
-    if (k === 'n') { e.preventDefault(); createTab({}); }
-    else if (k === 'w') { if (activeTab()) { e.preventDefault(); closeTab(activeTab().id); } }
-    else if (k === 'k') { e.preventDefault(); openModelPicker(); }
-    else if (k === 'o') { e.preventDefault(); openFolderModal(); }
-    else if (k === 'r') { e.preventDefault(); refreshSessions(); }
-    else if (k === ',') { e.preventDefault(); openSettings(); }
+    if (!e.altKey && !e.metaKey) return;
+    // Option on macOS turns e.key into a composed character (Option+N → "Dead"),
+    // so match the physical key instead.
+    const code = e.code || '';
+    if (code === 'KeyN') { e.preventDefault(); createTab({}); }
+    else if (code === 'KeyW') { if (activeTab()) { e.preventDefault(); closeTab(activeTab().id); } }
+    else if (code === 'KeyK') { e.preventDefault(); openModelPicker(); }
+    else if (code === 'KeyO') { e.preventDefault(); openFolderModal(); }
+    else if (code === 'KeyR') { e.preventDefault(); refreshSessions(); }
+    else if (code === 'Comma') { e.preventDefault(); openSettings(); }
   });
 
   window.addEventListener('resize', autosize);
@@ -4418,11 +4399,15 @@
     if (t && t.busy) updatePending();
   }, 1000);
   const savedTabs = loadTabs();
+  booting = true;
   if (savedTabs.paths.length) {
-    for (const path of savedTabs.paths) createTab({ path });
-    const active = S.tabs.find((t) => t.path === savedTabs.active);
-    if (active) activateTab(active.id, false);
+    // The visible chat goes last so it starts out active: the others are chats
+    // that were still replying, kept alive in the background.
+    const paths = savedTabs.paths.filter((p) => p !== savedTabs.active);
+    if (savedTabs.active) paths.push(savedTabs.active);
+    for (const path of paths) createTab({ path });
   } else {
     createTab({ cwd: S.prefs.lastFolder || '' });
   }
+  booting = false;
 })();

@@ -37,15 +37,17 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 
 ## Features
 
-- multi-tab chats, tab strip, per-tab draft; open session tabs and the active one are restored after a reload
+- one chat on screen at a time, per-chat draft: opening another chat closes the idle one
+  (a chat that is still replying keeps streaming in the background and stays in the
+  rail); the visible chat and any still-running one come back after a reload
 - session rail grouped by project folder (collapsible), search, archive group, rename, delete, resume history; fork continuations are listed individually and marked "fork" like CLI resume
-- refuses duplicate resumes: another omp-web tab/window or external omp lease is reported, not forked
+- refuses duplicate resumes: another omp-web window or external omp lease is reported, not forked
 - streaming assistant text and thinking blocks
 - one live turn line: elapsed time plus the current step and its latest detail
   (the current reasoning line, or the running command); it stays as
   `Worked for Ns` after the turn, and the server records that duration on the
   user message so it survives a reload
-- live badges for parallel chats (tab dots, rail counter, replying pill)
+- live badges for background chats (rail counter, running dots, replying pill)
 - fast transcript open: newest 220 messages render first, with an anchor-preserving “Load earlier” control
 - a sent prompt pins to the top with a viewport of room for the reply; the view
   follows automatically once the reply fills that space
@@ -86,12 +88,15 @@ object there; no UI code changes are needed.
 
 ## Shortcuts
 
-`Alt N` new chat · `Alt W` close tab · `Alt K` models · `Alt O` folder ·
+`Alt N` new chat · `Alt W` close chat · `Alt K` models · `Alt O` folder ·
 `Alt R` refresh sessions · `Alt ,` settings ·
 `Esc` close overlay.
 
-Browser-reserved shortcuts such as Cmd+T cannot be captured by a page, so the
-web build uses Alt.
+On macOS, `Cmd` works as the modifier too (`Cmd N`, `Cmd W`, …). The handler
+matches the physical key (`e.code`), because `Option` composes `e.key` into a
+dead character and comparing letters silently fails there. Browser-reserved
+combinations such as `Cmd T` still belong to the browser.
+
 
 ## Updates
 
@@ -112,7 +117,8 @@ binary elsewhere only changes with `omp-custom-update all`.
 
 ## Limits
 
-- Browser tabs each keep their own omp child; closing the tab kills it.
+- One chat is open at a time; closing it kills its omp child. A chat that is
+  still replying survives in the background and is reachable from the rail.
 - Native integrations (global shortcuts, tray, menu bar, always-on notifications)
   are not available in a browser. Everything project-related still runs through
   omp with the user's filesystem permissions.
