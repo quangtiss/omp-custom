@@ -119,6 +119,27 @@ try {
         } else {
             Write-Host "graphifyy missing: install uv, then 'uv tool install graphifyy'"
         }
+
+        if (Get-Command playwright-cli -ErrorAction SilentlyContinue) {
+            Write-Host "playwright-cli: already installed"
+        } elseif (Get-Command npm -ErrorAction SilentlyContinue) {
+            Write-Host "Installing @playwright/cli (for /skill:playwright-cli)..."
+            npm install -g @playwright/cli@0.1.25
+        } else {
+            Write-Host "playwright-cli missing: install Node.js, then 'npm install -g @playwright/cli@0.1.25'"
+        }
+
+        # REA (MCP server), ~202 MB; skip with OMP_CUSTOM_SKIP_REA=1.
+        if (-not $env:OMP_CUSTOM_SKIP_REA) {
+            if (Get-Command rea -ErrorAction SilentlyContinue) {
+                Write-Host "rea: already installed"
+            } elseif (Get-Command npm -ErrorAction SilentlyContinue) {
+                Write-Host "Installing rea-agents (MCP server for /skill:reverse-engineer-anything)..."
+                npm install -g rea-agents@7.0.0
+            } else {
+                Write-Host "rea missing: install Node.js, then 'npm install -g rea-agents@7.0.0'"
+            }
+        }
     }
 
     Write-Host "Done. Run 'omp' to verify."

@@ -185,6 +185,29 @@ if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
   else
     echo "Thiếu graphifyy: cài bằng 'uv tool install graphifyy' (https://docs.astral.sh/uv/)"
   fi
+
+  if command -v playwright-cli >/dev/null 2>&1; then
+    echo "playwright-cli: đã có ($(playwright-cli --version 2>/dev/null | tail -n 1))"
+  elif command -v npm >/dev/null 2>&1; then
+    echo "Đang cài @playwright/cli (skill /skill:playwright-cli)..."
+    npm install -g @playwright/cli@0.1.25 >/dev/null 2>&1 \
+      || echo "Cài playwright-cli thất bại — chạy tay: npm install -g @playwright/cli@0.1.25"
+  else
+    echo "Thiếu playwright-cli: cài npm rồi 'npm install -g @playwright/cli@0.1.25'"
+  fi
+
+  # REA (MCP server) — 202 MB, chậm; bỏ qua bằng OMP_CUSTOM_SKIP_REA=1.
+  if [ -z "${OMP_CUSTOM_SKIP_REA:-}" ]; then
+    if command -v rea >/dev/null 2>&1; then
+      echo "rea: đã có ($(rea --version 2>/dev/null | tail -n 1))"
+    elif command -v npm >/dev/null 2>&1; then
+      echo "Đang cài rea-agents (MCP server /skill:reverse-engineer-anything)..."
+      npm install -g rea-agents@7.0.0 >/dev/null 2>&1 \
+        || echo "Cài rea-agents thất bại — chạy tay: npm install -g rea-agents@7.0.0"
+    else
+      echo "Thiếu rea: cài npm rồi 'npm install -g rea-agents@7.0.0'"
+    fi
+  fi
 fi
 
 # 6. desktop-input: build từ repo, không phải dependency ngoài, nên không nằm trong cổng SKIP_DEPS.
