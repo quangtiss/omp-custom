@@ -121,6 +121,8 @@ install_tree() {
 install_file "$REPO_DIR/config/config.yml" "$AGENT_DIR/config.yml" config.yml
 install_file "$REPO_DIR/config/models.yml" "$AGENT_DIR/models.yml" models.yml
 install_file "$REPO_DIR/config/mcp.json" "$AGENT_DIR/mcp.json" mcp.json
+# Global agent rules (model-usage policy). install_file backs up an existing copy.
+install_file "$REPO_DIR/config/AGENTS.md" "$AGENT_DIR/AGENTS.md" AGENTS.md
 
 for f in "$REPO_DIR"/extensions/*; do
   [ -e "$f" ] || continue
@@ -134,6 +136,11 @@ done
 
 if [ -d "$REPO_DIR/skills" ]; then
   install_tree "$REPO_DIR/skills" "$AGENT_DIR/skills" skills
+fi
+
+# TTSR rules: a deterministic backstop for stops the judge misses.
+if [ -d "$REPO_DIR/rules" ]; then
+  install_tree "$REPO_DIR/rules" "$AGENT_DIR/rules" rules
 fi
 
 for f in "$REPO_DIR"/themes/*.json; do

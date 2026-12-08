@@ -76,8 +76,27 @@ update:
 # đều thất bại. `llm` = dùng chính model của phiên.
 providers:
   judgmentProvider: llm
+# Không tự đổi sang model khác khi lỗi: chỉ đổi khi provider báo hết hạn mức.
+retry:
+  fallbackOn: usage-limit
+power:
+  # Uỷ quyền cho engine tự giữ máy thức trong lúc chạy lượt (macOS `caffeinate -i`).
+  # Không có nó, máy idle ngủ giữa lượt dài -> socket đứt, lượt dừng. Đo trên máy
+  # này: 2 lần child bị SIGTERM đúng lúc omp-web restart, không có lần nào do sleep
+  # (pmset log trống) — nhưng đây là đường chết không thể thấy trước, bật rẻ hơn.
+  # Ba mức: idle (chỉ màn hình tắt) · display · system. `display` giữ thêm màn hình.
+  sleepPrevention: idle
 features:
   # Agent tự tiếp tục khi nó thông báo việc sắp làm rồi dừng giữa lượt (kiểu
-  # "Giờ thêm i18n keys:"). "mechanical" chỉ bắt lượt rỗng; "smart" phân loại
-  # cả lượt chỉ có text.
+  # "Giờ thêm i18n keys:").
+  # Đo trong binary (session/unexpected-stop-classifier): mode "mechanical"
+  # THOÁT NGAY khi lượt có chữ — chỉ "smart" mới gọi classifier cho lượt
+  # text-only. Nên "mechanical" không bao giờ cứu được kiểu dừng này; session
+  # 12-08 có 9 lượt stop kiểu đó, tất cả đi route bottom-checkCompaction rồi hết.
+  # "smart" tốn đúng 1 request judge/lượt dừng-có-chữ, chạy trên `@smol`
+  # (flash-fast) vì `@tiny` không cài local model. Đo 12-07: 21 request/ngày.
   unexpectedStopDetection: smart
+  # Judge bị abort sau 3s mặc định; flash-fast đo 1.6s nên 3s là sát. Nới để
+  # một lượt chậm không biến thành "classification failed" (im lặng = vẫn dừng).
+judgment:
+  attemptTimeoutMs: 5000

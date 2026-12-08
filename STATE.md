@@ -140,6 +140,174 @@ và đứng im.
 **Còn phải làm:** phiên omp đang chạy (pid 49996, do omp-web 8787 giữ) vẫn nạp
 config cũ trong RAM; chỉ sau khi restart omp-web thì `smart` mới áp cho phiên đó.
 
+## Sự cố 2026-12-08 (c): dừng đột ngột KHÔNG phải chuyện của web
+
+Người dùng: "web detect kết thúc dựa vào text của response hay sao?". Không.
+Việc "lượt đã xong chưa" do **omp** (engine) quyết định; omp-web chỉ stream lại.
+
+Hai lớp, nguyên nhân khác nhau, cả hai đều đã đo:
+
+**Lớp 1 — model dừng sau một câu dẫn.** `stopReason: stop`, content chỉ có text,
+không toolCall. Xảy ra 61 lần trên toàn bộ session trên máy này. `smart`
+(classifier) đã bắt được 22/61 = 36%. Đây là lý do "fix mãi vẫn bị": judge không
+sai hoàn toàn, nó chỉ **bỏ sót** những câu ngắn kiểu "Xong. Verify:" (13 ký tự,
+output 7 token) — classifier coi đó là "đã xong việc".
+
+Đo lại 61 lượt đó: 22 `true`, 39 `false`. Trong 39 `false` có 6 lượt là
+"announce rồi stop" thật (kết thúc bằng "… nói, tôi viết script.",
+"… nói là làm.", "Sửa camera rồi chụp."). Các `false` còn lại là kết thúc thật
+(đã bỏ qua / rủi ro / skipped) — đúng.
+
+**Lớp 2 — vòng chờ async.** Phiên Discord (01a25377) dừng ở 09:09 vì
+`wait` trên job nền; log có `Async job completion delivery superseded:
+Yield queue entry became stale: async-result` (14:28). Đây là đường khác, không
+phải text-stop.
+
+### Đã sửa (cả hai lớp)
+
+- `features.unexpectedStopDetection: smart` + `judgment.attemptTimeoutMs: 5000`
+  (mục trên) — bắt lớp 1 khi judge quyết đúng.
+- **TTSR rule `no-announce-stop`** (`rules/no-announce-stop.md` trong repo,
+  `install.sh` cài vào `$AGENT_DIR/rules/`) — regex thuần, **không gọi model**,
+  khớp giữa stream và `agent.continue scheduled source=ttsr-interrupt`.
+  Đo: `omp ttsr test` HIT "Xong. Verify:", "Now I will add the i18n keys:",
+  "Let me run the tests next."; miss đúng các câu kết thúc thật
+  ("The fix is done and tests pass."). Chạy thật:
+  `16:11:24 TTSR condition matched {"source":"text"}` →
+  `agent.continue scheduled {"source":"ttsr-interrupt"}` → request kế tiếp chạy
+  ngay 16:11:24, phiên sống tiếp đến 16:14:31 (hết timeout của lệnh test) —
+  tức interrupt không làm đứt lượt, chỉ nối thêm lượt.
+  Rule format: `condition:` phải là **một dòng** (block `condition:` với list
+  bị từ chối: "has no usable TTSR condition").
+
+Còn hở: câu announce không khớp regex (kiểu "Sửa camera rồi chụp.") vẫn lọt —
+regex chỉ phủ được mẫu đã thấy. Muốn phủ rộng thì phải thêm mẫu, không phải
+thêm model.
+
+## Bản đồ cơ chế có thể kết thúc lượt (đo trên omp 19.4.9)
+
+Đọc `agent_end maintenance routing` trong log = chỗ duy nhất engine quyết định lượt
+xong. Các route thật, kèm điều kiện trong binary:
+
+| route / source | điều kiện | có cứu được "announce rồi dừng"? |
+|---|---|---|
+| `unexpected-stop-handled` | `smart` + judge trả `true`, tối đa **3 lần/lượt** (`var fe = 3`) | có, nhưng judge bỏ sót câu ngắn (đo: 22/61) |
+| `ttsr-interrupt` | regex rule khớp stream, **không gọi model** | có, tất định |
+| `empty-stop-handled` | lượt rỗng (không text, không toolCall), tối đa **3 lần** (`var ee = 3`) | không (đây là lượt rỗng) |
+| `malformed-function-call-handled` | lỗi `MalformedFunctionCall` | không |
+| `committed-text-stream-stall-continued` | stream đứt sau khi đã có text | không |
+| `bottom-checkCompaction` | không route nào ở trên khớp → **kết thúc lượt** | — |
+
+Ngoài phần text, các đường làm lượt đứng hẳn:
+- `reason: sigterm` — child bị kill. Đo 12-08: **9 lần**, đều do restart/thay binary,
+  1 lần có `pendingToolCalls: 1`. omp-web chỉ kill theo `abandoned()` (60s rảnh,
+  12h khi `turn_open`), nên đây không phải nguồn tự phát.
+- `Async job completion delivery superseded … Yield queue entry became stale`
+  (`session/yield-queue.ts`, `isStale: K => K.epoch !== this.#Pt || isDeliverySuppressed`)
+  — kết quả job nền bị bỏ khi epoch đổi (model/mode/compaction). Không phải lỗi,
+  nhưng với mission dài thì đó là một lần "mất" thông báo hoàn tất.
+- `goal.continuationModes` mặc định `["interactive"]` — **omp-web chạy `--mode rpc`**,
+  nên goal mode KHÔNG auto-continue trong chat web (code: `includes(Dbn)` với
+  `Dbn = "rpc"`). Đây là lý do một số phiên dừng mà không có route nào trong bảng.
+- `AgentStorage schema version mismatch current:6 expected:8` — xảy ra đúng lúc
+  binary tự nâng 19.4.4 → 19.4.9 (16:19). Tự khỏi sau khi DB migrate.
+
+### Kết luận cho "fix mãi vẫn bị"
+
+Không có một cơ chế duy nhất. Đo trên log 12-08: 58 `entered`, 43
+`bottom-checkCompaction`, 4 `unexpected-stop-handled`, 1 `ttsr-interrupt`.
+`bottom-checkCompaction` là "không ai cứu" — và đó là đa số. Vì vậy phải có
+backstop tất định (TTSR) chứ không thể chỉ tinh chỉnh judge.
+
+## Quy tắc model (2026-12-07) — đã áp và đã cài
+
+Người dùng yêu cầu: không tự gọi model tốn tiền để test.
+
+- `config/AGENTS.md` (mới) = quy tắc model toàn máy, `install.sh` cài vào
+  `$AGENT_DIR/AGENTS.md` bằng `install_file` (tự backup bản cũ). Thứ tự: fake/stub →
+  model free (`commandcode/recursive/flint-v1.1:free`) → đúng model mặc định; cấm
+  pro/claude/ultrafast cho test.
+- `features.unexpectedStopDetection` **giữ `smart`** (đảo quyết định 2026-12-08).
+  Lý do đảo: đọc code trong binary (`session/unexpected-stop-classifier`, hàm
+  `#ue`) thấy `mechanical` `return false` **ngay** khi lượt có chữ — nó chỉ cứu
+  lượt rỗng. Ngày 12-08 phiên 01a25185 có 10 lượt text-only-stop, tất cả đi
+  `route: bottom-checkCompaction` rồi hết; 4 lượt "tiếp tục" của người dùng
+  (04:29, 04:30, 04:32, 04:42) là để nối lại sau đúng kiểu dừng đó.
+  `smart` chỉ gọi judge **một lần/lượt dừng-có-chữ**, chạy `@smol`
+  (`flash-fast`) vì `@tiny` chưa cài local model; đo $0.0004–0.001 và 1.6s.
+  `judgment.attemptTimeoutMs: 3000 → 5000`: 3s làm judge chậm bị abort
+  ("classification failed" = im lặng, vẫn dừng).
+  Chứng minh: replay 10 lượt dừng thật của phiên đó qua judge → 4 lượt `true`
+  (đúng 4 lượt cần cứu), 6 lượt còn lại `false` (đã xong việc thật).
+- `retry.fallbackOn: any → usage-limit`. `any` cho phép retry đổi model sau **bất kỳ**
+  lỗi provider (im lặng đổi model); `usage-limit` chỉ đổi khi provider báo hết hạn mức.
+
+Kiểm chứng bằng số, không đoán:
+
+```sh
+sqlite3 ~/.omp/stats.db "select substr(datetime(timestamp/1000,'unixepoch','localtime'),1,10) d,
+  model, agent_type, purpose, count(*) from messages group by d,model,agent_type,purpose order by d desc"
+```
+
+Ngày 2026-12-07 chỉ có `deepseek-v4.1-flash` (410) và `flash-fast` (21, unexpected-stop);
+không có pro/claude. 336 request `qwen-cld/deepseek-v4-pro` là ngày 2026-12-02, vai
+`advisor` — advisor nay đã tắt (`advisor.enabled: false`, `tier.advisor: none`).
+
+## Reload phải giống hệt màn hình đang xem (2026-12-07) — đã sửa + có test
+
+Ba nguyên nhân, cả ba đều đã sửa trong `apps/omp-web/web/app.js`:
+
+1. **Thẻ hoạt động sau reload không bấm mở được** — `summary.ta-head:empty{display:none}`;
+   header chỉ có con khi `updatePending` chạy, mà replay không chạy nó cho thẻ cũ. Nay
+   mọi thẻ tạo ra đều có sẵn `statusNode()`, và thẻ replay được gắn nhãn ngay.
+2. **Nhãn thời gian khác nhau** — live tính `Date.now() - box._start`, replay tính từ
+   lúc dựng DOM (luôn ~1s). Nay nhãn lấy **thời lượng của lượt** (`_turnElapsed`, lấy từ
+   `elapsedMs` của tin nhắn user trong history, và từ `prompt_result` khi live).
+3. **Tin nhắn đang chờ biến mất** — `t.pending` chỉ nằm trong RAM. Nay lưu vào
+   `sessionStorage` (`omp-web-queue-v1`) theo path phiên, khôi phục lúc tạo tab; chỉ
+   drain khi lượt replay đã xong (tránh gửi hai lần). Chat chưa có path thì không lưu
+   (`shortcut:` trong code) vì nhiều chat chưa đặt tên sẽ tranh cùng một key.
+
+Test mới trong `apps/omp-web/tests/e2e.js`: header bấm được, nhãn = thời lượng lượt
+(không phải 1s), nhãn live == nhãn sau reload, queue 2 tin còn đủ sau reload.
+
+## Các đường "dừng giữa lượt" không do người dùng (2026-12-08) — đã sửa
+
+Rà toàn bộ đường chết của một lượt. Chỉ có hai chỗ app tự kết thúc lượt; cả hai đã sửa.
+
+1. **Reaper giết child đang chạy** (`apps/omp-web/src/main.rs`). `abandoned()` cũ dùng
+   một ngưỡng 60 s cho mọi child park. `busy` **không thể** chuyển false khi child đang
+   park (event pump chỉ chạy khi có socket attach), nên child đang chạy lượt mà browser
+   đóng tab / mất mạng / máy ngủ 60 s → bị kill giữa lượt. Nay:
+   - `turn_open` là `Arc<Mutex<bool>>` **dùng chung với reader thread** — thread này vẫn
+     đọc stdout khi park, nên nó là nguồn duy nhất biết lượt còn chạy hay không; nó xoá
+     cờ khi thấy `prompt_result` (hoặc `__eof`).
+   - `abandoned()`: `turn_open` true → sống tới `PARK_BUSY_CEILING` (12 h, chặn stream
+     treo); false → chết sau `PARK_GRACE` (60 s). Không còn kẹt `busy` cũ.
+   - Vào park khi `busy || turn_open` (trước chỉ `busy`).
+   Test: `parked_child_is_not_reaped_inside_its_grace_window`,
+   `a_parked_turn_survives_the_idle_grace` (gồm cả nhánh lượt đã xong lúc đang park).
+2. **Kết thúc lượt kiểu lỗi bị hiển thị như bình thường** (`apps/omp-web/web/app.js`).
+   `prompt_result` có `status: 'error' | 'aborted'` (provider timeout, omp tự abort) đi
+   vào cùng nhánh với `completed`, nên trang chỉ hiện "xong" — đúng cảm giác "tự dừng".
+   Nay in một `notice` nêu `error.message`/`code`, hoặc "bị ngắt" khi `aborted`.
+   Test: `an error turn says why it ended`, `a stopped turn says it was interrupted`.
+
+Ba đường còn lại thì **không** tự phát sinh, chỉ cần biết là có:
+
+- `omp-web stop|restart` SIGTERM child (theo thiết kế). Nút **Update** trong app và
+  `omp-custom-update web` này **không restart nữa** khi còn phiên omp nào mở: chúng build
+  rồi báo "bản mới có hiệu lực ở lần khởi động lại kế tiếp". Muốn ép thì `omp-web restart`.
+- `omp update` / nâng cấp binary: process đang chạy giữ code cũ trong bộ nhớ, nên phải
+  restart → cùng đường trên.
+- Máy ngủ: `power.sleepPrevention` nay = `idle` (engine tự `caffeinate -i` trong lượt).
+  Trước đó `pmset` không ghi nhận sleep nào trong ngày 2026-12-07 nên đây là phòng ngừa.
+
+Thứ **không** sửa được từ app: model tự kết thúc lượt bằng một câu thông báo. Đó là
+hành vi model; `features.unexpectedStopDetection: mechanical` không bắt, `smart` thì bắt
+nhưng tốn một request `flash-fast` **mỗi lượt** (đo được 21 request/ngày). Cách rẻ là
+luật trong `config/AGENTS.md` (mục "Không dừng lượt bằng một câu thông báo").
+
 ## Lệnh kiểm tra tối thiểu
 
 ```sh

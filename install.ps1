@@ -66,6 +66,8 @@ try {
     Install-File (Join-Path $RepoDir "config/config.yml") (Join-Path $AgentDir "config.yml") "config.yml"
     Install-File (Join-Path $RepoDir "config/models.yml") (Join-Path $AgentDir "models.yml") "models.yml"
     Install-File (Join-Path $RepoDir "config/mcp.json") (Join-Path $AgentDir "mcp.json") "mcp.json"
+    # Global agent rules (model-usage policy); Install-File backs up an existing copy.
+    Install-File (Join-Path $RepoDir "config/AGENTS.md") (Join-Path $AgentDir "AGENTS.md") "AGENTS.md"
 
     Get-ChildItem -Path (Join-Path $RepoDir "extensions") | ForEach-Object {
         $rel = "extensions/" + $_.Name
@@ -77,6 +79,9 @@ try {
     }
 
     Install-Tree (Join-Path $RepoDir "skills") (Join-Path $AgentDir "skills") "skills"
+
+    # TTSR rules: a deterministic backstop for stops the judge misses.
+    Install-Tree (Join-Path $RepoDir "rules") (Join-Path $AgentDir "rules") "rules"
 
     Get-ChildItem -Path (Join-Path $RepoDir "themes") -Filter *.json | ForEach-Object {
         $rel = "themes/" + $_.Name
