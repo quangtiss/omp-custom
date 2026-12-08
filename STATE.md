@@ -216,8 +216,50 @@ Ngoài phần text, các đường làm lượt đứng hẳn:
 
 Không có một cơ chế duy nhất. Đo trên log 12-08: 58 `entered`, 43
 `bottom-checkCompaction`, 4 `unexpected-stop-handled`, 1 `ttsr-interrupt`.
-`bottom-checkCompaction` là "không ai cứu" — và đó là đa số. Vì vậy phải có
-backstop tất định (TTSR) chứ không thể chỉ tinh chỉnh judge.
+`bottom-checkCompaction` là "không ai cứu" — và đó là đa số.
+
+#### TTSR regex: đã thử, đã bỏ (2026-12-08)
+
+Rule `no-announce-stop` bắt 1/11 lượt dừng thật của chính phiên này, và bắt nhầm
+1 ca hoàn thành thật. Hai lý do, đều đo được:
+
+- TTSR chỉ thấy **stream**, nên câu dẫn ở **dòng cuối của message nhiều đoạn**
+  phải khớp bằng `(?m)`; đo được biểu thức `^...$` + `\s*` sau `^` không khớp
+  trên bản 19.4.9.
+- Nó interrupt **giữa câu**: đo được `excerpt: "I'll start"` → lượt đầu
+  `stopReason: aborted`, rồi model chạy lại. Không mất việc nhưng tốn 1 request,
+  và với câu dài thì cắt mất phần sau.
+- Frontmatter `(?i)` ở đầu `condition` làm rule bị **từ chối** ("has no usable
+  TTSR condition"); flag phải đặt trong nhóm.
+
+#### Hook `agent_end` của extension: cách đúng (đã cài)
+
+`extensions/announce-continue.ts` → `$AGENT_DIR/extensions/`, cài bằng `install.sh`.
+Không gọi model, không cắt giữa stream: đọc **message đã xong** rồi `steer`.
+
+API thật (không có trong docs, tìm trong binary qua `initialize({sendMessage})`):
+
+```ts
+pi.on("agent_end", async (event) => { /* event.messages */ })
+await pi.sendMessage({ customType, display: false, content: [{type:"text", text}] },
+                     { deliverAs: "steer", triggerTurn: true })
+```
+
+`ctx` trong handler chỉ có `{ui}` — gửi message phải qua `pi.sendMessage`.
+`event` chỉ có `{type, messages}`; `stopReason` nằm trên message cuối.
+
+Điều kiện "announce": dòng cuối kết thúc bằng `:` (hoặc `：`), hoặc kết bằng
+`I'll/I will/Let me/Giờ … .` với không có việc gì sau đó. Bỏ qua message kết thúc
+bằng code fence. Tối đa 2 lần nối; một lượt kết thúc thật reset bộ đếm.
+
+Kiểm chứng:
+
+```
+node --experimental-strip-types → ALL 8 PASS   (4 phải HIT, 4 phải MISS)
+E2E stop= stop colon= true tail= "Xong. Verify:"  → E2E steered
+E2E thật (flint, /tmp/e2e): hỏi viết file, model announce 'Now I will write the file:'
+  → out.txt = "ok"  (lượt được nối và làm xong việc)
+```
 
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 

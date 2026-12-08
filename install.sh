@@ -138,10 +138,6 @@ if [ -d "$REPO_DIR/skills" ]; then
   install_tree "$REPO_DIR/skills" "$AGENT_DIR/skills" skills
 fi
 
-# TTSR rules: a deterministic backstop for stops the judge misses.
-if [ -d "$REPO_DIR/rules" ]; then
-  install_tree "$REPO_DIR/rules" "$AGENT_DIR/rules" rules
-fi
 
 for f in "$REPO_DIR"/themes/*.json; do
   [ -e "$f" ] && install_file "$f" "$AGENT_DIR/themes/$(basename "$f")" "themes/$(basename "$f")"

@@ -80,9 +80,6 @@ try {
 
     Install-Tree (Join-Path $RepoDir "skills") (Join-Path $AgentDir "skills") "skills"
 
-    # TTSR rules: a deterministic backstop for stops the judge misses.
-    Install-Tree (Join-Path $RepoDir "rules") (Join-Path $AgentDir "rules") "rules"
-
     Get-ChildItem -Path (Join-Path $RepoDir "themes") -Filter *.json | ForEach-Object {
         $rel = "themes/" + $_.Name
         Install-File $_.FullName (Join-Path $AgentDir $rel) $rel
