@@ -116,6 +116,17 @@ const commands = {
 };
 
 let approved = false;
+// Drives todo progress for the /plan check: the engine's get_state carries the
+// plan's per-task status, and the page must repaint the open plan card in place.
+let planStep = 0;
+const planPhases = () => [{
+  name: 'Setup',
+  tasks: [
+    { content: 'Scaffold the project', status: planStep > 0 ? 'completed' : 'in_progress' },
+    { content: 'Build the world', status: planStep > 1 ? 'completed' : planStep > 0 ? 'in_progress' : 'pending' },
+    { content: 'Ship it', status: planStep > 1 ? 'in_progress' : 'pending' },
+  ],
+}];
 let aborted = false;
 let pendingPrompt = '';
 // After the approval answer lands the turn finishes; keep the two in one place.
@@ -316,6 +327,9 @@ rl.on('line', (line) => {
   }
   switch (v.type) {
     case 'get_state':
+      // The plain-property assignment below stays legal; the /plan check only
+      // overrides the field here, where the engine would report its current plan.
+      if (planStep > 0) state.data.todoPhases = planPhases();
       send(state);
       break;
     case 'get_model_picker':
@@ -340,6 +354,17 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/plan')) {
+        // The plan advances while the turn runs: step 1 done, step 2 running.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Working the plan.' } });
+        setTimeout(() => { planStep = 1; send({ type: 'tool_execution_end', toolCallId: 'p1', toolName: 'bash', result: {} }); }, 150);
+        setTimeout(() => { planStep = 2; send({ type: 'tool_execution_end', toolCallId: 'p2', toolName: 'bash', result: {} }); }, 500);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 700);
+        setTimeout(() => send({ type: 'session_settled' }), 720);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/steer')) {
         // Mirrors a steered continuation: the engine settles the first turn with
         // `sessionSettled:false`, runs the continuation, then reports idle with

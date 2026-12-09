@@ -298,6 +298,27 @@ agent_start → turn_end → agent_end → agent_start(steer)
 Kiểm chứng: `node tests/unit.js` all pass; `./tests/run.sh` all live checks pass;
 `node tests/e2e.js` → 2 check mới pass, `all e2e passed`.
 
+## Sự cố 2026-12-09 (2): plan đứng ở bước 1
+
+Triệu chứng: plan card hiện bước 1 `in_progress` suốt lượt dù agent đã sang bước khác.
+
+Đo trên session `ORIGIN` (`/tmp/ord`): cả phiên chỉ có **1** lệnh `todo` (`op:init`),
+không có `start`/`done`. `get_state.todoPhases` vì thế không đổi, và plan card chỉ
+vẽ đúng dữ liệu đó.
+
+Kết luận: UI không sai — đã chứng minh bằng `fake-omp` `/plan` (planStep đổi giữa
+các lần `get_state`, card tô `done`/`active` tại chỗ, vẫn 1 card). Nguyên nhân là
+agent không báo tiến độ.
+
+Đã làm:
+- `config/AGENTS.md` + `~/.omp/agent/AGENTS.md`: mục "Giữ plan (`todo`) luôn khớp
+  tiến độ" — bắt buộc `todo start` trước mỗi bước và `todo done` sau khi xong.
+- e2e: thêm `/plan` (card tiến bộ tại chỗ) và scope 2 check rail vào session của
+  test (store sessions là toàn cục; chat user đang chạy ở cửa sổ khác vẫn hiện
+  "running" một cách hợp lệ).
+- fake-omp: `todoPhases` phải là property thường — đổi thành getter làm
+  `answerPrompt()` gán vào nó ném lỗi và lượt giả không bao giờ kết thúc.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

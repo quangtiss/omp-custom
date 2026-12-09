@@ -37,3 +37,17 @@ Kiểm tra bằng số liệu, đừng đoán:
 ```sh
 sqlite3 ~/.omp/stats.db "select substr(datetime(timestamp/1000,'unixepoch','localtime'),1,10) d, model, agent_type, purpose, count(*) from messages group by d,model,agent_type,purpose order by d desc limit 30"
 ```
+
+## Giữ plan (`todo`) luôn khớp tiến độ
+
+UI (omp-web, và cả TUI) vẽ plan bằng đúng `todoPhases` engine trả về trong
+`get_state`. Engine **không tự suy ra** tiến độ: chỉ khi agent gọi tool `todo`
+thì trạng thái mới đổi. Vì vậy với việc từ 3 bước trở lên:
+
+- gọi `todo init` để dựng plan;
+- ngay trước khi bắt tay vào một bước: `todo start <nội dung bước>` (fuzzy match)
+  để bước đó thành `in_progress`;
+- xong một bước: `todo done <nội dung bước>` để thành `completed`.
+
+Không làm vậy thì plan đứng ở bước 1 dù việc đã sang bước khác — đúng lỗi
+"plan không hiện agent đang tới bước nào" (2026-12-09).

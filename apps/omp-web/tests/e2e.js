@@ -126,12 +126,19 @@ const check = (name, ok, detail) => {
     });
     check('session rail names the chat', rail.some((t) => /list markdown please/.test(t)), JSON.stringify(rail));
 
-    // The rail must not claim "running" once the turn is over.
-    const railState = await page.evaluate(() => ({
-      running: document.querySelectorAll('.session.running').length,
-      dots: [...document.querySelectorAll('.session .status-dot')].map((d) => getComputedStyle(d).animationName).filter((a) => a !== 'none').length,
-    }));
-    check('rail shows no running session after the turn', railState.running === 0 && railState.dots === 0, JSON.stringify(railState));
+    // The rail must not claim "running" once the turn is over. Scope to this
+    // test's own row: the store is global, so a chat the user has running in
+    // another window is legitimately listed as running here.
+    const railState = await page.evaluate(() => {
+      const mine = [...document.querySelectorAll('.session')].filter((r) => /list markdown/.test(r.textContent));
+      return {
+        mine: mine.length,
+        running: mine.filter((r) => r.classList.contains('running')).length,
+        dots: mine.flatMap((r) => [...r.querySelectorAll('.status-dot')])
+          .map((d) => getComputedStyle(d).animationName).filter((a) => a !== 'none').length,
+      };
+    });
+    check('rail shows no running session after the turn', railState.mine > 0 && railState.running === 0 && railState.dots === 0, JSON.stringify(railState));
 
     // Segment cards: a running turn shows its newest card open and the rest folded.
     const cards = await page.evaluate(() => [...document.querySelectorAll('.turn-activity')].map(b => ({
@@ -1090,6 +1097,32 @@ const check = (name, ok, detail) => {
     check('a steered continuation still shows as replying', midTurn.live, JSON.stringify({ idleBefore, midTurn }));
     check('the page leaves "replying" once the engine settles',
       !afterSettle.live && afterSettle.running === 0, JSON.stringify(afterSettle));
+
+    // The plan card must show where the run is, not just where it started: the
+    // engine reports per-task status in `todoPhases` on every get_state, so a
+    // status change repaints the open card in place instead of leaving step 1
+    // marked active for the whole turn.
+    await page.click('#newBtn');
+    await page.waitForTimeout(300);
+    await page.fill('#input', '/plan');
+    await page.click('#send');
+    const planState = async () => page.evaluate(() => {
+      const card = document.querySelector('.plan-card');
+      return {
+        cards: document.querySelectorAll('.plan-card').length,
+        done: card ? card.querySelectorAll('.plan-task.done').length : 0,
+        active: card ? card.querySelectorAll('.plan-task.active').length : 0,
+        open: card ? card.open : false,
+      };
+    });
+    await page.waitForTimeout(400);
+    const planMid = await planState();
+    await page.waitForTimeout(1200);
+    const planEnd = await planState();
+    check('the plan card marks the running task', planMid.cards === 1 && planMid.active === 1 && planMid.done === 1,
+      JSON.stringify(planMid));
+    check('the plan card advances in place to the next step',
+      planEnd.cards === 1 && planEnd.done === 2 && planEnd.active === 1, JSON.stringify(planEnd));
 
   } finally {
     await browser.close();
