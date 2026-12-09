@@ -1064,6 +1064,33 @@ const check = (name, ok, detail) => {
       orderBefore.length > 1 && JSON.stringify(orderBefore) === JSON.stringify(orderAfter),
       JSON.stringify({ targetRow, orderBefore, orderAfter }));
 
+    // A steered continuation: the engine settles the first turn with
+    // `sessionSettled:false` and only reports idle with `session_settled`. Reading
+    // `prompt_result` as the end left the page saying "replying" after the chat had
+    // finished, which is the reported "it is done but still shows working".
+    await page.evaluate(() => { location.hash = ''; });
+    await page.click('#newChat, #new, [data-action="new"]').catch(() => {});
+    await page.waitForTimeout(300);
+    const idleBefore = await page.evaluate(() => ({
+      live: !document.getElementById('liveStatus')?.classList.contains('hidden'),
+    }));
+    await page.fill('#input', '/steer');
+    await page.click('#send');
+    await page.waitForTimeout(200);
+    const midTurn = await page.evaluate(() => ({
+      live: !document.getElementById('liveStatus')?.classList.contains('hidden'),
+      text: document.getElementById('liveText')?.textContent || '',
+    }));
+    await page.waitForTimeout(1600);
+    const afterSettle = await page.evaluate(() => ({
+      live: !document.getElementById('liveStatus')?.classList.contains('hidden'),
+      state: document.getElementById('factState')?.textContent || '',
+      running: document.querySelectorAll('.session.running').length,
+    }));
+    check('a steered continuation still shows as replying', midTurn.live, JSON.stringify({ idleBefore, midTurn }));
+    check('the page leaves "replying" once the engine settles',
+      !afterSettle.live && afterSettle.running === 0, JSON.stringify(afterSettle));
+
   } finally {
     await browser.close();
     srv.kill('SIGTERM');

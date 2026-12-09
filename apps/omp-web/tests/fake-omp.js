@@ -340,6 +340,20 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/steer')) {
+        // Mirrors a steered continuation: the engine settles the first turn with
+        // `sessionSettled:false`, runs the continuation, then reports idle with
+        // `session_settled`. Ending the page on prompt_result alone left it on
+        // "replying" after the chat was done.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'First part.' } });
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: false }), 120);
+        setTimeout(() => send({ type: 'agent_start' }), 140);
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: ' Continued part.' } }), 400);
+        setTimeout(() => send({ type: 'session_settled' }), 900);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/refresh-models')) {
         // Mirrors omp: the extension command finishes without invoking the model,
         // and prompt_result carries the request id the web correlates.

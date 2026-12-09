@@ -1133,6 +1133,10 @@
             this.send({ type: 'models', query: S.modelQuery });
             break;
           }
+          // A steered continuation (an extension sending with `triggerTurn`) runs
+          // after this event, so `sessionSettled:false` is not the end of the chat.
+          // Treating it as one left the page on "replying" after the chat was done.
+          if (v.sessionSettled === false) break;
           // A turn can also end without a visible answer: an error, or omp's own
           // abort (a timeout, a provider that gave up). Showing the usual "done"
           // makes that look like the agent finished on purpose — the reported
@@ -1143,6 +1147,36 @@
               .filter(Boolean).join(' · ');
             this.addMsg({ role: 'notice', text: why || T('The turn ended without an answer.') });
           }
+          this.closeText();
+          this.finishTools();
+          playDoneSound();
+          this.busy = false;
+          this._activityBox = null;
+          this._lastActivityEl = null;
+          if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
+          if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
+          this.ready = true;
+          this.done = true;
+          if (this !== activeTab() || document.hidden) {
+            this.unread = true;
+            maybeNotify(this);
+            if (!document.hidden && this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
+          }
+          renderChrome();
+          renderHeader();
+          renderSessions();
+          renderComposer();
+          if (this === activeTab()) this.follow(false);
+          renderActivity();
+          updatePending();
+          this.send({ type: 'list' });
+          setTimeout(() => drainPending(this), 50);
+          break;
+        }
+        // The engine's own idle signal. `prompt_result` can arrive before a
+        // steered continuation still runs, so this is what proves the chat is done.
+        case 'session_settled': {
+          if (!this.busy) break;
           this.closeText();
           this.finishTools();
           playDoneSound();

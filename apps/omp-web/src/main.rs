@@ -1237,7 +1237,19 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             externalize_tool_images(&mut v);
             let _ = tx.send(v);
         }
+        // A steered continuation (an extension sending with `triggerTurn`) starts
+        // a new run after `prompt_result`, so that event no longer means the chat
+        // is idle: `session_settled` does. Ending on `prompt_result` alone left the
+        // page on "replying" forever after an auto-continued turn.
         "prompt_result" => {
+            if v["sessionSettled"] != false {
+                session.busy = false;
+                *session.turn_open.lock().unwrap() = false;
+            }
+            let _ = tx.send(v.clone());
+            session.request_state();
+        }
+        "session_settled" => {
             session.busy = false;
             *session.turn_open.lock().unwrap() = false;
             let _ = tx.send(v.clone());
