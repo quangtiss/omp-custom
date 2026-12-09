@@ -339,6 +339,28 @@ hẳn; trước khi sửa `_wantOpen` không đổi.
 Kiểm chứng: `node tests/e2e.js` → all e2e passed; `node tests/unit.js` pass; chạy
 thật với engine (model free) xác nhận thẻ live tự mở vẫn đóng/mở đúng.
 
+## Sự cố 2026-12-09 (4): plan của lượt trước "ăn" lượt sau, và reload khác live
+
+Nguyên nhân: `turnPlan` không được reset ở đầu lượt mới, nên event `session` (mang
+`todoPhases`) của lượt sau repaint đúng thẻ plan của lượt trước — plan lượt 1 nằm
+dưới prompt lượt 1 nhưng nội dung lại là của lượt 2.
+
+Đồng thời plan không có row trong history, nên sau reload nó chỉ được dựng lại ở
+một vị trí khác (dưới prompt cuối) → live khác reload.
+
+Đã sửa (một thẻ plan duy nhất = trạng thái hiện tại):
+- `showPlan(phases)`: dùng/tạo đúng một msg `plan`, chuyển nó vào ngay sau prompt
+  mới nhất (cả `msgs` lẫn DOM), không tạo bản mới mỗi lượt.
+- `resetTurnCards()` reset `turnPlan` ở đầu lượt.
+- `case 'history'`: nếu `this.todo` đã về trước history (get_state nhanh hơn), vẽ
+  plan ngay sau khi history render → reload = live.
+- e2e: "a new turn takes the plan card over instead of repainting the old one" và
+  "a reload puts the plan card in the same place" (so khớp vị trí + text).
+- fake-omp: persist `planStep` qua file `.plan` để process resume trả cùng plan;
+  và chuyển khối `planStep` lên trước `const state` — đặt sau làm resume ném
+  `ReferenceError: Cannot access 'planStep' before initialization` (TDZ), khiến
+  child chết sau reload và composer khoá.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

@@ -39,6 +39,24 @@ const stampName = () => {
 const sessionFile = resumeAt >= 0 && process.argv[resumeAt + 1]
   ? process.argv[resumeAt + 1]
   : pathlib.join(sessionDir, `${stampName()}.jsonl`);
+// Drives todo progress for the /plan check: the engine's get_state carries the
+// plan's per-task status, and the page must repaint the open plan card in place.
+// The engine keeps the plan in the session; the fake has to persist it too, or a
+// reload (a fresh process resuming the file) would invent a different plan.
+const planStateFile = `${sessionFile}.plan`;
+let planStep = (() => { try { return Number(fs.readFileSync(planStateFile, 'utf8')) || 0; } catch { return 0; } })();
+const setPlanStep = (n) => { planStep = n; try { fs.writeFileSync(planStateFile, String(n)); } catch {} };
+let planCalls = 0;
+const planPhases = () => [{
+  name: 'Setup',
+  tasks: [
+    { content: 'Scaffold the project', status: planStep > 0 ? 'completed' : 'in_progress' },
+    { content: 'Build the world', status: planStep > 1 ? 'completed' : planStep > 0 ? 'in_progress' : 'pending' },
+    { content: 'Ship it', status: planStep > 2 ? 'completed' : planStep > 1 ? 'in_progress' : 'pending' },
+    { content: 'Polish it', status: planStep > 2 ? 'in_progress' : 'pending' },
+  ],
+}];
+
 let promptText = '';
 
 const state = {
@@ -65,7 +83,7 @@ const state = {
   },
 };
 
-if (resumeAt >= 0) {
+if (resumeAt >= 0 && planStep === 0) {
   state.data.todoPhases = [{
     name: 'Plan revision',
     tasks: [{ content: 'Use the revised plan', status: 'completed' }],
@@ -116,17 +134,6 @@ const commands = {
 };
 
 let approved = false;
-// Drives todo progress for the /plan check: the engine's get_state carries the
-// plan's per-task status, and the page must repaint the open plan card in place.
-let planStep = 0;
-const planPhases = () => [{
-  name: 'Setup',
-  tasks: [
-    { content: 'Scaffold the project', status: planStep > 0 ? 'completed' : 'in_progress' },
-    { content: 'Build the world', status: planStep > 1 ? 'completed' : planStep > 0 ? 'in_progress' : 'pending' },
-    { content: 'Ship it', status: planStep > 1 ? 'in_progress' : 'pending' },
-  ],
-}];
 let aborted = false;
 let pendingPrompt = '';
 // After the approval answer lands the turn finishes; keep the two in one place.
@@ -359,8 +366,19 @@ rl.on('line', (line) => {
         send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
         send({ type: 'agent_start' });
         send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Working the plan.' } });
-        setTimeout(() => { planStep = 1; send({ type: 'tool_execution_end', toolCallId: 'p1', toolName: 'bash', result: {} }); }, 150);
-        setTimeout(() => { planStep = 2; send({ type: 'tool_execution_end', toolCallId: 'p2', toolName: 'bash', result: {} }); }, 500);
+        // Keep a history row so the reload check has a prompt to hang the plan under.
+        const now = new Date().toISOString();
+        try {
+          fs.writeFileSync(sessionFile, [
+            JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
+            JSON.stringify({ type: 'message', timestamp: now, message: { role: 'user', content: [{ type: 'text', text: v.message }] } }),
+            JSON.stringify({ type: 'message', timestamp: now, message: { role: 'assistant', content: [{ type: 'text', text: 'Working the plan.' }] } }),
+          ].join('\n') + '\n');
+        } catch {}
+        planCalls += 1;
+        const mid = planCalls === 1 ? 1 : 3;
+        setTimeout(() => { setPlanStep(mid); send({ type: 'tool_execution_end', toolCallId: 'p1', toolName: 'bash', result: {} }); }, 150);
+        setTimeout(() => { setPlanStep(mid + 1); send({ type: 'tool_execution_end', toolCallId: 'p2', toolName: 'bash', result: {} }); }, 500);
         setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 700);
         setTimeout(() => send({ type: 'session_settled' }), 720);
         break;

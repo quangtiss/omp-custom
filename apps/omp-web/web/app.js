@@ -608,6 +608,8 @@
     }
 
     resetTurnCards() {
+      this.turnPlan = null;
+      this.turnPlanSig = '';
       this._activityBox = null;
       this._activityOpen = null;
       this._turnBoxes = [];
@@ -662,6 +664,50 @@
         appendMsgEl(m);
         updatePending();
         this.follow(false);
+      }
+      return m;
+    }
+
+    // The plan card is the engine's *current* plan, not a per-turn transcript
+    // record: `todoPhases` carries one live snapshot and history stores none, so a
+    // card left under turn N would be repainted by turn N+1 and then disappear on
+    // reload. Keep one card and move it under the newest prompt, which is exactly
+    // where a reload rebuilds it.
+    showPlan(phases) {
+      let m = this.msgs.find((x) => x.role === 'plan');
+      if (!m) {
+        const userIdx = (() => {
+          for (let i = this.msgs.length - 1; i >= 0; i -= 1) if (this.msgs[i].role === 'user') return i;
+          return -1;
+        })();
+        m = { role: 'plan', phases, open: true, _el: null };
+        this.msgs.splice(userIdx + 1, 0, m);
+        this.turnPlan = m;
+        this.turnPlanSig = planStruct(phases);
+        if (this === activeTab()) {
+          ensureStream();
+          appendMsgEl(m);
+          if (userIdx >= 0 && this.msgs[userIdx]._el) this.msgs[userIdx]._el.after(m._el);
+          updatePending();
+          paintMsg(m);
+          this.follow(false);
+        }
+        return m;
+      }
+      m.phases = phases;
+      this.turnPlan = m;
+      this.turnPlanSig = planStruct(phases);
+      let at = this.msgs.indexOf(m);
+      if (at >= 0) this.msgs.splice(at, 1);
+      let userIdx = -1;
+      for (let i = this.msgs.length - 1; i >= 0; i -= 1) if (this.msgs[i].role === 'user') { userIdx = i; break; }
+      this.msgs.splice(userIdx + 1, 0, m);
+      paintMsg(m);
+      if (this === activeTab() && m._el && m._el.isConnected && userIdx >= 0) {
+        const anchor = this.msgs[userIdx]._el;
+        if (anchor && anchor.parentElement === m._el.parentElement && m._el.previousElementSibling !== anchor) {
+          anchor.after(m._el);
+        }
       }
       return m;
     }
@@ -788,6 +834,9 @@
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
             if (this === activeTab()) renderTranscript();
+            // The plan has no stored history row: draw it here, under the newest
+            // prompt, so a reload shows the card the live page showed.
+            if (this.todo && this.todo.length && this.msgs.length) this.showPlan(this.todo);
             renderChrome();
           }
           break;
@@ -829,37 +878,11 @@
             const sig = JSON.stringify(v.todo);
             if (sig !== this.todoSig) {
               this.todoSig = sig;
-              if (this.busy && v.todo.length) {
-                const struct = planStruct(v.todo);
-                if (!this.turnPlan) {
-                  const plan = this.addPlanMsg(v.todo);
-                  this.placePlan(plan, null);
-                  this.turnPlan = plan;
-                  this.turnPlanSig = struct;
-                } else if (struct !== this.turnPlanSig) {
-                  if (this.turnPlan._el) this.turnPlan._el.open = false;
-                  const prev = this.turnPlan;
-                  const plan = this.addPlanMsg(v.todo);
-                  this.placePlan(plan, prev);
-                  this.turnPlan = plan;
-                  this.turnPlanSig = struct;
-                } else {
-                  this.turnPlan.phases = v.todo;
-                  paintMsg(this.turnPlan);
-                }
-              } else if (!this.busy && v.todo.length && !this.turnPlan && this.msgs.length) {
-                let lastUser = -1;
-                for (let i = this.msgs.length - 1; i >= 0; i -= 1) {
-                  if (this.msgs[i].role === 'user') { lastUser = i; break; }
-                }
-                if (lastUser >= 0) {
-                  this.turnUser = this.msgs[lastUser];
-                  const plan = this.addPlanMsg(v.todo);
-                  this.placePlan(plan, null);
-                  this.turnPlan = plan;
-                  this.turnPlanSig = planStruct(v.todo);
-                }
-              }
+              // One card, wherever the current prompt is: live and replayed must
+              // agree, and a finished turn must not adopt the next turn's plan.
+              // On a fresh page get_state can arrive before history; the plan is
+              // then drawn when history lands, from `this.todo`.
+              if (v.todo.length && this.msgs.length) this.showPlan(v.todo);
             }
             this.todo = v.todo;
           }

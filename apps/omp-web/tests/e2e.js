@@ -1159,6 +1159,46 @@ const check = (name, ok, detail) => {
     check('the plan card advances in place to the next step',
       planEnd.cards === 1 && planEnd.done === 2 && planEnd.active === 1, JSON.stringify(planEnd));
 
+    // A second turn must take the plan card over: one card, under the newest
+    // prompt. Leaving it under turn 1 made turn 2 look like it repainted the
+    // previous turn's plan, and a reload (which rebuilds it under the last prompt)
+    // then disagreed with what was on screen.
+    const placement = () => page.evaluate(() => {
+      const root = document.querySelector('.transcript-inner');
+      if (!root) return null;
+      const kids = [...root.children];
+      const card = kids.find((k) => k.classList.contains('plan-card'));
+      let lastUser = -1;
+      kids.forEach((k, i) => { if (k.classList.contains('user')) lastUser = i; });
+      return {
+        cards: kids.filter((k) => k.classList.contains('plan-card')).length,
+        cardIdx: card ? kids.indexOf(card) : -1,
+        lastUser,
+        prevIsUser: card ? !!card.previousElementSibling?.classList.contains('user') : false,
+        text: card ? card.textContent.slice(0, 40) : '',
+      };
+    });
+    await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
+    await page.fill('#input', '/plan');
+    await page.click('#send');
+    await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    const placedLive = await placement();
+    check('a new turn takes the plan card over instead of repainting the old one',
+      !!placedLive && placedLive.cards === 1 && placedLive.prevIsUser
+        && placedLive.cardIdx === placedLive.lastUser + 1,
+      JSON.stringify(placedLive));
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelectorAll('.plan-card').length > 0, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    const placedReload = await placement();
+    check('a reload puts the plan card in the same place',
+      !!placedReload && placedReload.cards === 1 && placedReload.prevIsUser
+        && placedReload.cardIdx === placedReload.lastUser + 1
+        && placedReload.text === placedLive.text,
+      JSON.stringify({ placedLive, placedReload }));
+
   } finally {
     await browser.close();
     srv.kill('SIGTERM');
