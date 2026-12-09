@@ -686,7 +686,12 @@
         this.turnPlanSig = planStruct(phases);
         if (this === activeTab()) {
           ensureStream();
+          // `appendMsgEl` treats a plan as "the run ended" and drops the live
+          // activity box; restoring it keeps the rows and the live clock on one
+          // card instead of leaving the new card empty under the "working" bar.
+          const liveBox = this._activityBox;
           appendMsgEl(m);
+          this._activityBox = liveBox;
           if (userIdx >= 0 && this.msgs[userIdx]._el) this.msgs[userIdx]._el.after(m._el);
           updatePending();
           paintMsg(m);

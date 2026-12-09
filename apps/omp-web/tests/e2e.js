@@ -1193,6 +1193,33 @@ const check = (name, ok, detail) => {
     await page.waitForFunction(() => document.querySelectorAll('.plan-card').length > 0, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(800);
     const placedReload = await placement();
+    // A running turn that already has rows and a plan: the reloaded page must keep
+    // the live "working" clock on the card that holds those rows. Drawing the plan
+    // used to reset the activity group, so the clock landed on a new empty card and
+    // clicking the working bar unfolded nothing.
+    await page.click('#newBtn');
+    await page.waitForTimeout(300);
+    await page.fill('#input', '/planturn');
+    await page.click('#send');
+    await page.waitForTimeout(1200);
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForTimeout(2500);
+    const liveCard = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      const c = cards[cards.length - 1];
+      return {
+        cards: cards.length,
+        busy: document.getElementById('composer').classList.contains('busy'),
+        rows: c ? c.querySelectorAll('.ta-body > *').length : 0,
+        head: c ? (c.querySelector('.ta-head')?.textContent || '').slice(0, 24) : '',
+        bodyH: c ? c.querySelector('.ta-body').offsetHeight : 0,
+      };
+    });
+    check('the live clock stays on the card that holds the rows',
+      liveCard.busy && liveCard.rows > 0 && /\d/.test(liveCard.head),
+      JSON.stringify(liveCard));
+
     check('a reload puts the plan card in the same place',
       !!placedReload && placedReload.cards === 1 && placedReload.prevIsUser
         && placedReload.cardIdx === placedReload.lastUser + 1

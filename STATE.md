@@ -361,6 +361,22 @@ một vị trí khác (dưới prompt cuối) → live khác reload.
   `ReferenceError: Cannot access 'planStep' before initialization` (TDZ), khiến
   child chết sau reload và composer khoá.
 
+## Sự cố 2026-12-09 (5): sau F5 thanh "Đang làm việc" xổ ra rỗng
+
+Triệu chứng: chat đang chạy, F5 rồi bấm thanh working — không thấy dòng công việc nào.
+
+Nguyên nhân: `appendMsgEl` coi `plan` là "lượt đã kết thúc" và đặt
+`tab._activityBox = null`. `showPlan` chèn plan qua đúng hàm đó, nên sau khi
+history render (hoặc khi plan tới giữa lượt), `updatePending` tạo một thẻ activity
+MỚI RỖNG ở cuối; đồng hồ "Đang làm việc" nằm trên thẻ rỗng đó, còn các dòng
+thinking/tool nằm ở thẻ phía trên. Bấm thẻ cuối ⇒ xổ ra không có gì.
+
+Đã sửa (1 dòng + giữ tham chiếu):
+- `showPlan`: giữ `tab._activityBox` trước `appendMsgEl(plan)` rồi trả lại sau.
+- fake-omp `/planturn`: lượt đang chạy có row + plan, kết thúc sau 8s.
+- e2e "the live clock stays on the card that holds the rows": reload giữa lượt,
+  thẻ cuối (mang đồng hồ) phải có row. Đã chứng minh check này FAIL khi bỏ fix.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

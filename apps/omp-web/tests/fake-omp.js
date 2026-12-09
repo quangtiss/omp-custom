@@ -361,6 +361,28 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/planturn')) {
+        // A running turn that already has rows and a plan. Reloading it must keep
+        // the live clock on the card that holds those rows, not on a new empty one.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        setPlanStep(1);
+        const ts = new Date().toISOString();
+        try {
+          fs.writeFileSync(sessionFile, [
+            JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
+            JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } }),
+            JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'pt1', name: 'bash', arguments: { command: 'echo pt' } }] } }),
+            JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'pt1', isError: false, content: [{ type: 'text', text: 'pt\n' }] } }),
+          ].join('\n') + '\n');
+        } catch {}
+        send({ type: 'tool_execution_start', toolCallId: 'pt1', toolName: 'bash', args: { command: 'echo pt' } });
+        send({ type: 'tool_execution_end', toolCallId: 'pt1', toolName: 'bash', result: { content: [{ type: 'text', text: 'pt\n' }] } });
+        setTimeout(() => send({ type: 'tool_execution_start', toolCallId: 'pt2', toolName: 'bash', args: { command: 'echo late' } }), 4000);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 8000);
+        setTimeout(() => send({ type: 'session_settled' }), 8020);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/plan')) {
         // The plan advances while the turn runs: step 1 done, step 2 running.
         send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
