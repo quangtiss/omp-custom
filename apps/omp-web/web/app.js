@@ -1961,8 +1961,11 @@
     box._elapsed = (t && t._turnElapsed) || 0;
     head.addEventListener('click', (e) => {
       // Drive the toggle ourselves so opening/closing eases instead of snapping.
+      // Toggle against what the reader asked for, not the DOM: closing eases over
+      // 200ms, and reading `box.open` there swallowed a re-open click, leaving the
+      // card shut ("sometimes it opens, sometimes it does not").
       e.preventDefault();
-      const open = !box.open;
+      const open = !(box._wantOpen ?? box.open);
       if (t) {
         // Opening pins the card; closing is remembered so nothing reopens it.
         if (open) { t._pinned.add(box); t._closedByUser.delete(box); }
@@ -4411,6 +4414,9 @@
       // Never reopen a card the reader collapsed; only the live-follow default opens it.
       if (t._activityOpen !== false && !t._pinned.has(box) && !t._closedByUser.has(box) && box._wantOpen !== false) {
         box.open = true;
+        // Keep the intent mirror honest: the header toggles against it, so a card
+        // opened here must read as open to the next click.
+        box._wantOpen = true;
       }
 
       node.classList.add('live');

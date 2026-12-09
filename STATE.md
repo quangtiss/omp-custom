@@ -319,6 +319,26 @@ agent không báo tiến độ.
 - fake-omp: `todoPhases` phải là property thường — đổi thành getter làm
   `answerPrompt()` gán vào nó ném lỗi và lượt giả không bao giờ kết thúc.
 
+## Sự cố 2026-12-09 (3): bấm thẻ activity sau F5 không xổ ra
+
+Triệu chứng: sau reload, bấm header thẻ "Đang làm việc / Worked" lúc được lúc không.
+
+Nguyên nhân: header tự đóng/mở có animation 200ms. Handler cũ tính
+`open = !box.open` — đọc DOM **trong lúc đang đóng**, DOM vẫn `open=true`, nên
+một cú bấm thứ hai bị hiểu là "đóng lần nữa" và `setDetailsOpen` early-return theo
+`_wantOpen` → cú bấm mất. Đo bằng Playwright: click lúc 0ms rồi 40ms → thẻ đóng
+hẳn; trước khi sửa `_wantOpen` không đổi.
+
+Đã sửa:
+- handler đọc ý định người dùng `box._wantOpen ?? box.open` thay vì DOM.
+- `updatePending` khi tự mở thẻ live đặt luôn `box._wantOpen = true`, nếu không
+  thẻ tự mở sẽ không tắt được bằng click.
+- e2e: "a replayed card opens when its header is clicked" và "a click during the
+  fold animation still re-opens the card" (click 40ms sau khi đóng).
+
+Kiểm chứng: `node tests/e2e.js` → all e2e passed; `node tests/unit.js` pass; chạy
+thật với engine (model free) xác nhận thẻ live tự mở vẫn đóng/mở đúng.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

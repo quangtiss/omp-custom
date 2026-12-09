@@ -364,6 +364,41 @@ const check = (name, ok, detail) => {
     check('a replayed card is labelled with the turn, not the page age',
       afterLabels.labelled === afterLabels.cards && afterSecs.every((n) => n >= 2),
       JSON.stringify({ before: beforeLabels, after: afterLabels }));
+    // A replayed card must still open on click: the user reloads and then reads
+    // what the turn did, and a header that does nothing looks like lost detail.
+    const cardBefore = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      const c = cards[cards.length - 1];
+      if (!c) return null;
+      if (c.open) c.querySelector('.ta-head').click();
+      return { open: c.open, rows: c.querySelectorAll('.ta-body > *').length };
+    });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => document.querySelectorAll('.turn-activity')[document.querySelectorAll('.turn-activity').length - 1]?.querySelector('.ta-head')?.click());
+    await page.waitForTimeout(350);
+    const cardAfter = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      const c = cards[cards.length - 1];
+      return c ? { open: c.open, rows: c.querySelectorAll('.ta-body > *').length } : null;
+    });
+    check('a replayed card opens when its header is clicked',
+      !!cardAfter && cardAfter.open && cardAfter.rows > 0,
+      JSON.stringify({ cardBefore, cardAfter }));
+
+    // Closing eases over ~200ms. A click landing inside that window must re-open
+    // the card, not be swallowed because the DOM still reads as open.
+    await page.evaluate(() => document.querySelectorAll('.turn-activity')[document.querySelectorAll('.turn-activity').length - 1]?.querySelector('.ta-head')?.click());
+    await page.waitForTimeout(40);
+    await page.evaluate(() => document.querySelectorAll('.turn-activity')[document.querySelectorAll('.turn-activity').length - 1]?.querySelector('.ta-head')?.click());
+    await page.waitForTimeout(450);
+    const afterDouble = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      const c = cards[cards.length - 1];
+      return c ? { open: c.open, want: c._wantOpen, bodyH: c.querySelector('.ta-body').offsetHeight } : null;
+    });
+    check('a click during the fold animation still re-opens the card',
+      !!afterDouble && afterDouble.open && afterDouble.bodyH > 0, JSON.stringify(afterDouble));
+
     check('a reload keeps the live labels for the cards it replays',
       beforeLabels.labels.slice(0, afterLabels.cards)
         .every((l, i) => l === afterLabels.labels[i]),
