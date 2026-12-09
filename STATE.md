@@ -377,6 +377,32 @@ thinking/tool nằm ở thẻ phía trên. Bấm thẻ cuối ⇒ xổ ra không
 - e2e "the live clock stays on the card that holds the rows": reload giữa lượt,
   thẻ cuối (mang đồng hồ) phải có row. Đã chứng minh check này FAIL khi bỏ fix.
 
+## Sự cố 2026-12-09 (6): báo có bản update nhưng bấm không thấy gì
+
+Badge là đúng: stamp `~/.omp/agent/.omp-custom.json` = 0.2.12, VERSION trên main
+= 0.2.14. Nhưng phản hồi trong UI kém:
+
+- `update_run` trả cả stdout khi stderr rỗng → toast bị nhồi 400 ký tự log
+  "installed: …" (install.sh in hàng trăm dòng) → không đọc được kết quả.
+- Sau khi update xong web không kiểm tra lại → badge "có bản mới" vẫn nằm đó.
+- Update custom mất ~40–90s mà chỉ có toast biến mất sau vài giây → như không phản ứng.
+
+Đã sửa:
+- `src/main.rs`: `detail` chỉ lấy stderr (cảnh báo/từ chối), bỏ stdout.
+- `web/app.js`: sau `update_result` ok → gửi `update_check` sau 500ms (badge + modal
+  phản ánh đúng); badge hiện "Đang cập nhật…" và giữ hiển thị suốt thời gian chạy
+  (`S.updating`), xoá khi có kết quả.
+
+Kiểm chứng (server riêng, stamp hạ về 0.2.13):
+```
+BADGE-before  {"hidden":false,"text":"v0.2.14"}
+MODAL         3 dòng: omp-custom 0.2.13 → 0.2.14 | Web UI | engine 19.4.9
+BADGE-during  {"hidden":false,"text":"Đang cập nhật…"}
+BADGE-after   {"hidden":true}
+GHOST2        "Đã cập nhật — khởi động lại omp để dùng bản mới"
+stamp         0.2.14
+```
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

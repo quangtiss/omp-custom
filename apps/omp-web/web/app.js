@@ -1275,6 +1275,7 @@
           break;
         case 'update_result': {
           closeModal();
+          S.updating = '';
           const layer = String(v.layer || '');
           if (v.ok) {
             // The updater refuses to restart while a session is open (that would kill
@@ -1284,6 +1285,10 @@
             ghost(detail || (layer === 'web' || layer === 'all'
               ? T('Updated — omp-web was restarted')
               : T('Updated — restart omp to use the new version')));
+            // Ask again so "update available" cannot stay on screen after the update
+            // it was reporting: the badge and the modal must show the new state.
+            const tab = activeTab() || S.tabs[0];
+            if (tab) setTimeout(() => tab.send({ type: 'update_check' }), 500);
           } else {
             ghost(`${T('Update failed')}${v.detail ? `: ${v.detail}` : ''}`);
           }
@@ -1630,8 +1635,11 @@
     $('modelBtn').style.setProperty('--prov', providerTone((t.modelId || '').split('/')[0] || t.model));
     $('effortText').textContent = t.effort ? T(t.effort) : T('effort');
     $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
-    $('updateBadge').classList.toggle('hidden', !(S.update && S.update.available));
-    if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
+    // An update runs for a minute (custom) with no other sign of life; keep the
+    // badge on screen saying so until update_result lands.
+    $('updateBadge').classList.toggle('hidden', !S.updating && !(S.update && S.update.available));
+    if (S.updating) $('updateText').textContent = T('Updating…');
+    else if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
     $('factCwd').textContent = basename(t.cwd);
     $('factCwd').title = t.cwd || '';
     $('factModel').textContent = t.model || '—';
@@ -4107,6 +4115,8 @@
     const t = activeTab() || S.tabs[0];
     const sent = t ? t.send({ type: 'update_run', layer }) : false;
     closeModal();
+    S.updating = sent === false ? '' : layer;
+    renderHeader();
     ghost(sent === false ? T('Connection lost') : T('Updating…'));
   }
 

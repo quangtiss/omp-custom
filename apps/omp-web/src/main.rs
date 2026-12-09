@@ -2222,12 +2222,12 @@ fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
                 _ => custom(),
             }
         };
+        // stderr only: the updater writes warnings and refusals there, and the page
+        // needs those. Its stdout is a full install log (hundreds of "installed:"
+        // lines) that flooded the one-line toast with noise when nothing was wrong.
         let (ok, detail) = match out {
             Ok(o) => {
-                let mut text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                if text.is_empty() {
-                    text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                }
+                let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
                 (o.status.success(), text.chars().take(400).collect::<String>())
             }
             Err(e) => (false, e.to_string()),
