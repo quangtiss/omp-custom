@@ -252,13 +252,24 @@ await pi.sendMessage({ customType, display: false, content: [{type:"text", text}
 `I'll/I will/Let me/Giờ … .` với không có việc gì sau đó. Bỏ qua message kết thúc
 bằng code fence. Tối đa 2 lần nối; một lượt kết thúc thật reset bộ đếm.
 
-Kiểm chứng:
+Hai lỗi tự gây ra, đã sửa và đã kiểm lại:
+
+- `ttsr.repeatMode` mặc định `once` — rule cũ chỉ cứu 1 lần/phiên. Không còn áp
+  dụng (đã bỏ TTSR), nhưng đây là bẫy khi viết rule khác.
+- Regex `ASKS` bị ghi thành **backspace 0x08** thay vì `\b` (escape qua Python),
+  nên guard "hỏi phép" không bao giờ khớp: `"…say the word and I'll commit."` bị
+  coi là announce → extension tự đi commit. Đã sửa; kiểm `raw.count(b"\x08")==0`.
+
+Kiểm chứng cuối (sau lần sửa cuối):
 
 ```
-node --experimental-strip-types → ALL 8 PASS   (4 phải HIT, 4 phải MISS)
-E2E stop= stop colon= true tail= "Xong. Verify:"  → E2E steered
-E2E thật (flint, /tmp/e2e): hỏi viết file, model announce 'Now I will write the file:'
-  → out.txt = "ok"  (lượt được nối và làm xong việc)
+raw bytes 0x08 trong file đã cài: 0
+unit 9/9 PASS (gồm "say the word…" → false, "Want me to run it?" → false)
+11 lượt dừng thật của phiên này: 4 CONTINUE / 7 leave
+  CONTINUE = 08,09,10,11 (announce thật)
+  leave    = 01,02,03,04,05,06,07 (đã xong, hoặc hỏi phép)
+E2E rpc (đúng mode omp-web dùng, KHÔNG truyền --extension):
+  model requests = 2, /tmp/e3/b.txt = "ok"   → lượt được nối và làm xong việc
 ```
 
 ## Quy tắc model (2026-12-07) — đã áp và đã cài

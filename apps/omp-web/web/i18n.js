@@ -321,6 +321,8 @@
     'Updated — omp-web was restarted': 'Đã cập nhật — omp-web đã được khởi động lại',
     'Updated — restart omp to use the new version': 'Đã cập nhật — khởi động lại omp để dùng bản mới',
     'omp exited: {0}': 'omp đã thoát: {0}',
+    'interrupted': 'bị ngắt',
+    'The turn ended without an answer.': 'Lượt này kết thúc mà không có câu trả lời.',
     'This session cannot be resumed.': 'Không resume được session này.',
     'Start a new chat': 'Tạo chat mới',
     'Installed': 'Đã cài',

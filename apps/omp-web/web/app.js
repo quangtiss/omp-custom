@@ -115,6 +115,10 @@
     extraFlags: '',
   };
   const PREFS_KEY = 'omp-web-prefs-v1';
+  // Queued prompts live only in this tab's memory, so a reload used to drop them.
+  // sessionStorage is exactly the lifetime wanted: it survives reload, and dies with
+  // the tab, which matches the queue's meaning. Keyed like drafts (session path).
+  const QUEUE_KEY = 'omp-web-queue-v1';
   const TABS_KEY = 'omp-web-tabs-v1';
   const INITIAL_HISTORY = 220;
 
@@ -193,6 +197,38 @@
       // that was never listed is just a chat whose file omp has not written yet.
       localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active: keep, known: [...S.knownPaths] }));
     } catch {}
+  }
+
+  // Persist a chat's queued prompts. Images keep their prepared data URL (already
+  // capped near 800 KB), so a refusal just drops the whole entry: a queue that
+  // silently loses its attachment is worse than one that says it could not be kept.
+  function saveQueue(t) {
+    if (!t) return;
+    // No path yet: several unsaved chats would share one key and steal each
+    // other's prompts. shortcut: an unsaved chat's queue is not restored on reload.
+    const key = t.pendingKey();
+    if (!key) return;
+    try {
+      const all = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '{}') || {};
+      if (t.pending && t.pending.length) {
+        const items = t.pending.map((p) => ({ id: p.id, text: p.text, attachments: p.attachments || [] }));
+        all[key] = items;
+      } else delete all[key];
+      sessionStorage.setItem(QUEUE_KEY, JSON.stringify(all));
+    } catch {}
+  }
+
+  function loadQueue(key) {
+    if (!key) return [];
+    try {
+      const all = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '{}') || {};
+      const items = Array.isArray(all[key]) ? all[key] : [];
+      return items
+        .filter((p) => p && typeof p.text === 'string')
+        .map((p) => ({ id: p.id || `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text: p.text, attachments: Array.isArray(p.attachments) ? p.attachments : [] }));
+    } catch {
+      return [];
+    }
   }
 
   function loadTabs() {
@@ -453,12 +489,18 @@
       this.turnUser = null;
       this._pinTurn = false;
       this.draft = S.prefs.drafts[this.draftKey()] || '';
+      this.pending = loadQueue(opts.path || null);
+      this._resumeQueue = this.pending.length > 0;
       this.streamEl = null;
       this.closed = false;
       this.connect();
     }
 
     draftKey() { return this.path || this.id; }
+
+    // What the queue is stored under: a saved chat by its path (the only key that
+    // survives a reload), an unsaved one by nothing — there is no file to name it by.
+    pendingKey() { return this.path || null; }
 
     // Identity of the live omp child, kept across reloads so a running turn can be
     // adopted instead of restarted. Unsaved chats have no path to key on.
@@ -678,6 +720,14 @@
           break;
         case 'session_started': {
           if (v.sid) this.serverId = v.sid;
+          // A queue restored by a reload belongs to the turn that was running when
+          // the page went away. Replaying that turn puts the page back in `busy`, so
+          // wait for it: draining a restored prompt now would send it twice. Only a
+          // turn that already finished may release the backlog.
+          if (this._resumeQueue && !v.adopted) {
+            this._resumeQueue = false;
+            setTimeout(() => drainPending(this), 0);
+          }
           // A reconnect that adopted the parked child still has this chat on
           // screen; its turn is replayed from where the socket dropped, so only
           // a genuinely fresh session may reset the transcript.
@@ -693,7 +743,9 @@
             this.unread = false;
             this.todo = [];
             this.attachments = [];
-            this.pending = [];
+            // A queue restored from sessionStorage is waiting for its turn to end;
+            // a session reset must not erase it before it can be sent.
+            if (!this._resumeQueue) this.pending = [];
             this.queue = { steering: [], followUp: [], liveSteered: 0 };
             this.curA = this.curT = this.curTool = null;
             this.curTools = new Map();
@@ -743,7 +795,11 @@
         case 'session':
           let metaChanged = false;
           if (v.path && v.path !== this.path) {
+            // The queue is keyed by path: an unsaved chat that just got its file
+            // must be re-saved under it, or a reload would not find the prompts.
+            const hadPending = this.pending.length > 0;
             this.path = v.path;
+            if (hadPending) saveQueue(this);
             saveTabs();
             metaChanged = true;
           }
@@ -833,6 +889,12 @@
           this.offline = false;
           this.busy = !!v.busy;
           if (this.busy) this.turnStart = this.turnStart || Date.now();
+          // A replayed turn that is already over satisfies a restored queue now;
+          // a running one waits for its prompt_result.
+          if (this._resumeQueue && !this.busy) {
+            this._resumeQueue = false;
+            setTimeout(() => drainPending(this), 0);
+          }
           renderAll();
           break;
         case 'prompt_sent':
@@ -935,6 +997,7 @@
           this.msgs = [];
           this.streamingMsgs.clear();
           this.pending = [];
+          saveQueue(this);
           this.queue = { steering: [], followUp: [], liveSteered: 0 };
           this.closeText();
           if (this === activeTab()) renderTranscript();
@@ -1070,6 +1133,16 @@
             this.send({ type: 'models', query: S.modelQuery });
             break;
           }
+          // A turn can also end without a visible answer: an error, or omp's own
+          // abort (a timeout, a provider that gave up). Showing the usual "done"
+          // makes that look like the agent finished on purpose — the reported
+          // "the chat stops by itself". Say what happened instead.
+          if (v.status && v.status !== 'completed') {
+            const err = v.error || {};
+            const why = [err.message, err.code, v.status === 'aborted' ? T('interrupted') : '']
+              .filter(Boolean).join(' · ');
+            this.addMsg({ role: 'notice', text: why || T('The turn ended without an answer.') });
+          }
           this.closeText();
           this.finishTools();
           playDoneSound();
@@ -1077,6 +1150,7 @@
           this._activityBox = null;
           this._lastActivityEl = null;
           if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
+          if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
           this.ready = true;
           this.done = true;
           if (this !== activeTab() || document.hidden) {
@@ -1141,11 +1215,13 @@
           closeModal();
           const layer = String(v.layer || '');
           if (v.ok) {
-            // custom/engine take effect at the next omp start; a web rebuild is
-            // restarted by the updater itself.
-            ghost(layer === 'web' || layer === 'all'
+            // The updater refuses to restart while a session is open (that would kill
+            // a running turn) and says so on stderr, which the bridge returns as
+            // `detail`. Reporting a restart that did not happen is worse than noise.
+            const detail = String(v.detail || '').trim();
+            ghost(detail || (layer === 'web' || layer === 'all'
               ? T('Updated — omp-web was restarted')
-              : T('Updated — restart omp to use the new version'));
+              : T('Updated — restart omp to use the new version')));
           } else {
             ghost(`${T('Update failed')}${v.detail ? `: ${v.detail}` : ''}`);
           }
@@ -1329,6 +1405,9 @@
     if (i < 0) return;
     const t = S.tabs[i];
     t.closed = true;
+    // A closed chat's queued prompts must not come back if the same file reopens.
+    t.pending = [];
+    saveQueue(t);
     try { t.ws && t.ws.close(); } catch {}
     S.tabs.splice(i, 1);
     if (S.activeId === id) {
@@ -1843,6 +1922,9 @@
     wireCard(box.querySelector('.ta-body'));
     box._start = Date.now();
     const head = box.querySelector('.ta-head');
+    // The card's elapsed time comes from its turn, not from when this DOM node was
+    // built: a reloaded transcript and the live one must show the same label.
+    box._elapsed = (t && t._turnElapsed) || 0;
     head.addEventListener('click', (e) => {
       // Drive the toggle ourselves so opening/closing eases instead of snapping.
       e.preventDefault();
@@ -1859,8 +1941,15 @@
     if (at) root.insertBefore(box, at);
     else root.appendChild(box);
     if (prev && prev.classList.contains('turn-status')) {
-      box.querySelector('.ta-head').appendChild(prev);
+      head.appendChild(prev);
     }
+    // A header with no child is display:none, which made a replayed card unfoldable
+    // ("sometimes the card opens, sometimes it does not" after a refresh). Every
+    // card carries a status node from birth, live or replayed.
+    if (!head.querySelector('.turn-status')) head.appendChild(statusNode());
+    // A card rebuilt from a finished turn gets its label now; only the running
+    // turn (no known duration) is left to the live clock.
+    if (box._elapsed > 0) doneStatus(head.querySelector('.turn-status'), turnLabel(box._elapsed));
     if (t) {
       t._activityBox = box;
       t._turnBoxes.push(box);
@@ -1868,13 +1957,36 @@
     return box;
   }
 
+  // A finished status line: checkmark, no step text, final label.
+  function doneStatus(node, label) {
+    node.classList.remove('live');
+    node.classList.add('done');
+    const step = node.querySelector('.ts-step');
+    if (step) step.textContent = '';
+    const mark = node.querySelector('.ts-mark');
+    if (mark) { mark.dataset.kind = 'check'; mark.innerHTML = icon('check'); }
+    if (label) node.querySelector('.ts-time').textContent = label;
+  }
+
+  function statusNode() {
+    const node = document.createElement('div');
+    node.className = 'turn-status';
+    node.setAttribute('role', 'status');
+    node.setAttribute('aria-live', 'polite');
+    node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-step"></span>';
+    return node;
+  }
+
   // Fold a finished card and give it the one-line header the reader can click.
   // `keepOpen` is the reader's choice: the card stays expanded, but its status must
   // still stop claiming the turn is running.
   function foldBox(box, label, keepOpen = false) {
     // A card that only ever held the live status (thinking moved on before any row
-    // landed) adds noise; drop it instead of leaving an empty folded line.
-    if (!box.querySelector('.ta-body').children.length) {
+    // landed) adds noise; drop it instead of leaving an empty folded line. Hidden
+    // rows count as empty: an empty thinking placeholder is display:none live and
+    // absent from a replayed transcript, and the two must render the same.
+    const rows = [...box.querySelector('.ta-body').children];
+    if (!rows.some((el) => el.getClientRects().length)) {
       box.remove();
       return;
     }
@@ -1884,14 +1996,7 @@
       box._wantOpen = false;
     }
     const live = box.querySelector('.turn-status');
-    if (!live) return;
-    live.classList.remove('live');
-    live.classList.add('done');
-    const step = live.querySelector('.ts-step');
-    if (step) step.textContent = '';
-    const mark = live.querySelector('.ts-mark');
-    if (mark) { mark.dataset.kind = 'check'; mark.innerHTML = icon('check'); }
-    if (label) live.querySelector('.ts-time').textContent = label;
+    if (live) doneStatus(live, label);
   }
 
   function turnLabel(ms) {
@@ -1905,7 +2010,10 @@
       if (!box.isConnected) continue;
       // A card the reader opened keeps its expanded body; everything else folds.
       const keepOpen = t._pinned.has(box);
-      foldBox(box, turnLabel(box._start ? Date.now() - box._start : 0), keepOpen);
+      // Prefer the finished turn's duration; the per-card clock only covers a card
+      // folded mid-turn (live) where no final duration exists yet.
+      const ms = t._turnElapsed || box._elapsed || (box._start ? Date.now() - box._start : 0);
+      foldBox(box, turnLabel(ms), keepOpen);
     }
   }
 
@@ -1934,6 +2042,9 @@
       if (inFlow) root.insertBefore(el, spacer);
       else root.appendChild(el);
     }
+    // A user row starts a turn: its duration is the turn's, used by every card that
+    // follows, so a reloaded transcript labels them exactly as the live one did.
+    if (m.role === 'user' && t) t._turnElapsed = m.elapsedMs || 0;
     if (m.role === 'user' && m.elapsedMs > 0) {
       const done = document.createElement('div');
       done.className = 'turn-status done';
@@ -1941,7 +2052,6 @@
       done.querySelector('.ts-time').textContent = turnLabel(m.elapsedMs);
       if (inFlow) root.insertBefore(done, spacer);
       else root.appendChild(done);
-      if (t) t._turnElapsed = m.elapsedMs;
     }
     paintMsg(m);
     if ((m.role === 'thinking' || m.role === 'tool') && t) t.follow(false);
@@ -2857,6 +2967,7 @@
     hidePalette();
     t.draft = '';
     saveDraft(t);
+    saveQueue(t);
     autosize();
     renderComposer();
     renderQueue();
@@ -2928,8 +3039,9 @@
   function drainPending(t) {
     if (!t || t.busy || !t.ready || t.offline || !t.pending?.length) return;
     const item = t.pending.shift();
+    saveQueue(t);
     renderQueue();
-    if (!sendNow(t, item)) t.pending.unshift(item);
+    if (!sendNow(t, item)) { t.pending.unshift(item); saveQueue(t); }
   }
 
   function editQueued(id) {
@@ -2938,6 +3050,7 @@
     const i = t.pending.findIndex((x) => x.id === id);
     if (i < 0) return;
     const [item] = t.pending.splice(i, 1);
+    saveQueue(t);
     t.attachments = (item.attachments || []).map((a) => ({ ...a }));
     input.value = item.text || '';
     t.draft = input.value;
@@ -2953,6 +3066,7 @@
     const t = activeTab();
     if (!t) return;
     t.pending = t.pending.filter((x) => x.id !== id);
+    saveQueue(t);
     renderQueue();
   }
 
@@ -4252,20 +4366,13 @@
       // older card stays folded so the transcript reads Work -> text -> Work -> text.
       const box = activityBox(t);
       const head = box.querySelector('.ta-head');
-      let node = head.querySelector('.turn-status');
-      if (!node) {
-        node = document.createElement('div');
-        node.className = 'turn-status';
-        node.setAttribute('role', 'status');
-        node.setAttribute('aria-live', 'polite');
-        node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-step"></span>';
-        head.appendChild(node);
-      }
+      const node = head.querySelector('.turn-status') || head.appendChild(statusNode());
       // Only the newest card may look live. A card the reader opened keeps its body
       // expanded, but its status must settle so two clocks never run at once.
       for (const other of t._turnBoxes) {
         if (other === box || !other.isConnected) continue;
-        foldBox(other, turnLabel(other._start ? Date.now() - other._start : 0), t._pinned.has(other));
+        const ms = other._elapsed || (other._start ? Date.now() - other._start : 0);
+        foldBox(other, turnLabel(ms), t._pinned.has(other));
       }
       // Never reopen a card the reader collapsed; only the live-follow default opens it.
       if (t._activityOpen !== false && !t._pinned.has(box) && !t._closedByUser.has(box) && box._wantOpen !== false) {

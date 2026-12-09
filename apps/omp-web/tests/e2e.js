@@ -306,6 +306,75 @@ const check = (name, ok, detail) => {
     check('reload replays the activity it missed',
       afterReload.rows > 0, JSON.stringify({ beforeReload, afterReload }));
 
+    // The adopted child never re-sends state on its own: without asking, the header
+    // shows "default model" and no context for the whole chat after a reload.
+    await page.waitForSelector('#modelText:not(:empty)', { timeout: 10000 }).catch(() => {});
+    const headerAfterReload = await page.evaluate(() => ({
+      model: document.getElementById('modelText').textContent.trim(),
+      ctx: document.getElementById('ctxText').textContent.trim(),
+    }));
+    check('reload keeps the model and context in the header',
+      headerAfterReload.model === 'Fake Model' && headerAfterReload.ctx.length > 0,
+      JSON.stringify(headerAfterReload));
+
+    // A refreshed transcript must be a picture of the live one, not a different
+    // one: every card keeps a clickable header, and its label is the turn's own
+    // duration instead of a clock that restarted at page load ("Worked for 1s").
+    // Rows are not compared: the fake child writes only the head of the turn to
+    // disk, so history legitimately holds fewer of them.
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 40000 },
+    ).catch(() => {});
+    await page.waitForTimeout(400);
+    const snapshot = () => page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      return {
+        cards: cards.length,
+        headless: cards.filter((c) => {
+          const h = c.querySelector('.ta-head');
+          return !h || !h.getClientRects().length || !h.querySelector('.turn-status');
+        }).length,
+        labelled: cards.filter((c) => /\d/.test(c.querySelector('.ts-time')?.textContent || '')).length,
+        labels: cards.map((c) => c.querySelector('.ts-time')?.textContent || ''),
+      };
+    });
+    const beforeLabels = await snapshot();
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForFunction(
+      () => document.querySelectorAll('.turn-activity').length > 0,
+      { timeout: 15000 },
+    ).catch(() => {});
+    await page.waitForTimeout(800);
+    const afterLabels = await snapshot();
+    check('every replayed card keeps a clickable header',
+      afterLabels.cards > 0 && afterLabels.headless === 0, JSON.stringify(afterLabels));
+    // Each card carries a real turn duration, never the page's own age. A wall clock
+    // read at two moments may differ by a second; a reset clock shows 1s.
+    const secs = (list) => list.map((l) => Number((/(\d+)([smhd])$/.exec(l.trim()) || [0, 0])[1]));
+    const afterSecs = secs(afterLabels.labels);
+    check('a replayed card is labelled with the turn, not the page age',
+      afterLabels.labelled === afterLabels.cards && afterSecs.every((n) => n >= 2),
+      JSON.stringify({ before: beforeLabels, after: afterLabels }));
+    check('a reload keeps the live labels for the cards it replays',
+      beforeLabels.labels.slice(0, afterLabels.cards)
+        .every((l, i) => l === afterLabels.labels[i]),
+      JSON.stringify({ before: beforeLabels.labels, after: afterLabels.labels }));
+    // Clicking a replayed header really unfolds it.
+    const toggled = await page.evaluate(async () => {
+      const card = [...document.querySelectorAll('.turn-activity')].pop();
+      if (!card || !card.querySelector('.ta-body').children.length) return null;
+      if (card.open) card.querySelector('.ta-head').click();
+      await new Promise((r) => setTimeout(r, 250));
+      const before = card.open;
+      card.querySelector('.ta-head').click();
+      await new Promise((r) => setTimeout(r, 400));
+      return { before, after: card.open, rows: card.querySelector('.ta-body').children.length };
+    });
+    check('a replayed card unfolds on click',
+      !!toggled && toggled.before === false && toggled.after === true, JSON.stringify(toggled));
+
     // ...and the turn still finishes after that reload.
     await page.waitForFunction(
       () => !document.getElementById('composer').classList.contains('busy'),
@@ -347,6 +416,20 @@ const check = (name, ok, detail) => {
       JSON.stringify(queued));
     check('queued text stays out of the transcript', !queued.inTranscript.includes('queued-a'),
       JSON.stringify(queued.inTranscript));
+
+    // A reload while prompts sit in the queue must not lose them. The queue is keyed
+    // by the session's path, which only exists once the chat has been written.
+    const queuedBeforeReload = await page.evaluate(() => document.querySelectorAll('.queue-chip').length);
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    // The restored queue may drain as soon as the adopted turn finishes, so look for
+    // it right after boot rather than after an arbitrary wait.
+    const restored = await page.waitForFunction(
+      () => document.querySelectorAll('.queue-chip').length === 2,
+      { timeout: 4000 },
+    ).then(() => true).catch(() => false);
+    check('queued prompts survive a reload', queuedBeforeReload === 2 && restored,
+      JSON.stringify({ queuedBeforeReload, restored }));
 
     // Removing a queued message drops it.
     await page.evaluate(() => {
@@ -442,6 +525,37 @@ const check = (name, ok, detail) => {
     });
     // Locale-independent: the turn label must end in a compact duration unit.
     check('worked label ends with a duration unit', /\d+[smhd]$|^Done$/.test(worked.trim()), JSON.stringify(worked));
+
+    // A turn can end with an error instead of an answer (provider timeout, omp's
+    // own abort). Presenting that as a normal completion is what made the chat look
+    // like it "stopped by itself"; the page must say what happened.
+    await page.fill('#input', 'turnfail please');
+    await page.click('#send');
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 20000 },
+    ).catch(() => {});
+    await page.waitForTimeout(300);
+    const failNotice = await page.evaluate(() => [...document.querySelectorAll('.notice')]
+      .map((n) => n.textContent.trim()));
+    check('an error turn says why it ended',
+      failNotice.some((t) => /stream closed/.test(t)), JSON.stringify(failNotice));
+
+    // Stopping a turn must also read as "stopped", not as a finished reply.
+    await page.fill('#input', 'long stopme please');
+    await page.click('#send');
+    await page.waitForTimeout(1500);
+    await page.click('#stop');
+    await page.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 20000 },
+    ).catch(() => {});
+    await page.waitForTimeout(300);
+    const stopNotice = await page.evaluate(() => [...document.querySelectorAll('.notice')]
+      .map((n) => n.textContent.trim()));
+    check('a stopped turn says it was interrupted',
+      stopNotice.some((t) => /bị ngắt|interrupted/.test(t)), JSON.stringify(stopNotice));
+
     // A prompt taller than the viewport used to pin its own top and push the live
     // "Working" card below the fold for the whole turn. The status must be visible
     // from the first frame instead.
@@ -909,12 +1023,19 @@ const check = (name, ok, detail) => {
       { timeout: 40000 },
     ).then(() => page.evaluate(() => document.title)).catch(() => null);
     check('an unread reply numbers the tab title', !!unreadTitle, unreadTitle || 'timeout');
+    // The stub writes its jsonl when the turn ends, so the rail row lands on the
+    // `list` that follows `prompt_result`, not before it. Real omp writes as it
+    // streams; waiting for the row tests the rail, not the stub's write timing.
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.session')].some((r) => /long many tools/.test(r.textContent || '')),
+      { timeout: 15000 },
+    ).catch(() => {});
     const reopened = await page.evaluate(() => {
-      const row = [...document.querySelectorAll('.session')]
-        .find((r) => /long many tools/.test(r.textContent || ''));
-      if (!row) return false;
+      const rows = [...document.querySelectorAll('.session')];
+      const row = rows.find((r) => /long many tools/.test(r.textContent || ''));
+      if (!row) return { ok: false, rows: rows.map((r) => (r.textContent || '').trim().slice(0, 40)) };
       row.querySelector('.session-main')?.click();
-      return true;
+      return { ok: true, rows: [] };
     });
     await page.waitForTimeout(600);
     const readState = await page.evaluate(() => ({
@@ -922,7 +1043,8 @@ const check = (name, ok, detail) => {
       text: [...document.querySelectorAll('.msg.user .bubble')].map((m) => m.textContent).join(' '),
     }));
     check('the rail row brings the background chat back',
-      reopened && /long many tools please/.test(readState.text), JSON.stringify(readState));
+      reopened.ok && /long many tools please/.test(readState.text),
+      JSON.stringify({ reopened, readState }));
     check('reading the chat clears the number', !readState.title.startsWith('('), readState.title);
 
     // The rail must not reshuffle when a chat is opened: rows are ordered by when

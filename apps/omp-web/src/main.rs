@@ -309,9 +309,9 @@ async fn handle_socket(socket: WebSocket, app: App) {
         }
     }
     if let Some(mut s) = session.take() {
-        // A reload must not cancel the turn. Only a busy session is worth parking;
-        // an idle one has nothing to preserve and is simply dropped (child killed).
-        if s.busy && !s.ended {
+        // A reload must not cancel the turn. Only a session with work in flight is
+        // worth parking; an idle one has nothing to preserve and is dropped.
+        if (s.busy || *s.turn_open.lock().unwrap()) && !s.ended {
             s.detach(conn);
             let key = s.park_key();
             let mut parked = app.parked.lock().unwrap();
@@ -556,6 +556,7 @@ async fn handle_command(
             }
             s.rpc(msg);
             s.busy = true;
+            *s.turn_open.lock().unwrap() = true;
             let _ = tx.send(json!({"type": "prompt_sent"}));
         }
         "abort" => {
@@ -866,6 +867,11 @@ struct Session {
     path: Option<String>,
     title: String,
     busy: bool,
+    // The same answer from the reader thread, which keeps watching stdout while the
+    // session is parked. `busy` cannot update then (the pump only runs with a socket),
+    // so the reaper must read this or a parked turn that finished would look busy
+    // forever and hold the session for the whole ceiling.
+    turn_open: Arc<Mutex<bool>>,
     ended: bool,
     // Last stderr lines of the child, so a refused resume can say why.
     exit_reason: Arc<Mutex<String>>,
@@ -887,11 +893,19 @@ impl Session {
         self.rpc(json!({"id": "state", "type": "get_state"}));
     }
 
-    // A parked child nobody reattached keeps running (and buffering) forever.
-    // Give a reload a generous minute, then let the reaper kill it.
+    // A parked child nobody reattached keeps running (and buffering) forever. An
+    // idle one has nothing to preserve, so it goes after a reload's grace. One
+    // running the user's turn is kept: killing it stops work nobody asked to stop
+    // (a closed tab, a sleeping laptop, a dropped socket). `busy` is frozen while
+    // parked, so the decision reads `turn_open`, which the reader thread keeps
+    // current: a turn that ends on its own drops to the idle grace at once.
     fn abandoned(&self) -> bool {
-        let attached = *self.last_attached.lock().unwrap();
-        attached.elapsed() > Duration::from_secs(60)
+        let idle = self.last_attached.lock().unwrap().elapsed();
+        if *self.turn_open.lock().unwrap() {
+            idle > PARK_BUSY_CEILING
+        } else {
+            idle > PARK_GRACE
+        }
     }
 
     fn is_alive(&mut self) -> bool {
@@ -936,6 +950,11 @@ impl Session {
         if let Some(key) = self.owner_key.clone() {
             self.owners.lock().unwrap().insert(key, conn);
         }
+        // The page reloaded: it has history and the replayed backlog, but no
+        // model, effort or context usage. Only `get_state` carries those, and
+        // nothing else asks for it on an adopted child, so the header would sit
+        // on "default model" with an empty context badge for the whole chat.
+        self.request_state();
     }
 
     fn claim(&mut self, key: &str) {
@@ -1032,11 +1051,16 @@ fn spawn_session(
     let buffer: Arc<Mutex<VecDeque<Value>>> = Arc::new(Mutex::new(VecDeque::new()));
     let sink2 = sink.clone();
     let buffer2 = buffer.clone();
+    let turn_open: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
+    let turn_open2 = turn_open.clone();
     thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            if v["type"] == "prompt_result" {
+                *turn_open2.lock().unwrap() = false;
+            }
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("__session_event".into(), json!(true));
                 obj.insert("__sid".into(), json!(id));
@@ -1058,6 +1082,7 @@ fn spawn_session(
         path: resume.map(str::to_string),
         title: String::new(),
         busy: false,
+        turn_open,
         ended: false,
         owners,
         conn,
@@ -1069,6 +1094,11 @@ fn spawn_session(
 // A parked session keeps producing events; buffer them so a reloading page can
 // replay the turn it missed, but cap the history so a long turn cannot balloon.
 const PARK_BUFFER_LIMIT: usize = 4000;
+// How long a parked child may wait for its browser back. An idle one is dropped
+// fast (nothing to lose); a busy one is running the user's turn, so it gets hours
+// — closing a tab or a sleeping laptop must never end a turn.
+const PARK_GRACE: Duration = Duration::from_secs(60);
+const PARK_BUSY_CEILING: Duration = Duration::from_secs(12 * 3600);
 
 fn deliver(sink: &Arc<Mutex<Option<UnboundedSender<Value>>>>, buffer: &Arc<Mutex<VecDeque<Value>>>, v: Value) {
     let mut guard = sink.lock().unwrap();
@@ -1093,6 +1123,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
     if v["type"] == "__eof" {
         session.ended = true;
         session.busy = false;
+        *session.turn_open.lock().unwrap() = false;
         // Give the stderr reader a beat to drain before the page asks why.
         std::thread::sleep(Duration::from_millis(60));
         let raw = session.exit_reason.lock().unwrap().clone();
@@ -1179,6 +1210,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         "response" if v["command"] == "prompt" => {
             if v["success"] != true {
                 session.busy = false;
+                *session.turn_open.lock().unwrap() = false;
                 let _ = tx.send(json!({
                     "type": "prompt_failed",
                     "message": v["error"].as_str().unwrap_or("prompt failed"),
@@ -1186,6 +1218,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 session.request_state();
             } else if v["data"]["agentInvoked"] == false {
                 session.busy = false;
+                *session.turn_open.lock().unwrap() = false;
                 let _ = tx.send(json!({"type": "prompt_local"}));
                 session.request_state();
             }
@@ -1206,6 +1239,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         }
         "prompt_result" => {
             session.busy = false;
+            *session.turn_open.lock().unwrap() = false;
             let _ = tx.send(v.clone());
             session.request_state();
         }
@@ -2394,7 +2428,7 @@ mod tests {
     #[test]
     fn parked_child_is_not_reaped_inside_its_grace_window() {
         // `detach` stamps the clock; a reload must have those 60 s to come back.
-        let session = Session {
+        let mut session = Session {
             id: 1,
             child: None,
             stdin: Arc::new(Mutex::new(None)),
@@ -2406,13 +2440,53 @@ mod tests {
             path: None,
             title: String::new(),
             busy: true,
+            turn_open: Arc::new(Mutex::new(true)),
             ended: false,
             owners: Arc::new(Mutex::new(HashMap::new())),
             conn: 1,
             owner_key: None,
         };
         assert!(!session.abandoned());
-        *session.last_attached.lock().unwrap() = Instant::now() - Duration::from_secs(61);
+        // An idle child is dropped after the grace: it has no work to lose.
+        // `turn_open` is what the parked reader thread writes; `busy` is stale then.
+        session.busy = false;
+        *session.turn_open.lock().unwrap() = false;
+        *session.last_attached.lock().unwrap() = Instant::now() - PARK_GRACE - Duration::from_secs(1);
+        assert!(session.abandoned());
+    }
+
+    #[test]
+    fn a_parked_turn_survives_the_idle_grace() {
+        // Closing the tab or sleeping the laptop must not end the user's turn:
+        // a busy child cannot observe its own prompt_result while parked, so the
+        // idle grace would otherwise reap it mid-turn.
+        let session = Session {
+            id: 2,
+            child: None,
+            stdin: Arc::new(Mutex::new(None)),
+            sink: Arc::new(Mutex::new(None)),
+            buffer: Arc::new(Mutex::new(VecDeque::new())),
+            last_attached: Arc::new(Mutex::new(Instant::now())),
+            exit_reason: Arc::new(Mutex::new(String::new())),
+            cwd: "/".into(),
+            path: None,
+            title: String::new(),
+            busy: true,
+            turn_open: Arc::new(Mutex::new(true)),
+            ended: false,
+            owners: Arc::new(Mutex::new(HashMap::new())),
+            conn: 1,
+            owner_key: None,
+        };
+        *session.last_attached.lock().unwrap() = Instant::now() - Duration::from_secs(3600);
+        assert!(!session.abandoned());
+        // The turn finished while parked (the reader thread cleared it): the session
+        // must fall back to the idle grace instead of holding the chat for 12 h.
+        *session.turn_open.lock().unwrap() = false;
+        assert!(session.abandoned());
+        // A turn that never ends still gives up at the ceiling.
+        *session.last_attached.lock().unwrap() = Instant::now() - PARK_BUSY_CEILING - Duration::from_secs(1);
+        *session.turn_open.lock().unwrap() = true;
         assert!(session.abandoned());
     }
 
@@ -2488,6 +2562,7 @@ mod tests {
             path: None,
             title: String::new(),
             busy: true,
+            turn_open: Arc::new(Mutex::new(false)),
             ended: false,
             owners: Arc::new(Mutex::new(HashMap::new())),
             conn: 1,

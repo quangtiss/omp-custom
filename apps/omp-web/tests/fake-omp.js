@@ -116,6 +116,7 @@ const commands = {
 };
 
 let approved = false;
+let aborted = false;
 let pendingPrompt = '';
 // After the approval answer lands the turn finishes; keep the two in one place.
 const awaitMsg = () => {
@@ -187,6 +188,15 @@ const answerPrompt = async () => {
     return;
   }
 
+  if (promptText.includes('turnfail')) {
+    // A turn that ends with an error and no answer — what a provider timeout or an
+    // omp-side abort looks like. The page must not present it as a finished reply.
+    send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'partial' } });
+    await sleep(80);
+    send({ type: 'prompt_result', status: 'error', error: { message: 'stream closed', code: 'transient' } });
+    return;
+  }
+
   if (promptText.includes('many')) {
     for (let i = 0; i < 12; i += 1) {
       send({ type: 'message_update', assistantMessageEvent: { type: 'thinking', content: `Thought ${i + 1}: checking the next step.` } });
@@ -231,7 +241,9 @@ const answerPrompt = async () => {
     }
     send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } });
   }
+  // An abort must land mid-stream: the long turn is what the stop button interrupts.
   for (const chunk of text) {
+    if (promptText.includes('long') && aborted) return;
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
     await sleep(longMode ? 70 : 300);
   }
@@ -357,10 +369,12 @@ rl.on('line', (line) => {
       }
       send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
       promptText = typeof v.message === 'string' ? v.message : '';
+      aborted = false;
       answerPrompt().catch(() => {});
       break;
     case 'abort':
-      send({ type: 'prompt_result' });
+      aborted = true;
+      send({ type: 'prompt_result', status: 'aborted' });
       break;
     case 'update_check':
       send({ type: 'update', current: '0.2.4', latest: '0.2.5', available: true, engine: '19.4.4' });

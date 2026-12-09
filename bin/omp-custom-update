@@ -119,10 +119,17 @@ update_web() {
     # the user already has keep working. The state file records the folder, and
     # --no-open avoids spawning a second browser tab for a build the page asked for.
     state_dir="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
-    # A restart kills the omp child of every open chat, so say so before doing it.
+    # A restart kills the omp child of every open chat, and a running turn dies with
+    # it. So a restart waits: build now, restart after the turns finish (the next
+    # `omp-web restart`, or the button again when idle). `--no-restart` stays for
+    # callers that manage this themselves.
     busy_count=$(pgrep -fl 'omp --mode rpc' 2>/dev/null | wc -l | tr -d ' ')
     if [ "${busy_count:-0}" != 0 ]; then
-      say "Có $busy_count phiên omp đang mở — khởi động lại omp-web sẽ dừng chúng (dùng --no-restart để giữ nguyên)."
+      # `err` rather than `say`: the web UI calls with --quiet, and this reason has
+      # to reach it, or the page reports a restart that never happened.
+      err "Có $busy_count phiên omp đang mở — không khởi động lại để không dừng lượt đang chạy."
+      err "Bản mới có hiệu lực ở lần khởi động lại kế tiếp: omp-web restart"
+      return 0
     fi
     say "Đang khởi động lại omp-web…"
     for f in "$state_dir"/*.state; do

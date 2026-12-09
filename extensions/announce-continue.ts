@@ -14,11 +14,15 @@ function textOf(message: any): string {
 
 // A completed reply ends a sentence. What is left hanging is either a colon
 // heading ("Xong. Verify:") or a sentence promising the next step.
+// Asking permission is not a cut: steering it would do the work the user has
+// not allowed yet (commit, delete, publish).
+const ASKS = /\b(?:say the word|shall i|should i|may i|want me to|if you(?:'d| would)? (?:like|want)|let me know|nếu bạn muốn|cho tôi biết)\b/i
+
 export function announces(text: string): boolean {
   if (!text) return false
   if (/```[\s\S]*```\s*$/.test(text)) return false
   const last = text.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? ""
-  if (!last) return false
+  if (!last || ASKS.test(last)) return false
   if (last.endsWith(":") || last.endsWith("：")) return true
   return /(?:I'll|I will|Let me|Giờ|Now,? (?:I|let me))\s+\w[^\n]{0,110}\.$/.test(last)
 }
