@@ -47,6 +47,36 @@ const planStateFile = `${sessionFile}.plan`;
 let planStep = (() => { try { return Number(fs.readFileSync(planStateFile, 'utf8')) || 0; } catch { return 0; } })();
 const setPlanStep = (n) => { planStep = n; try { fs.writeFileSync(planStateFile, String(n)); } catch {} };
 let planCalls = 0;
+// History rows accumulate so a reload rebuilds every turn's plan card, exactly as
+// the real session file does (the `todo` tool prints the whole plan each call).
+let histRows = [];
+if (resumeAt >= 0) {
+  // A resumed process continues the same transcript; without this it would rewrite
+  // the file with only the new turn and lose every earlier turn's plan.
+  try {
+    histRows = fs.readFileSync(sessionFile, 'utf8').split('\n').filter(Boolean)
+      .map((l) => JSON.parse(l)).filter((r) => r.type === 'message');
+  } catch {}
+}
+const todoText = () => {
+  const phases = planPhases();
+  let done = 0;
+  let total = 0;
+  for (const p of phases) for (const t of p.tasks) { total += 1; if (t.status === 'completed') done += 1; }
+  const lines = [`Overall: ${done}/${total} done.`, `Active phase 1/${phases.length} \"${phases[0].name}\" (${done}/${total}).`];
+  for (const p of phases) {
+    lines.push(`  ${p.name}:`);
+    for (const t of p.tasks) {
+      lines.push(`    - [${t.status === 'completed' ? 'X' : ' '}] ${t.content}${t.status === 'in_progress' ? ' (in progress)' : ''}`);
+    }
+  }
+  return lines.join('\n');
+};
+const writeHistory = () => {
+  try {
+    fs.writeFileSync(sessionFile, [JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }), ...histRows.map((r) => JSON.stringify(r))].join('\n') + '\n');
+  } catch {}
+};
 const planPhases = () => [{
   name: 'Setup',
   tasks: [
@@ -361,6 +391,20 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/carry')) {
+        // A turn that writes no plan: the unfinished one from the previous turn
+        // continues here, and a reload must show the same carried card.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const ts = new Date().toISOString();
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'No plan change.' }] } });
+        writeHistory();
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'No plan change.' } });
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 300);
+        setTimeout(() => send({ type: 'session_settled' }), 320);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/planturn')) {
         // A running turn that already has rows and a plan. Reloading it must keep
         // the live clock on the card that holds those rows, not on a new empty one.
@@ -388,19 +432,19 @@ rl.on('line', (line) => {
         send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
         send({ type: 'agent_start' });
         send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Working the plan.' } });
-        // Keep a history row so the reload check has a prompt to hang the plan under.
-        const now = new Date().toISOString();
-        try {
-          fs.writeFileSync(sessionFile, [
-            JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
-            JSON.stringify({ type: 'message', timestamp: now, message: { role: 'user', content: [{ type: 'text', text: v.message }] } }),
-            JSON.stringify({ type: 'message', timestamp: now, message: { role: 'assistant', content: [{ type: 'text', text: 'Working the plan.' }] } }),
-          ].join('\n') + '\n');
-        } catch {}
         planCalls += 1;
+        const now = new Date().toISOString();
+        histRows.push({ type: 'message', timestamp: now, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
         const mid = planCalls === 1 ? 1 : 3;
         setTimeout(() => { setPlanStep(mid); send({ type: 'tool_execution_end', toolCallId: 'p1', toolName: 'bash', result: {} }); }, 150);
         setTimeout(() => { setPlanStep(mid + 1); send({ type: 'tool_execution_end', toolCallId: 'p2', toolName: 'bash', result: {} }); }, 500);
+        setTimeout(() => {
+          const ts = new Date().toISOString();
+          histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: `td${planCalls}`, name: 'todo', arguments: { op: 'init' } }] } });
+          histRows.push({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: `td${planCalls}`, isError: false, content: [{ type: 'text', text: todoText() }] } });
+          histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Working the plan.' }] } });
+          writeHistory();
+        }, 640);
         setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 700);
         setTimeout(() => send({ type: 'session_settled' }), 720);
         break;

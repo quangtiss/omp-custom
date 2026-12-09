@@ -403,6 +403,26 @@ GHOST2        "Đã cập nhật — khởi động lại omp để dùng bản 
 stamp         0.2.14
 ```
 
+## Sự cố 2026-12-09 (7): plan của lượt trước dính sang lượt sau
+
+Nguyên tắc: mỗi lượt nhắn có plan riêng; plan đã xong **ở lại** lượt đó, plan
+chưa xong mới được lượt sau tiếp quản. Trước đó web gộp tất cả vào một thẻ và
+chuyển nó xuống prompt mới → lượt cũ trông như bị lượt mới sửa.
+
+Đã làm:
+- `history_messages` + `todo_phases` + `plans_per_turn` (Rust): dựng lại plan của
+  từng lượt từ chính các toolResult của `todo` trong file session; mỗi lượt giữ
+  snapshot cuối, đặt ngay dưới prompt của lượt. Lượt không gọi `todo` chỉ được
+  thừa kế plan khi plan trước còn task chưa xong. Nhờ vậy reload = live.
+- Web: `showPlan` tạo/cập nhật thẻ của **lượt hiện tại**, không còn di chuyển thẻ
+  cũ; `resetTurnCards` ghi nhớ plan chưa xong để lượt mới vẽ tiếp; thẻ plan mở
+  đồng nhất khi replay lẫn live.
+- e2e: "each turn keeps its own plan card", "an unfinished plan continues into
+  the next turn", "a reload keeps the carried plan in the same turn", "a reload
+  rebuilds one plan card per turn in the same place".
+- Rust test `history_keeps_one_plan_per_turn` (2 snapshot trong 1 lượt chỉ giữ
+  cái cuối; lượt 2 có thẻ riêng).
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

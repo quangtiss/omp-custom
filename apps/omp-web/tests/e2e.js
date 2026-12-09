@@ -1163,20 +1163,19 @@ const check = (name, ok, detail) => {
     // prompt. Leaving it under turn 1 made turn 2 look like it repainted the
     // previous turn's plan, and a reload (which rebuilds it under the last prompt)
     // then disagreed with what was on screen.
+    // One card per turn, each directly under that turn's prompt.
     const placement = () => page.evaluate(() => {
       const root = document.querySelector('.transcript-inner');
       if (!root) return null;
       const kids = [...root.children];
-      const card = kids.find((k) => k.classList.contains('plan-card'));
-      let lastUser = -1;
-      kids.forEach((k, i) => { if (k.classList.contains('user')) lastUser = i; });
-      return {
-        cards: kids.filter((k) => k.classList.contains('plan-card')).length,
-        cardIdx: card ? kids.indexOf(card) : -1,
-        lastUser,
-        prevIsUser: card ? !!card.previousElementSibling?.classList.contains('user') : false,
-        text: card ? card.textContent.slice(0, 40) : '',
-      };
+      const cards = kids.map((k, i) => ({ k, i })).filter(({ k }) => k.classList.contains('plan-card'))
+        .map(({ k, i }) => ({
+          idx: i,
+          prevIsUser: !!k.previousElementSibling?.classList.contains('user'),
+          done: k.querySelectorAll('.plan-task.done').length,
+          active: k.querySelectorAll('.plan-task.active').length,
+        }));
+      return { cards, users: kids.filter((k) => k.classList.contains('user')).length };
     });
     await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
     await page.fill('#input', '/plan');
@@ -1184,15 +1183,38 @@ const check = (name, ok, detail) => {
     await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
     await page.waitForTimeout(600);
     const placedLive = await placement();
-    check('a new turn takes the plan card over instead of repainting the old one',
-      !!placedLive && placedLive.cards === 1 && placedLive.prevIsUser
-        && placedLive.cardIdx === placedLive.lastUser + 1,
+    // Turn 1 keeps its own finished card; turn 2 gets a new one under its prompt.
+    check('each turn keeps its own plan card',
+      !!placedLive && placedLive.cards.length === 2
+        && placedLive.cards.every((c) => c.prevIsUser)
+        && placedLive.cards[0].done === 2 && placedLive.cards[1].done === 3,
       JSON.stringify(placedLive));
     await page.reload();
     await page.waitForSelector('#input', { timeout: 15000 });
     await page.waitForFunction(() => document.querySelectorAll('.plan-card').length > 0, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(800);
     const placedReload = await placement();
+    // An unfinished plan continues into the next turn; the finished ones do not.
+    await page.fill('#input', '/carry');
+    await page.click('#send');
+    await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    const carried = await placement();
+    check('an unfinished plan continues into the next turn',
+      !!carried && carried.cards.length === 3 && carried.cards[2].prevIsUser
+        && carried.cards[2].done === 3 && carried.cards[2].active === 1,
+      JSON.stringify(carried));
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForFunction(() => document.querySelectorAll('.plan-card').length === 3, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(800);
+    const carriedReload = await placement();
+    check('a reload keeps the carried plan in the same turn',
+      !!carriedReload && carriedReload.cards.length === 3
+        && carriedReload.cards.every((c, i) => c.prevIsUser
+          && c.done === carried.cards[i].done && c.active === carried.cards[i].active),
+      JSON.stringify({ carried, carriedReload }));
+
     // A running turn that already has rows and a plan: the reloaded page must keep
     // the live "working" clock on the card that holds those rows. Drawing the plan
     // used to reset the activity group, so the clock landed on a new empty card and
@@ -1220,10 +1242,11 @@ const check = (name, ok, detail) => {
       liveCard.busy && liveCard.rows > 0 && /\d/.test(liveCard.head),
       JSON.stringify(liveCard));
 
-    check('a reload puts the plan card in the same place',
-      !!placedReload && placedReload.cards === 1 && placedReload.prevIsUser
-        && placedReload.cardIdx === placedReload.lastUser + 1
-        && placedReload.text === placedLive.text,
+    // The reload rebuilds the same cards from the `todo` rows in history.
+    check('a reload rebuilds one plan card per turn in the same place',
+      !!placedReload && placedReload.cards.length === placedLive.cards.length
+        && placedReload.cards.every((c, i) => c.prevIsUser
+          && c.done === placedLive.cards[i].done && c.active === placedLive.cards[i].active),
       JSON.stringify({ placedLive, placedReload }));
 
   } finally {

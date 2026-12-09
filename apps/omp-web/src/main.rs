@@ -1810,7 +1810,154 @@ fn history_messages(path: &Path) -> Vec<Value> {
         }
     }
     mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
+    plans_per_turn(&mut out);
     out
+}
+
+// The `todo` tool prints the whole plan on every call, so history can rebuild the
+// plan card each turn showed. Two shapes exist across engine versions; the
+// per-phase listing is exact and preferred, the "Remaining items" list is a
+// lossy fallback (it omits completed tasks).
+fn todo_phases(text: &str) -> Vec<Value> {
+    let mut phases: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut current: Option<usize> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let body = line.trim_start();
+        let indent = line.len() - body.len();
+        if let Some(name) = body.strip_suffix(':') {
+            if indent == 2 {
+                let name = name.trim();
+                if !name.is_empty() {
+                    phases.push((name.to_string(), Vec::new()));
+                    current = Some(phases.len() - 1);
+                    continue;
+                }
+            }
+        }
+        if indent >= 4 {
+            if let Some(rest) = body.strip_prefix("- [") {
+                let Some((mark, tail)) = rest.split_once(']') else { continue };
+                let mut content = tail.trim().to_string();
+                if content.is_empty() {
+                    continue;
+                }
+                let done = mark.trim().eq_ignore_ascii_case("x");
+                let running = content.ends_with("(in progress)");
+                if running {
+                    content.truncate(content.len() - "(in progress)".len());
+                    content = content.trim().to_string();
+                }
+                let status = if done {
+                    "completed"
+                } else if running {
+                    "in_progress"
+                } else {
+                    "pending"
+                };
+                if let Some(i) = current {
+                    phases[i].1.push(json!({"content": content, "status": status}));
+                }
+            }
+        }
+    }
+    if phases.iter().any(|(_, tasks)| !tasks.is_empty()) {
+        return phases
+            .into_iter()
+            .map(|(name, tasks)| json!({"name": name, "tasks": tasks}))
+            .collect();
+    }
+    // Fallback: "  - Task [in_progress] (Phase)".
+    let mut out: Vec<(String, Vec<Value>)> = Vec::new();
+    for raw in text.lines() {
+        let body = raw.trim();
+        let Some(rest) = body.strip_prefix("- ") else { continue };
+        let Some((content, tail)) = rest.rsplit_once(" [") else { continue };
+        let Some((status, tail)) = tail.split_once(']') else { continue };
+        let status = status.trim();
+        if !matches!(status, "pending" | "in_progress" | "completed" | "abandoned") {
+            continue;
+        }
+        let phase = tail.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string();
+        match out.iter_mut().find(|(name, _)| *name == phase) {
+            Some((_, tasks)) => tasks.push(json!({"content": content.trim(), "status": status})),
+            None => out.push((phase, vec![json!({"content": content.trim(), "status": status})])),
+        }
+    }
+    out.into_iter()
+        .map(|(name, tasks)| json!({"name": name, "tasks": tasks}))
+        .collect()
+}
+
+// One plan card per turn, right under that turn's prompt: the last snapshot the
+// turn wrote, so a reload draws exactly what the live page drew. A turn that wrote
+// no plan inherits the previous one only while it is unfinished — a finished plan
+// stays with the turn that finished it.
+fn plan_open(p: &Value) -> bool {
+    p["phases"]
+        .as_array()
+        .map(|phases| {
+            phases.iter().any(|ph| {
+                ph["tasks"].as_array().map_or(false, |tasks| {
+                    tasks.iter().any(|t| {
+                        !matches!(t["status"].as_str().unwrap_or_default(), "completed" | "abandoned")
+                    })
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn plans_per_turn(out: &mut Vec<Value>) {
+    for row in out.iter_mut() {
+        if row["role"] == "tool" && row["name"] == "todo" {
+            let phases = todo_phases(row["detail"].as_str().unwrap_or_default());
+            if !phases.is_empty() {
+                *row = json!({"role": "plan", "phases": phases, "open": false});
+            }
+        }
+    }
+    let rows = std::mem::take(out);
+    let mut kept: Vec<Value> = Vec::with_capacity(rows.len());
+    let mut turn: Vec<Value> = Vec::new();
+    let mut last_plan: Option<Value> = None;
+    let flush = |kept: &mut Vec<Value>, turn: &mut Vec<Value>, last_plan: &mut Option<Value>| {
+        if turn.is_empty() {
+            return;
+        }
+        let mut own: Option<Value> = None;
+        let mut rest: Vec<Value> = Vec::with_capacity(turn.len());
+        for r in turn.drain(..) {
+            if r["role"] == "plan" {
+                own = Some(r);
+            } else {
+                rest.push(r);
+            }
+        }
+        let plan = own.or_else(|| last_plan.as_ref().filter(|p| plan_open(p)).cloned());
+        let user = if rest.first().map(|r| r["role"] == "user").unwrap_or(false) {
+            Some(rest.remove(0))
+        } else {
+            None
+        };
+        if let Some(u) = user {
+            kept.push(u);
+        }
+        if let Some(p) = plan {
+            *last_plan = Some(p.clone());
+            kept.push(p);
+        }
+        kept.append(&mut rest);
+    };
+    for row in rows {
+        if row["role"] == "user" {
+            flush(&mut kept, &mut turn, &mut last_plan);
+        }
+        turn.push(row);
+    }
+    flush(&mut kept, &mut turn, &mut last_plan);
+    kept.retain(|r| r["role"] != "plan" || !r["phases"].as_array().map_or(true, |p| p.is_empty()));
+    *out = kept;
 }
 
 fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64) {
@@ -2370,6 +2517,55 @@ mod tests {
             .starts_with("/tool-image/"));
         assert!(msgs[2]["images"][0]["data"].is_null());
         assert_eq!(msgs[3]["text"], "done");
+    }
+
+    #[test]
+    fn history_keeps_one_plan_per_turn() {
+        let plan = |a: &str, b: &str| {
+            format!(
+                "Remaining items (2):\n  - {a} [completed] (P1)\n  - {b} [pending] (P1)\nOverall: 1/2 done.\nActive phase 1/1 \"P1\" (1/2).\n  P1:\n    - [X] {a}\n    - [ ] {b}\n"
+            )
+        };
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-plan-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#.to_string(),
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"one"}]}}"#.to_string(),
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"todo","arguments":{"op":"init"}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"message","message":{{"role":"toolResult","toolCallId":"t1","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan("A", "B")
+            ),
+            // second snapshot in the same turn: only the last one must survive
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"t2","name":"todo","arguments":{"op":"done"}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"message","message":{{"role":"toolResult","toolCallId":"t2","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan("A", "B2")
+            ),
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"two"}]}}"#.to_string(),
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"t3","name":"todo","arguments":{"op":"init"}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"message","message":{{"role":"toolResult","toolCallId":"t3","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan("C", "D")
+            ),
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(roles, vec!["user", "plan", "user", "plan"]);
+        assert_eq!(msgs[1]["phases"][0]["tasks"][1]["content"], "B2");
+        assert_eq!(msgs[1]["phases"][0]["tasks"][0]["status"], "completed");
+        assert_eq!(msgs[3]["phases"][0]["tasks"][0]["content"], "C");
     }
 
     #[test]
