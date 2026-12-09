@@ -272,6 +272,32 @@ E2E rpc (đúng mode omp-web dùng, KHÔNG truyền --extension):
   model requests = 2, /tmp/e3/b.txt = "ok"   → lượt được nối và làm xong việc
 ```
 
+## Sự cố 2026-12-09: xong việc nhưng vẫn "working / replying"
+
+Nguyên nhân: kể từ khi extension `announce-continue` steer lượt, engine chạy một
+lượt **nối tiếp sau** `prompt_result`, và `prompt_result` đi kèm
+`sessionSettled:false`. Engine chỉ báo rảnh bằng event `session_settled`.
+omp-web không xử lý `session_settled`, còn client lấy `prompt_result` làm mốc
+kết thúc → tab kẹt "replying" sau khi việc đã xong.
+
+Đo được (`--mode rpc`, có extension):
+```
+agent_start → turn_end → agent_end → agent_start(steer)
+→ prompt_result {settled:false} → turn_end … → agent_end → session_settled
+```
+
+Đã sửa (`4addf94`):
+- `web/app.js`: bỏ qua `prompt_result` khi `sessionSettled === false`; kết thúc
+  lượt ở `session_settled`.
+- `src/main.rs`: cùng quy tắc cho `session.busy` / `turn_open` — nếu không,
+  reaper giữ child đã xong tới 12h.
+- Hồi quy: `fake-omp.js` thêm lệnh `/steer` phát đúng chuỗi thật; `e2e.js` kiểm
+  "still replying" lúc 200ms (prompt_result đến ở 120ms → không có fix thì fail)
+  và "idle sau settle".
+
+Kiểm chứng: `node tests/unit.js` all pass; `./tests/run.sh` all live checks pass;
+`node tests/e2e.js` → 2 check mới pass, `all e2e passed`.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
