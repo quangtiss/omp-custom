@@ -423,6 +423,17 @@ chuyển nó xuống prompt mới → lượt cũ trông như bị lượt mới
 - Rust test `history_keeps_one_plan_per_turn` (2 snapshot trong 1 lượt chỉ giữ
   cái cuối; lượt 2 có thẻ riêng).
 
+## 2026-12-10: engine lên 19.4.10
+
+`omp update` 19.4.9 → 19.4.10 (patch 45MB, sha256 verify). Kiểm tra tương thích
+omp-web: handshake `ready` vẫn `protocolVersion 1, supported [1,2]`; `get_state`
+giữ nguyên `model`/`contextUsage`/`todoPhases` và **thêm** `isSettled`,
+`hasPendingAsyncWork`, `isCompacting`. Chưa cần dùng, nhưng `isSettled` là cách
+gọn hơn để biết lượt đã xong thay vì ghép `sessionSettled` + `session_settled`.
+
+Phiên `omp --mode rpc` đang chạy vẫn sống sau update (process giữ binary cũ tới
+lần restart kế tiếp).
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
