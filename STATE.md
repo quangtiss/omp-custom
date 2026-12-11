@@ -462,6 +462,22 @@ first row", "clicking an empty working card does not hide the live turn",
 "the first row opens the working card". Kiểm thật với engine: bấm lúc thẻ rỗng
 là no-op, nội dung hiện ngay khi thinking bắt đầu, đóng/mở bình thường sau đó.
 
+## Sự cố 2026-12-11 (2): rail chậm có tên, rename sớm không ăn, menu không tắt
+
+- Chat mới chỉ hiện "New chat" cho tới khi omp ghi file và scan đọc lại. Nguyên
+  nhân: bridge gửi `title: "New chat"` cho session chưa có tên, client lưu nguyên
+  chuỗi đó nên bước đặt tên theo prompt bị chặn. Sửa: coi `New chat`/`Untitled`
+  của bridge là rỗng; `titleFromPrompt()` đặt tên từ prompt ở cả đường live lẫn
+  history; rail ưu tiên tiêu đề của tab đang mở.
+- Rename ngay sau khi gửi: chat chưa có `path` nên lệnh `rename` bị server bỏ.
+  Sửa: lưu `tab.pendingTitle`, gửi `rename` ngay khi `session` báo path; tiêu đề
+  người dùng đặt được khoá (`_titleLock`) để scan không ghi đè.
+- Menu phiên: nhánh menu đã gọi `closeMenu()` trước action và `openModal` cũng
+  gọi `closeMenu()`/`closePopover()`; e2e xác nhận menu = 0 khi modal mở.
+
+e2e mới: "a new chat is listed at once under its prompt", "the session menu closes
+for the rename dialog", "a chat can be renamed before its file exists".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

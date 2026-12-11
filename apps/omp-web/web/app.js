@@ -437,6 +437,7 @@
       // user can read and copy it, but nothing will be written to disk.
       this.lost = false;
       this.title = opts.title || '';
+    this.pendingTitle = '';
       this.msgs = [];
       this.msgStart = null;
       this.busy = false;
@@ -804,7 +805,9 @@
             this.msgs = [];
             this.msgStart = null;
             this.path = null;
-            this.title = '';
+            // The title survives a fresh session: it is the same chat from the
+            // reader's side, and the prompt-derived name must not fall back to
+            // "New chat" while omp's own label is still on its way.
             this.done = false;
             this.unread = false;
             this.todo = [];
@@ -853,6 +856,7 @@
             this._userInteracted = false;
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
+            titleFromPrompt(this);
             if (this === activeTab()) renderTranscript();
             // The plan has no stored history row: draw it here, under the newest
             // prompt, so a reload shows the card the live page showed.
@@ -871,8 +875,15 @@
             if (hadPending) saveQueue(this);
             saveTabs();
             metaChanged = true;
+            // A rename typed before the file existed had nowhere to go; write it now.
+            if (this.pendingTitle) {
+              this.send({ type: 'rename', path: v.path, title: this.pendingTitle });
+            }
           }
-          if (v.title && v.title !== this.title) {
+          // A pending rename wins over the label the scan derived from the first
+          // prompt; the rename response clears it.
+          if (v.title && v.title !== 'New chat' && v.title !== 'Untitled'
+            && v.title !== this.title && !this.pendingTitle && !this._titleLock) {
             this.title = v.title;
             metaChanged = true;
           }
@@ -1319,6 +1330,11 @@
           renderSessions();
           renderChrome();
           renderHeader();
+          if (v.title) {
+            this.title = v.title;
+            this._titleLock = v.title;
+          }
+          this.pendingTitle = '';
           break;
         case 'trashed':
           S.sessions = S.sessions.filter((s) => s.path !== v.path);
@@ -1841,19 +1857,22 @@
     if (replyingNow) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
     const kind = s.lost ? T('unsaved chat') : (s.fork ? T('forked continuation') : T('session'));
-    b.title = `${titleText(s.title, s.path)} · ${kind}`;
+    // The open tab knows the name the reader just typed; the store scan only learns
+    // it after the file is rewritten, so prefer the tab while it is on screen.
+    const shown = (openTab && openTab.title) || s.title;
+    b.title = `${titleText(shown, s.path)} · ${kind}`;
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'session-main';
     main.title = b.title;
-    main.setAttribute('aria-label', `${titleText(s.title, s.path)} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
+    main.setAttribute('aria-label', `${titleText(shown, s.path)} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     const body = document.createElement('span');
     body.className = 'session-body';
     const title = document.createElement('span');
     title.className = 'session-title';
-    title.textContent = titleText(s.title, s.path);
+    title.textContent = titleText(shown, s.path);
     const sub = document.createElement('span');
     sub.className = 'session-sub';
     const replying = replyingNow;
@@ -2146,7 +2165,7 @@
     }
     // A user row starts a turn: its duration is the turn's, used by every card that
     // follows, so a reloaded transcript labels them exactly as the live one did.
-    if (m.role === 'user' && t) t._turnElapsed = m.elapsedMs || 0;
+    if (m.role === 'user' && t) { t._turnElapsed = m.elapsedMs || 0; titleFromPrompt(t); }
     if (m.role === 'user' && m.elapsedMs > 0) {
       const done = document.createElement('div');
       done.className = 'turn-status done';
@@ -2257,6 +2276,19 @@
         body.style.willChange = '';
       }, 230);
     }
+  }
+
+  // The rail names a new chat after its first prompt until omp's own label lands.
+  // A fresh session and a replayed history both replace `msgs`, so derive it where
+  // the messages actually land instead of once at send time.
+  function titleFromPrompt(t) {
+    if (!t) return;
+    // The bridge labels an unnamed session "New chat"; that is a placeholder, not a
+    // name, and must not stop the prompt from naming the row.
+    if (t.title && t.title !== 'New chat' && t.title !== 'Untitled') return;
+    const u = t.msgs.find((m) => m.role === 'user' && m.text);
+    if (!u) return;
+    t.title = u.text.trim().split('\n')[0].slice(0, 80);
   }
 
   function planScore(phases) {
@@ -3129,6 +3161,12 @@
     t.turnPlanSig = '';
     t.todoSig = '';
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: sentAttachments(item.attachments) });
+    // Name the row as soon as the prompt exists: the store scan only lists a chat
+    // after omp writes its file, and until then the rail said "New chat".
+    if (!t.title && item.text) {
+      t.title = item.text.trim().split('\n')[0].slice(0, 80);
+      renderSessions();
+    }
     t.stick = true;
     t._pinTurn = true;
     renderChrome();
@@ -3376,8 +3414,19 @@
         const save = () => {
           const title = el.value.trim();
           if (!title) return;
-          const t = activeTab() || S.tabs[0];
-          if (t) t.send({ type: 'rename', path: s.path, title });
+          // A chat with no file yet cannot be renamed on disk; keep the title on the
+          // tab and write it the moment omp reports the session path.
+          const tab = s.synthetic ? tabForSynthetic(s) : (tabForSession(s) || activeTab() || S.tabs[0]);
+          if (tab) {
+            tab.title = title;
+            tab.pendingTitle = title;
+            if (tab.path) tab.send({ type: 'rename', path: tab.path, title });
+            renderChrome();
+            renderSessions();
+          } else {
+            const t = activeTab() || S.tabs[0];
+            if (t) t.send({ type: 'rename', path: s.path, title });
+          }
           closeModal();
         };
         $('renameSave').onclick = save;

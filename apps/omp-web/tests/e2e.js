@@ -1285,6 +1285,48 @@ const check = (name, ok, detail) => {
     check('the first row opens the working card',
       !!filledCard && filledCard.open && filledCard.rows > 0 && filledCard.bodyH > 0, JSON.stringify(filledCard));
 
+    // A brand-new chat must appear in the rail at once, named after its prompt, and
+    // be renameable before omp has written the session file. The session menu must
+    // close when the rename dialog opens instead of sitting on top of it.
+    await page.click('#newBtn');
+    await page.waitForTimeout(200);
+    await page.fill('#input', 'rail name please');
+    await page.click('#send');
+    await page.waitForTimeout(300);
+    const railNew = await page.evaluate(() => ({
+      active: document.querySelector('#sessionList .session.active .session-title')?.textContent,
+      header: document.getElementById('chatTitle')?.textContent,
+    }));
+    check('a new chat is listed at once under its prompt',
+      railNew.active === 'rail name please' && railNew.header === 'rail name please',
+      JSON.stringify(railNew));
+    await page.evaluate(() => {
+      const row = document.querySelector('#sessionList .session.active');
+      const btn = row && [...row.querySelectorAll('button')].find((b) => !b.classList.contains('session-main'));
+      if (btn) btn.click();
+    });
+    await page.waitForTimeout(150);
+    await page.click('#menuRoot .menu-item');
+    await page.waitForTimeout(250);
+    const renameOpen = await page.evaluate(() => ({
+      menu: document.getElementById('menuRoot')?.children.length || 0,
+      modal: !!document.getElementById('renameInput'),
+    }));
+    check('the session menu closes for the rename dialog',
+      renameOpen.menu === 0 && renameOpen.modal, JSON.stringify(renameOpen));
+    await page.fill('#renameInput', 'Renamed straight away');
+    await page.click('#renameSave');
+    await page.waitForTimeout(300);
+    const renamed = await page.evaluate(() => ({
+      menu: document.getElementById('menuRoot')?.children.length || 0,
+      modal: !!document.getElementById('modalRoot')?.children.length,
+      active: document.querySelector('#sessionList .session.active .session-title')?.textContent,
+      header: document.getElementById('chatTitle')?.textContent,
+    }));
+    check('a chat can be renamed before its file exists',
+      renamed.menu === 0 && !renamed.modal && renamed.active === 'Renamed straight away'
+        && renamed.header === 'Renamed straight away', JSON.stringify(renamed));
+
     check('a reload rebuilds one plan card per turn in the same place',
       !!placedReload && placedReload.cards.length === placedLive.cards.length
         && placedReload.cards.every((c, i) => c.prevIsUser
