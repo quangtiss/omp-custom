@@ -434,6 +434,34 @@ gọn hơn để biết lượt đã xong thay vì ghép `sessionSettled` + `ses
 Phiên `omp --mode rpc` đang chạy vẫn sống sau update (process giữ binary cũ tới
 lần restart kế tiếp).
 
+## Sự cố 2026-12-11: gửi xong, bấm thanh "working" không xổ ra nội dung
+
+Đo bằng Playwright với engine thật: ngay sau khi gửi, thẻ "Đang làm việc" đã tồn
+tại nhưng **body rỗng** (chưa có row nào), vài giây đầu chỉ có đồng hồ. Bấm vào thẻ
+rỗng chỉ mở/đóng hộp trống; nội dung thinking chỉ hiện khi row đầu tiên tới, nên
+người dùng đọc là "bấm không mở, đợi tới lúc chạy tool mới mở".
+
+Ba lỗi nhỏ cộng lại:
+- bấm vào thẻ rỗng vẫn toggle `details` → hộp trống mở/đóng, trông như nút chết;
+- `_wantOpen` có thể lệch DOM (một chỗ ghi thẳng `box.open`), khi lệch thì
+  `setDetailsOpen` early-return và **mọi cú bấm sau bị nuốt**;
+- timer đóng/mở không reset id, nên không phân biệt được "đang animation" với
+  "đã settle"; một lượt nối tiếp (steer) không có nhịp idle nên thẻ lượt trước
+  còn treo header "Đang làm việc" và vẫn mở.
+
+Đã sửa (`web/app.js`):
+- click vào thẻ chưa có row → no-op;
+- khi không có animation, `_wantOpen` đồng bộ lại từ DOM (hết trạng thái chết);
+- timer set `_openTimer = 0` khi chạy xong; `updatePending` huỷ timer đóng trước
+  khi mở lại thẻ live và stick đáy;
+- `resetTurnCards` gọi `foldTurn` để chốt thẻ của lượt trước (kể cả khi lượt đó
+  kết thúc trong lúc tab vẫn busy vì steer).
+
+e2e: `/gap` (mô phỏng độ trễ model) — "the working card is on screen before the
+first row", "clicking an empty working card does not hide the live turn",
+"the first row opens the working card". Kiểm thật với engine: bấm lúc thẻ rỗng
+là no-op, nội dung hiện ngay khi thinking bắt đầu, đóng/mở bình thường sau đó.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

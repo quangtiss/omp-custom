@@ -391,6 +391,18 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/gap')) {
+        // Model latency: the card exists with nothing to show yet. Clicking it must
+        // not unfold an empty box, and the first row must open it.
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'thinking', content: 'First thought.' } }), 1500);
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } }), 1650);
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'ok' } }), 1750);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 5000);
+        setTimeout(() => send({ type: 'session_settled' }), 5020);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/carry')) {
         // A turn that writes no plan: the unfinished one from the previous turn
         // continues here, and a reload must show the same carried card.

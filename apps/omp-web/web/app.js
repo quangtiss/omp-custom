@@ -617,6 +617,10 @@
       const prev = [...this.msgs].reverse().find((x) => x.role === 'plan');
       this._planCarry = prev && (prev.phases || []).some((ph) => (ph.tasks || [])
         .some((t) => t.status !== 'completed' && t.status !== 'abandoned')) ? prev.phases : null;
+      // Settle the previous turn's cards here as well: a steered continuation keeps
+      // the tab busy, so the idle tick that normally folds them never runs and the
+      // old card keeps a live-looking "working" header (and stays unfolded).
+      foldTurn(this);
       this.turnPlan = null;
       this.turnPlanSig = '';
       this._activityBox = null;
@@ -2010,6 +2014,15 @@
       // 200ms, and reading `box.open` there swallowed a re-open click, leaving the
       // card shut ("sometimes it opens, sometimes it does not").
       e.preventDefault();
+      // Nothing to unfold yet (the turn is still waiting on the model): opening an
+      // empty box reads as a dead click, so leave the header as a status line.
+      if (!box.querySelector('.ta-body').children.length) return;
+      // A pending animation owns the DOM; once it has settled, the DOM is the truth
+      // (a direct `open` write elsewhere would otherwise leave the mirror stale and
+      // swallow every later click).
+      if (!box._openTimer && box._wantOpen != null && box._wantOpen !== !!box.open) {
+        box._wantOpen = !!box.open;
+      }
       const open = !(box._wantOpen ?? box.open);
       if (t) {
         // Opening pins the card; closing is remembered so nothing reopens it.
@@ -2214,10 +2227,14 @@
         body.style.height = `${target}px`;
       }
       el._openTimer = setTimeout(() => {
+        el._openTimer = 0;
         body.style.height = '';
         body.style.overflow = '';
         body.style.transition = '';
         body.style.willChange = '';
+        // The eased open hid the real height; re-stick so a growing card is at its
+        // newest row instead of left at the top with a tall gap.
+        if (body.classList.contains('ta-body')) stickCard(body);
       }, 260);
     } else {
       const start = body.offsetHeight;
@@ -2232,6 +2249,7 @@
       body.style.transition = 'height .2s cubic-bezier(.4,0,.2,1)';
       body.style.height = '0px';
       el._openTimer = setTimeout(() => {
+        el._openTimer = 0;
         el.open = false;
         body.style.height = '';
         body.style.overflow = '';
@@ -4465,12 +4483,20 @@
         const ms = other._elapsed || (other._start ? Date.now() - other._start : 0);
         foldBox(other, turnLabel(ms), t._pinned.has(other));
       }
-      // Never reopen a card the reader collapsed; only the live-follow default opens it.
-      if (t._activityOpen !== false && !t._pinned.has(box) && !t._closedByUser.has(box) && box._wantOpen !== false) {
+      // Never reopen a card the reader collapsed; only the live-follow default opens
+      // it. A card with no rows yet stays folded: there is nothing to unfold until
+      // the first thinking/tool row lands, and an open empty box looks broken.
+      if (!t._pinned.has(box) && !t._closedByUser.has(box) && box._wantOpen !== false) {
+        // A pending fold would close this again mid-flight; the live card wins.
+        clearTimeout(box._openTimer);
+        box._openTimer = 0;
         box.open = true;
         // Keep the intent mirror honest: the header toggles against it, so a card
         // opened here must read as open to the next click.
         box._wantOpen = true;
+        // Opening is a no-op while it is already open, but a card reopened after a
+        // fold left its scroll at the top; keep the newest row in view.
+        stickCard(box.querySelector('.ta-body'));
       }
 
       node.classList.add('live');

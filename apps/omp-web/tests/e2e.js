@@ -501,22 +501,27 @@ const check = (name, ok, detail) => {
     ).catch(() => {});
     await page.fill('#input', 'think hard please');
     await page.click('#send');
+    // Sample while a card is actually open: once the turn ends the card folds, and a
+    // folded card has no scroll to follow.
     const growing = [];
-    for (let i = 0; i < 5; i += 1) {
-      await page.waitForTimeout(900);
-      growing.push(await page.evaluate(() => {
+    for (let i = 0; i < 8; i += 1) {
+      await page.waitForTimeout(600);
+      const sample = await page.evaluate(() => {
         const card = [...document.querySelectorAll('.turn-activity')].filter((c) => c.open).pop();
         const body = card && card.querySelector('.ta-body');
         const think = body && body.querySelector('.thinking .think-body');
+        // An easing open/close clamps the body height; that is not a follow failure.
+        if (card && card._openTimer) return null;
         return body ? {
           gap: Math.round(body.scrollHeight - body.clientHeight - body.scrollTop),
           follow: body._follow,
           thinkH: think ? Math.round(think.getBoundingClientRect().height) : 0,
         } : null;
-      }));
+      });
+      if (sample) growing.push(sample);
     }
     check('a growing thinking row stays in view',
-      growing.every((g) => g && g.follow !== false && g.gap < 40), JSON.stringify(growing));
+      growing.length >= 3 && growing.every((g) => g.follow !== false && g.gap < 40), JSON.stringify(growing));
 
     // A card the reader left open must still stop saying "working" once the turn
     // ends: pinned means "keep the body expanded", not "keep the live clock".
@@ -1243,6 +1248,43 @@ const check = (name, ok, detail) => {
       JSON.stringify(liveCard));
 
     // The reload rebuilds the same cards from the `todo` rows in history.
+    // Before the first row arrives the working card has nothing inside; clicking it
+    // must not unfold an empty box, and the first row must open it.
+    await page.click('#newBtn');
+    await page.waitForTimeout(300);
+    await page.fill('#input', '/gap');
+    await page.click('#send');
+    await page.waitForTimeout(600);
+    const emptyCard = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.turn-activity')].pop();
+      return c ? { open: c.open, rows: c.querySelectorAll('.ta-body > *').length } : null;
+    });
+    check('the working card is on screen before the first row',
+      !!emptyCard && emptyCard.rows === 0, JSON.stringify(emptyCard));
+    await page.evaluate(() => [...document.querySelectorAll('.turn-activity')].pop()?.querySelector('.ta-head')?.click());
+    await page.waitForTimeout(200);
+    const afterEmptyClick = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.turn-activity')].pop();
+      return c ? { open: c.open, rows: c.querySelectorAll('.ta-body > *').length } : null;
+    });
+    check('clicking an empty working card does not hide the live turn',
+      !!afterEmptyClick && afterEmptyClick.open, JSON.stringify(afterEmptyClick));
+    await page.waitForFunction(() => {
+      const c = [...document.querySelectorAll('.turn-activity')].pop();
+      return !!c && c.querySelectorAll('.ta-body > *').length > 0;
+    }, null, { timeout: 6000 }).catch(() => {});
+    const filledCard = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.turn-activity')];
+      const withRows = cards.filter((c) => c.querySelectorAll('.ta-body > *').length > 0).pop();
+      return withRows ? {
+        open: withRows.open,
+        rows: withRows.querySelectorAll('.ta-body > *').length,
+        bodyH: withRows.querySelector('.ta-body').offsetHeight,
+      } : null;
+    });
+    check('the first row opens the working card',
+      !!filledCard && filledCard.open && filledCard.rows > 0 && filledCard.bodyH > 0, JSON.stringify(filledCard));
+
     check('a reload rebuilds one plan card per turn in the same place',
       !!placedReload && placedReload.cards.length === placedLive.cards.length
         && placedReload.cards.every((c, i) => c.prevIsUser
