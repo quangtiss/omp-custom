@@ -1376,6 +1376,33 @@ const check = (name, ok, detail) => {
       await noticePage.close();
     }
 
+    // Each chat has its own link: the fragment names its session file.
+    const link1 = await page.evaluate(() => ({
+      hash: location.hash,
+      users: document.querySelectorAll('.msg.user').length,
+    }));
+    check('a chat is linked in the url', /^#chat=/.test(link1.hash) && link1.users > 0, JSON.stringify(link1));
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForTimeout(1200);
+    const reopenedLink = await page.evaluate(() => ({ hash: location.hash, users: document.querySelectorAll('.msg.user').length }));
+    check('a reload opens the chat named in the link',
+      reopenedLink.hash === link1.hash && reopenedLink.users === link1.users, JSON.stringify({ link1, reopened: reopenedLink }));
+    // omp reports the new session file right away, so a fresh chat already has its
+    // own link rather than sharing the previous one.
+    await page.click('#newBtn');
+    await page.waitForFunction((prev) => location.hash && location.hash !== prev, link1.hash, { timeout: 8000 }).catch(() => {});
+    const fresh = await page.evaluate(() => location.hash);
+    check('a new chat gets its own link',
+      /^#chat=/.test(fresh) && fresh !== link1.hash, JSON.stringify({ link1: link1.hash, fresh }));
+    // A pasted link opens that chat directly.
+    await page.goto(url + link1.hash);
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForTimeout(1200);
+    const linked = await page.evaluate(() => ({ hash: location.hash, users: document.querySelectorAll('.msg.user').length }));
+    check('a pasted link opens that chat',
+      linked.hash === link1.hash && linked.users === link1.users, JSON.stringify({ link1, linked }));
+
     check('a reload rebuilds one plan card per turn in the same place',
       !!placedReload && placedReload.cards.length === placedLive.cards.length
         && placedReload.cards.every((c, i) => c.prevIsUser

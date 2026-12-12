@@ -181,6 +181,26 @@
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch {}
   }
 
+  // Each chat gets its own link: the fragment names its session file, so a
+  // bookmark or a pasted link opens that chat. The fragment never reaches the
+  // server, and the query token is left untouched.
+  function chatFromHash() {
+    const m = /(?:^#|&)chat=([^&]+)/.exec(location.hash || '');
+    if (!m) return '';
+    try { return decodeURIComponent(m[1]); } catch { return ''; }
+  }
+
+  function syncHash() {
+    const t = activeTab();
+    const have = chatFromHash();
+    const want = (t && t.path) || '';
+    if (have === want) return;
+    const frag = want ? `#chat=${encodeURIComponent(want)}` : '';
+    // replaceState: switching chats must not fill the back stack with states that
+    // would each resume a session.
+    history.replaceState(null, '', location.pathname + location.search + frag);
+  }
+
   function saveTabs() {
     try {
       // One chat is on screen at a time, so the visible one comes back on a
@@ -874,6 +894,7 @@
             this.path = v.path;
             if (hadPending) saveQueue(this);
             saveTabs();
+            if (this === activeTab()) syncHash();
             metaChanged = true;
             // A rename typed before the file existed had nowhere to go; write it now.
             if (this.pendingTitle) {
@@ -1466,6 +1487,7 @@
     if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
     pruneChats(t.id);
     renderAll();
+    syncHash();
     setTimeout(() => input.focus(), 0);
     return t;
   }
@@ -1501,6 +1523,7 @@
     closeMobileRail();
     closeOverlays();
     renderAll();
+    syncHash();
     if (focusComposer) setTimeout(() => input.focus(), 0);
   }
 
@@ -1519,7 +1542,7 @@
       S.activeId = next ? next.id : null;
     }
     if (!S.tabs.length) createTab({ cwd: S.prefs.lastFolder || S.helloCwd });
-    else renderAll();
+    else { renderAll(); syncHash(); }
     saveTabs();
   }
 
@@ -1539,6 +1562,7 @@
     if (t && t.isUntouched()) {
       t.load(s.path, s.cwd, s.title);
       renderAll();
+      syncHash();
       return;
     }
     createTab({ path: s.path, cwd: s.cwd, title: s.title });
@@ -4811,14 +4835,24 @@
   const savedTabs = loadTabs();
   for (const p of savedTabs.known) S.knownPaths.add(p);
   booting = true;
-  if (savedTabs.paths.length) {
+  const linked = chatFromHash();
+  if (savedTabs.paths.length || linked) {
     // The visible chat goes last so it starts out active: the others are chats
-    // that were still replying, kept alive in the background.
-    const paths = savedTabs.paths.filter((p) => p !== savedTabs.active);
-    if (savedTabs.active) paths.push(savedTabs.active);
+    // that were still replying, kept alive in the background. A chat named in the
+    // URL is the one the link asked for.
+    const keep = linked || savedTabs.active;
+    const paths = savedTabs.paths.filter((p) => p !== keep);
+    if (keep) paths.push(keep);
     for (const path of paths) createTab({ path });
   } else {
     createTab({ cwd: S.prefs.lastFolder || '' });
   }
   booting = false;
+  window.addEventListener('hashchange', () => {
+    const want = chatFromHash();
+    if (!want) return;
+    const t = activeTab();
+    if (t && t.path === want) return;
+    createTab({ path: want });
+  });
 })();

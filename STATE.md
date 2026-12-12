@@ -510,6 +510,26 @@ rings and raises a banner" (page riêng để tab nền không lẫn vào bộ �
 hợp "đang mở đúng chat đó nhưng ở app khác" chính là test thứ hai: chat active của
 page vẫn nhận banner vì mất focus.
 
+## 2026-12-12: mỗi đoạn chat một đường link riêng
+
+URL giữ nguyên query `?token=…`; phần `#chat=<encodeURIComponent(path)>` là của
+từng chat. Hash không gửi lên server nên không cần sửa Rust.
+
+- `syncHash()` (gọi từ createTab/activateTab/closeTab/openSession và khi `session`
+  báo path) cập nhật bằng `history.replaceState` — chuyển chat không nhồi lịch sử
+  back, và mỗi link là một bookmark mở đúng chat.
+- Boot: nếu hash có `chat=` thì chat đó được mở **cuối** (thành tab hiện tại),
+  các tab đang chạy nền vẫn được khôi phục.
+- `hashchange`: dán link/đổi hash sẽ mở chat tương ứng.
+- Chat mới: omp báo `sessionFile` ngay nên chat trống cũng có link riêng, khác
+  link trước đó.
+
+e2e: "a chat is linked in the url", "a reload opens the chat named in the link",
+"a new chat gets its own link", "a pasted link opens that chat".
+
+Lưu ý: link chứa cả token trong query, dán cho người khác là chia sẻ luôn quyền
+truy cập server local đó.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
