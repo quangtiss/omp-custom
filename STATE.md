@@ -478,6 +478,24 @@ là no-op, nội dung hiện ngay khi thinking bắt đầu, đóng/mở bình t
 e2e mới: "a new chat is listed at once under its prompt", "the session menu closes
 for the rename dialog", "a chat can be renamed before its file exists".
 
+## Sự cố 2026-12-12: âm thanh/thông báo kêu cả khi đang xem lượt
+
+`playDoneSound()` được gọi vô điều kiện ở `prompt_result`/`session_settled`, nên
+tiếng kêu cả khi người dùng đang nhìn đúng chat đó. Và điều kiện thông báo chỉ xét
+`document.hidden`, bỏ sót trường hợp đang ở app khác (tab vẫn "visible" nhưng không
+có focus).
+
+Luật mới (`turnInView` / `turnHidden`):
+- tab hiện tại + đúng chat + `!hidden` + `hasFocus()` → không tiếng, không banner,
+  không unread;
+- trang đang xem nhưng ở chat khác → tiếng + ghost «… replied» + unread (không
+  banner OS);
+- tab khác / app khác (`hidden` hoặc mất focus) → tiếng + Notification + unread.
+
+e2e: "a turn finishes silently while it is on screen" và "a turn finishing
+off-screen rings and raises a banner" (chạy trên page riêng để tab nền không lẫn
+vào bộ đếm). Nhãn trong Settings đổi cho khớp.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

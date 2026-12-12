@@ -1203,7 +1203,8 @@
           }
           this.closeText();
           this.finishTools();
-          playDoneSound();
+          const seen = turnInView(this);
+          if (!seen) playDoneSound();
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;
@@ -1211,10 +1212,10 @@
           if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
           this.ready = true;
           this.done = true;
-          if (this !== activeTab() || document.hidden) {
+          if (!seen) {
             this.unread = true;
-            maybeNotify(this);
-            if (!document.hidden && this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
+            if (turnHidden()) maybeNotify(this);
+            else if (this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
           }
           renderChrome();
           renderHeader();
@@ -1233,7 +1234,8 @@
           if (!this.busy) break;
           this.closeText();
           this.finishTools();
-          playDoneSound();
+          const seen = turnInView(this);
+          if (!seen) playDoneSound();
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;
@@ -1241,10 +1243,10 @@
           if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
           this.ready = true;
           this.done = true;
-          if (this !== activeTab() || document.hidden) {
+          if (!seen) {
             this.unread = true;
-            maybeNotify(this);
-            if (!document.hidden && this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
+            if (turnHidden()) maybeNotify(this);
+            else if (this !== activeTab()) ghost(T('«{0}» replied', { 0: titleText(this.title, this.path) }));
           }
           renderChrome();
           renderHeader();
@@ -4061,7 +4063,7 @@
             <button class="btn" id="testSound" type="button">Test sound</button>
             <h3 class="settings-title">Desktop notifications</h3>
             <div class="settings-field"><span class="muted" id="notifyState">Checking…</span><button class="btn mini" id="enableNotify" type="button">Enable</button></div>
-            <p class="settings-note">${T('Notifications appear only when the tab is hidden and never include transcript content.')}</p>
+            <p class="settings-note">${T('A notification and a chime only fire when the turn finishes while the page is hidden or unfocused. Nothing from the transcript is included.')}</p>
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="shortcuts">
@@ -4370,6 +4372,18 @@
     el.textContent = T(p === 'granted' ? 'Allowed' : p === 'denied' ? 'Blocked in browser settings' : p === 'unsupported' ? 'Not supported' : 'Not enabled');
     const b = $('enableNotify');
     if (b) b.textContent = T(p === 'granted' ? 'Allowed' : 'Enable');
+  }
+
+  // A turn that finishes while the reader is looking at it needs no sound and no
+  // OS notification: they watch it arrive. Everything else (another chat on screen,
+  // another tab, another app) gets a chime; the OS banner is only for the cases
+  // where the page itself is not being looked at.
+  function turnInView(tab) {
+    return tab === activeTab() && !document.hidden && document.hasFocus();
+  }
+
+  function turnHidden() {
+    return document.hidden || !document.hasFocus();
   }
 
   function maybeNotify(tab) {

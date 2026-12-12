@@ -1327,6 +1327,55 @@ const check = (name, ok, detail) => {
       renamed.menu === 0 && !renamed.modal && renamed.active === 'Renamed straight away'
         && renamed.header === 'Renamed straight away', JSON.stringify(renamed));
 
+    // Notification and sound: a turn the reader is watching needs neither. Only a
+    // finish the page is not being looked at rings and raises a banner. A fresh page
+    // keeps background chats from chiming into the counters.
+    {
+      const noticePage = await browser.newPage();
+      await noticePage.addInitScript(() => {
+        window.__notes = 0;
+        window.__osc = 0;
+        window.Notification = class {
+          static permission = 'granted';
+          static requestPermission() { return Promise.resolve('granted'); }
+          constructor() { window.__notes += 1; }
+        };
+      });
+      await noticePage.goto(url);
+      await noticePage.waitForSelector('#input', { timeout: 15000 });
+      await noticePage.evaluate(() => {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) {
+          const orig = Ctx.prototype.createOscillator;
+          Ctx.prototype.createOscillator = function patched() { window.__osc += 1; return orig.call(this); };
+        }
+      });
+      const finish = () => noticePage.waitForFunction(
+        () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 40000 },
+      ).catch(() => {});
+      await noticePage.fill('#input', 'list markdown please');
+      await noticePage.click('#send');
+      await finish();
+      await noticePage.waitForTimeout(500);
+      const watched = await noticePage.evaluate(() => ({ notes: window.__notes, osc: window.__osc }));
+      check('a turn finishes silently while it is on screen',
+        watched.notes === 0 && watched.osc === 0, JSON.stringify(watched));
+
+      await noticePage.evaluate(() => {
+        Object.defineProperty(document, 'hasFocus', { value: () => false, configurable: true });
+        window.__notes = 0;
+        window.__osc = 0;
+      });
+      await noticePage.fill('#input', 'list markdown please');
+      await noticePage.click('#send');
+      await finish();
+      await noticePage.waitForTimeout(500);
+      const away = await noticePage.evaluate(() => ({ notes: window.__notes, osc: window.__osc }));
+      check('a turn finishing off-screen rings and raises a banner',
+        away.notes > 0 && away.osc > 0, JSON.stringify(away));
+      await noticePage.close();
+    }
+
     check('a reload rebuilds one plan card per turn in the same place',
       !!placedReload && placedReload.cards.length === placedLive.cards.length
         && placedReload.cards.every((c, i) => c.prevIsUser

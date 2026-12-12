@@ -389,7 +389,7 @@
     'While omp is replying, new messages are queued and sent only after the current turn ends. Composer chips let you edit or remove them before they are sent.': 'Khi omp đang trả lời, tin nhắn mới luôn vào hàng chờ và chỉ được gửi sau khi lượt hiện tại xong. Chip trong composer cho phép sửa hoặc xoá trước khi tới lượt.',
     'Commands with arguments open in the composer for you to finish.': 'Các command có tham số sẽ được đưa vào composer để anh nhập tiếp.',
     'Motion respects <code>prefers-reduced-motion</code>; no animation is required to understand state.': 'Hiệu ứng tôn trọng <code>prefers-reduced-motion</code>; không có animation nào là bắt buộc để hiểu trạng thái.',
-    'Notifications appear only when the tab is hidden and never include transcript content.': 'Notification chỉ hiện khi tab đang ẩn; nội dung không chứa transcript.',
+    'A notification and a chime only fire when the turn finishes while the page is hidden or unfocused. Nothing from the transcript is included.': 'Chỉ báo (kèm tiếng) khi lượt xong lúc trang đang ẩn hoặc không được focus. Không kèm nội dung transcript.',
     'Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.': 'Alt (hoặc Cmd trên macOS) cộng một chữ cái. Cmd+T và Cmd+W do trình duyệt giữ.',
     'Changes are saved automatically': 'Thay đổi được lưu tự động',
     '«{0}» replied': '«{0}» đã trả lời',
