@@ -1203,8 +1203,10 @@
           }
           this.closeText();
           this.finishTools();
+          // The chime is unconditional: it is the completion signal, not a
+          // "you missed it" signal. Only the banner depends on being away.
+          playDoneSound();
           const seen = turnInView(this);
-          if (!seen) playDoneSound();
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;
@@ -1234,8 +1236,10 @@
           if (!this.busy) break;
           this.closeText();
           this.finishTools();
+          // The chime is unconditional: it is the completion signal, not a
+          // "you missed it" signal. Only the banner depends on being away.
+          playDoneSound();
           const seen = turnInView(this);
-          if (!seen) playDoneSound();
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;

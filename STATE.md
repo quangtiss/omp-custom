@@ -485,16 +485,20 @@ tiếng kêu cả khi người dùng đang nhìn đúng chat đó. Và điều k
 `document.hidden`, bỏ sót trường hợp đang ở app khác (tab vẫn "visible" nhưng không
 có focus).
 
-Luật mới (`turnInView` / `turnHidden`):
-- tab hiện tại + đúng chat + `!hidden` + `hasFocus()` → không tiếng, không banner,
-  không unread;
-- trang đang xem nhưng ở chat khác → tiếng + ghost «… replied» + unread (không
-  banner OS);
-- tab khác / app khác (`hidden` hoặc mất focus) → tiếng + Notification + unread.
+Luật (chốt 2026-12-12): **tiếng luôn kêu** khi lượt xong, mọi trường hợp — nó là
+tín hiệu hoàn thành, không phải "bạn đã bỏ lỡ". Chỉ banner/unread phụ thuộc focus.
 
-e2e: "a turn finishes silently while it is on screen" và "a turn finishing
-off-screen rings and raises a banner" (chạy trên page riêng để tab nền không lẫn
-vào bộ đếm). Nhãn trong Settings đổi cho khớp.
+- tab hiện tại + đúng chat + `!hidden` + `hasFocus()` → không banner, không unread
+  (vẫn có tiếng);
+- đúng chat đó nhưng tab bị ẩn / mất focus (sang app khác) → banner + unread;
+- tab khác / chat khác → như bảng dưới;
+- trang đang xem nhưng ở chat khác → ghost «… replied» + unread (không banner OS);
+- tab khác / app khác (`hidden` hoặc mất focus) → Notification + unread.
+
+e2e: "a watched turn chimes but raises no banner" và "a turn finishing off-screen
+rings and raises a banner" (page riêng để tab nền không lẫn vào bộ đếm). Trường
+hợp "đang mở đúng chat đó nhưng ở app khác" chính là test thứ hai: chat active của
+page vẫn nhận banner vì mất focus.
 
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 

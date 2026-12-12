@@ -1327,9 +1327,9 @@ const check = (name, ok, detail) => {
       renamed.menu === 0 && !renamed.modal && renamed.active === 'Renamed straight away'
         && renamed.header === 'Renamed straight away', JSON.stringify(renamed));
 
-    // Notification and sound: a turn the reader is watching needs neither. Only a
-    // finish the page is not being looked at rings and raises a banner. A fresh page
-    // keeps background chats from chiming into the counters.
+    // Sound is the completion signal and always plays. The banner is only for a
+    // finish the page is not being looked at. A fresh page keeps background chats
+    // from chiming into the counters.
     {
       const noticePage = await browser.newPage();
       await noticePage.addInitScript(() => {
@@ -1358,8 +1358,8 @@ const check = (name, ok, detail) => {
       await finish();
       await noticePage.waitForTimeout(500);
       const watched = await noticePage.evaluate(() => ({ notes: window.__notes, osc: window.__osc }));
-      check('a turn finishes silently while it is on screen',
-        watched.notes === 0 && watched.osc === 0, JSON.stringify(watched));
+      check('a watched turn chimes but raises no banner',
+        watched.notes === 0 && watched.osc > 0, JSON.stringify(watched));
 
       await noticePage.evaluate(() => {
         Object.defineProperty(document, 'hasFocus', { value: () => false, configurable: true });
