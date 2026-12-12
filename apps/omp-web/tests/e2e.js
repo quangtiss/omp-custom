@@ -1376,6 +1376,29 @@ const check = (name, ok, detail) => {
       await noticePage.close();
     }
 
+    // Reading the chat itself clears its unread mark: no rail round-trip just to
+    // dismiss the "(1)" title the off-screen finish left behind.
+    {
+      const readPage = await browser.newPage();
+      await readPage.goto(url);
+      await readPage.waitForSelector('#input', { timeout: 15000 });
+      await readPage.evaluate(() => {
+        Object.defineProperty(document, 'hasFocus', { value: () => false, configurable: true });
+      });
+      await readPage.fill('#input', 'list markdown please');
+      await readPage.click('#send');
+      await readPage.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 40000 }).catch(() => {});
+      await readPage.waitForTimeout(400);
+      const before = await readPage.title();
+      check('an off-screen finish marks the chat unread', /^\(\d+\)/.test(before), JSON.stringify({ before }));
+      await readPage.evaluate(() => { delete document.hasFocus; });
+      await readPage.click('#input');
+      await readPage.waitForTimeout(200);
+      const after = await readPage.title();
+      check('touching the chat clears its unread mark', !/^\(\d+\)/.test(after), JSON.stringify({ before, after }));
+      await readPage.close();
+    }
+
     // Each chat has its own link: the fragment names its session file.
     const link1 = await page.evaluate(() => ({
       hash: location.hash,

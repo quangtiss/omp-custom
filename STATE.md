@@ -530,6 +530,20 @@ e2e: "a chat is linked in the url", "a reload opens the chat named in the link",
 Lưu ý: link chứa cả token trong query, dán cho người khác là chia sẻ luôn quyền
 truy cập server local đó.
 
+## 2026-12-13: chạm vào chat là đã đọc
+
+Trước: `unread` chỉ được xoá khi `activateTab` (bấm row trong rail) hoặc khi
+`visibilitychange` về visible. Trường hợp sang app khác (tab vẫn visible, mất
+focus) không phát `visibilitychange`, nên tiêu đề "(1) …" cứ nằm đó tới khi
+người dùng bấm qua chat khác rồi quay lại.
+
+Sửa: `markActiveRead()` gọi từ `pointerdown` (bất kỳ cú bấm trong app),
+`window.focus`, `input.focus`, và `visibilitychange`. Bấm vào composer/khung chat
+là đủ.
+
+e2e: "an off-screen finish marks the chat unread" và "touching the chat clears
+its unread mark".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

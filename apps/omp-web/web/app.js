@@ -4429,13 +4429,24 @@
 
   window.addEventListener('pagehide', () => { clearTimeout(draftTimer); savePrefs(); });
 
+  // Anything the reader does inside the chat counts as reading it: the open chat
+  // must lose its unread mark without a trip to the rail row. Before this, an
+  // unread reply left the "(1)" title and the dot up until the reader switched
+  // chats and switched back.
+  function markActiveRead() {
+    const t = activeTab();
+    if (!t || !t.unread) return;
+    t.unread = false;
+    renderChrome();
+    updateDocTitle();
+  }
+  document.addEventListener('pointerdown', markActiveRead, true);
+  window.addEventListener('focus', markActiveRead);
+  input.addEventListener('focus', markActiveRead);
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
-    const t = activeTab();
-    if (t && t.unread) {
-      t.unread = false;
-      renderChrome();
-    }
+    markActiveRead();
     updateDocTitle();
   });
 
