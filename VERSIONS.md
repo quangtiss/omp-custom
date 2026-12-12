@@ -15,7 +15,7 @@
 | superpowers | 7.0.2, commit `22f0b46` | https://github.com/obra/superpowers | 10 skill trong `skills/*` + `extensions/superpowers`; đã bỏ writing/executing-plans, subagent-driven-development, test-driven-development, diagnosing-superpowers |
 | taste-skill | 2.5.1, commit `952435f` | https://github.com/Leonxlnx/taste-skill | `skills/design-taste-frontend` |
 | apple-design | không pin commit | https://github.com/dickwu/apple-design-skill | `skills/apple-design` (123 trang HIG + scripts); cập nhật: `npx skills update apple-design` rồi copy lại |
-| omp (engine) | 19.4.10 | https://github.com/can1357/oh-my-pi | `~/.local/bin/omp` qua `omp update` (không vendor trong repo) |
+| omp (engine) | 19.5.1 | https://github.com/can1357/oh-my-pi | `~/.local/bin/omp` qua `omp update` (không vendor trong repo) |
 | rea | rea-agents 7.0.0, commit `c9bc373` | https://github.com/morluto/rea | `skills/reverse-engineer-anything` + `config/mcp.json` (MCP server `rea`, 274 tool) |
 
 Quy trình cập nhật:

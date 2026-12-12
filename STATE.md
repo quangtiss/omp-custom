@@ -423,6 +423,16 @@ chuyển nó xuống prompt mới → lượt cũ trông như bị lượt mới
 - Rust test `history_keeps_one_plan_per_turn` (2 snapshot trong 1 lượt chỉ giữ
   cái cuối; lượt 2 có thẻ riêng).
 
+## 2026-12-12: engine lên 19.5.1
+
+`omp update` 19.4.10 → 19.5.1 (sha256 verify). Kiểm tra lại hợp đồng với omp-web
+(không đổi): `ready` vẫn protocol 1/[1,2]; `get_state` đủ `model`,
+`contextUsage{tokens,contextWindow,percent}`, `todoPhases`, `isSettled`,
+`hasPendingAsyncWork`; một lượt thật (model free) vẫn phát
+`prompt_result{sessionSettled:true}` rồi `session_settled` — đúng hai tín hiệu
+omp-web dựa vào. Phiên rpc đang chạy vẫn sống sau update.
+`./tests/run.sh` xanh toàn bộ.
+
 ## 2026-12-10: engine lên 19.4.10
 
 `omp update` 19.4.9 → 19.4.10 (patch 45MB, sha256 verify). Kiểm tra tương thích
