@@ -1150,27 +1150,30 @@ body { font-size: calc(14px * var(--font-scale)); }
   .composer .dragon { display: none; }
 }
 
-/* ── a replying chat must be obvious in the rail ────────────────────────── */
-.session.running {
-  background: color-mix(in srgb, var(--info) 10%, transparent);
-  box-shadow: inset 2px 0 0 var(--info);
+/* ── a replying chat: a light shimmer, never a selection look ───────────── */
+/* Selection owns the tinted background and the left bar. A running row must not
+   borrow either, or a click is indistinguishable from a live turn. */
+.session.running { background: none; box-shadow: none; }
+.session.running:hover { background: var(--selected); }
+.session.running.active { background: var(--bg3); box-shadow: inset 2px 0 0 var(--accent); }
+.session.running .session-title {
+  -webkit-text-fill-color: transparent;
+  background: linear-gradient(100deg, currentColor 36%, var(--info) 50%, currentColor 64%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: row-shimmer 2.8s linear infinite;
 }
-.session.running:hover { background: color-mix(in srgb, var(--info) 16%, transparent); }
-.session.running.active { background: color-mix(in srgb, var(--info) 14%, var(--bg3)); box-shadow: inset 2px 0 0 var(--info); }
-.session.running .session-title { color: var(--text); font-weight: 600; }
-.session.running .session-sub.live { color: var(--info); font-weight: 500; }
+.session.running .session-sub.live { color: var(--info); }
 .session.running .status-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 20%, transparent); }
-.session.running::after {
-  content: ''; position: absolute; left: 8px; right: 6px; bottom: 1px; height: 2px; border-radius: 2px;
-  background: linear-gradient(90deg, transparent, var(--info), transparent) no-repeat;
-  background-size: 45% 100%;
-  animation: row-sheen 1.9s linear infinite;
-  pointer-events: none;
-}
-@keyframes row-sheen { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+@keyframes row-shimmer { from { background-position: 130% 0; } to { background-position: -30% 0; } }
 .folder-group .folder-live { animation: row-pulse 1.6s ease-in-out infinite; }
 @keyframes row-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) {
-  .session.running::after { display: none; }
+  .session.running .session-title {
+    -webkit-text-fill-color: currentColor;
+    background: none;
+    animation: none;
+  }
   .folder-group .folder-live { animation: none; }
 }
