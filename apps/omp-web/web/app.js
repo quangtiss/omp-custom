@@ -1738,11 +1738,12 @@
   // The dragon ring is a real path in pixel space: a rounded frame with a sine
   // offset along its normal, so it winds on every edge (a stretched filter/rect
   // flattened it). The bright head is a dash that travels the same path.
-  function dragonPath(w, h) {
+  function dragonPath(w, h, phase) {
     const inset = 2;
     const r = Math.min(13, Math.max(6, h / 2 - 3));
-    const amp = Math.min(2.6, h / 12);
-    const wave = 46;
+    const amp = Math.min(3, h / 11);
+    const wave = 54;
+    const ph = phase || 0;
     const x0 = inset;
     const y0 = inset;
     const x1 = w - inset;
@@ -1750,7 +1751,7 @@
     let d = '';
     let s = 0;
     const add = (x, y) => { d += `${d ? ' L' : 'M'} ${x.toFixed(2)} ${y.toFixed(2)}`; };
-    const off = (dist) => amp * Math.sin((dist / wave) * Math.PI * 2);
+    const off = (dist) => amp * Math.sin((dist / wave) * Math.PI * 2 + ph);
     const line = (ax, ay, bx, by, nx, ny, len) => {
       const steps = Math.max(6, Math.round(len / 7));
       for (let i = 0; i <= steps; i += 1) {
@@ -1783,7 +1784,7 @@
     return `${d} Z`;
   }
 
-  function drawDragon() {
+  function drawDragon(phase) {
     const box = $('composer');
     const svg = document.querySelector('.dragon');
     if (!box || !svg) return;
@@ -1791,20 +1792,44 @@
     const h = box.clientHeight;
     if (w < 40 || h < 16) return;
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    const d = dragonPath(w, h);
+    const d = dragonPath(w, h, phase || 0);
     const base = svg.querySelector('.dragon-a');
     const head = svg.querySelector('.dragon-b');
-    const band = svg.querySelector('.dragon-c');
     if (base) base.setAttribute('d', d);
     if (!head) return;
     head.setAttribute('d', d);
-    if (band) band.setAttribute('d', d);
-    const len = head.getTotalLength();
-    head.style.strokeDasharray = `${Math.round(len * 0.13)} ${Math.round(len * 0.87)}`;
-    head.style.setProperty('--dash-len', `${len}`);
-    if (band) {
-      band.style.strokeDasharray = `${Math.round(len * 0.3)} ${Math.round(len * 0.7)}`;
-      band.style.setProperty('--dash-len', `${len}`);
+    // Measuring the path forces geometry; the dash pattern only changes with size.
+    const sig = `${w}x${h}`;
+    if (head._sig !== sig) {
+      head._sig = sig;
+      const len = head.getTotalLength();
+      head.style.strokeDasharray = `${Math.round(len * 0.13)} ${Math.round(len * 0.87)}`;
+      head.style.setProperty('--dash-len', `${len}`);
+    }
+  }
+
+  // The wave itself travels: the sine phase advances, so crests flow around the
+  // frame instead of only the colours moving along a frozen shape.
+  let dragonPhase = 0;
+  let dragonRaf = 0;
+  let dragonLast = 0;
+  function dragonFrame(ts) {
+    const t = activeTab();
+    if (!t || !t.busy) { dragonRaf = 0; return; }
+    const dt = dragonLast ? Math.min(64, ts - dragonLast) : 16;
+    dragonLast = ts;
+    dragonPhase += dt * 0.0021;
+    drawDragon(dragonPhase);
+    dragonRaf = requestAnimationFrame(dragonFrame);
+  }
+  function dragonAnimate(on) {
+    const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (on && !dragonRaf && !still) {
+      dragonLast = 0;
+      dragonRaf = requestAnimationFrame(dragonFrame);
+    } else if (!on && dragonRaf) {
+      cancelAnimationFrame(dragonRaf);
+      dragonRaf = 0;
     }
   }
 
@@ -3264,6 +3289,7 @@
     $('stop').classList.toggle('hidden', !t.busy);
     $('send').disabled = !t.ready;
     $('composer').classList.toggle('busy', t.busy);
+    dragonAnimate(t.busy);
     $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
     $('busyHint').textContent = t.busy ? T('omp is running…') : '';
     $('hintText').textContent = t.lost
