@@ -1740,8 +1740,8 @@
   // flattened it). The bright head is a dash that travels the same path.
   const DRAGON_PAD = 9;
 
-  function dragonPath(w, h, phase) {
-    const inset = 2;
+  function dragonPath(w, h, phase, frameInset) {
+    const inset = frameInset || 2;
     const r = Math.min(13, Math.max(6, h / 2 - 3));
     const amp = Math.min(3.4, h / 10);
     const wave = 50;
@@ -1790,11 +1790,13 @@
     const box = $('composer');
     const svg = document.querySelector('.dragon');
     if (!box || !svg) return;
-    const w = box.clientWidth;
-    const h = box.clientHeight;
+    // The svg reaches DRAGON_PAD px past the composer on every side; the viewBox
+    // must match that box exactly or preserveAspectRatio stretches the wave.
+    const w = box.clientWidth + DRAGON_PAD * 2;
+    const h = box.clientHeight + DRAGON_PAD * 2;
     if (w < 40 || h < 16) return;
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    const d = dragonPath(w, h, phase || 0);
+    const d = dragonPath(w, h, phase || 0, DRAGON_PAD + 2);
     const base = svg.querySelector('.dragon-a');
     const head = svg.querySelector('.dragon-b');
     if (base) base.setAttribute('d', d);

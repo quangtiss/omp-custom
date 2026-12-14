@@ -1130,7 +1130,8 @@ body { font-size: calc(14px * var(--font-scale)); }
   position: absolute; inset: 0; width: 100%; height: 100%; display: block;
   /* Above the controls: the send/stop buttons must never clip the wave, and
      pointer-events: none keeps them clickable. */
-  pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 0;
+  pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 3;
+  overflow: visible;
 }
 .composer > *:not(.dragon) { position: relative; z-index: 1; }
 .composer.busy .dragon { opacity: 1; }
