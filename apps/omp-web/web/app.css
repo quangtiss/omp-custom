@@ -1183,4 +1183,12 @@ body { font-size: calc(14px * var(--font-scale)); }
 /* the wave is allowed to leave the composer box: `overflow: hidden` was
    clipping every crest at the border, and the svg itself now overhangs by 9px */
 .composer { overflow: visible; }
-.composer > svg.dragon { left: -9px; right: -9px; top: -9px; bottom: -9px; width: auto; height: auto; }
+/* width/height must be explicit: an svg with four insets and auto sizes takes
+   its intrinsic aspect ratio instead, and its own viewport clips the wave */
+.composer > svg.dragon {
+  left: -9px; top: -9px; right: auto; bottom: auto;
+  width: calc(100% + 18px); height: calc(100% + 18px);
+}
+
+/* the wave overhangs the composer by 9px; give the hint below room to clear it */
+.hint { margin-top: 11px; }
