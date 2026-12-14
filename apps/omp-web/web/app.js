@@ -60,6 +60,9 @@
     'chevron-right': '<path d="m9 6 6 6-6 6"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
     upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+    quote: '<path d="M7 7h4v4a4 4 0 0 1-4 4"/><path d="M15 7h4v4a4 4 0 0 1-4 4"/>',
+    pin: '<path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Z"/><path d="M12 14v6"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
     'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
     'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
@@ -104,6 +107,8 @@
     showRail: true,
     showActivity: true,
     archived: [],
+  pinned: [],
+  snoozed: {},
     collapsedFolders: [],
     drafts: {},
     lastFolder: '',
@@ -1372,7 +1377,11 @@
             }
             break;
           }
-          if (op === 'files') renderFileList(Array.isArray(v.files) ? v.files : []);
+          if (op === 'files') {
+            S.files = { cwd: this.cwd || '', list: Array.isArray(v.files) ? v.files : [] };
+            renderFileList(S.files.list);
+            if (fileMenu.open) renderFileMenu();
+          }
           else if (op === 'diff') {
             renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.stat || ''), String(v.patch || ''));
           } else if (op === 'file') {
@@ -1682,6 +1691,10 @@
   // ── workspace panel: Session / Files / Diffs ─────────────────────
   // The right rail keeps the session facts; the other two tabs read the working
   // folder straight from the host (read-only) so a chat shows what it changed.
+  // Typing @ in the composer pulls the working folder's files (from the panel
+  // command) into a picker and inserts the chosen path.
+  let fileMenu = { open: false, start: 0, query: '', index: 0 };
+
   const SIDE_TABS = ['session', 'files', 'diff'];
   const sideBodyId = (name) => `side${name[0].toUpperCase()}${name.slice(1)}`;
 
@@ -1861,6 +1874,10 @@
     const match = (s) => !q || (s.title || '').toLowerCase().includes(q) || (s.cwd || '').toLowerCase().includes(q);
     const archived = new Set(S.prefs.archived || []);
     const collapsed = new Set(S.prefs.collapsedFolders || []);
+    const pinned = new Set(S.prefs.pinned || []);
+    const snoozed = S.prefs.snoozed || {};
+    const nowMs = Date.now();
+    const asleep = (s) => (Number(snoozed[s.path]) || 0) > nowMs;
     // A chat whose session file is gone from omp's list must still have a row:
     // the store is scanned off disk, so a file removed underneath a live child
     // (trash, cleanup, disk trouble) leaves the tab usable and invisible. A
@@ -1887,8 +1904,14 @@
     // made every open/refresh move rows; this key never changes for a chat.
     const all = synthetic.concat(S.sessions)
       .sort((a, b) => (Number(b.started) || 0) - (Number(a.started) || 0));
-    const recent = all.filter((s) => !archived.has(s.path) && match(s));
+    // Pinned chats first, then the usual start order; snoozed ones are parked in
+    // their own group until their time passes.
+    const recent = all
+      .filter((s) => !archived.has(s.path) && !asleep(s) && match(s))
+      .sort((a, b) => (pinned.has(b.path) ? 1 : 0) - (pinned.has(a.path) ? 1 : 0)
+        || (Number(b.started) || 0) - (Number(a.started) || 0));
     const parked = all.filter((s) => archived.has(s.path) && match(s));
+    const sleeping = all.filter((s) => !archived.has(s.path) && asleep(s) && match(s));
     const label = (text, action) => {
       const d = document.createElement('div');
       d.className = 'rail-label';
@@ -1981,6 +2004,19 @@
       root.appendChild(toggle);
       if (S.archivedOpen) for (const s of parked) root.appendChild(sessionRow(s, true, archived));
     }
+
+    if (sleeping.length) {
+      const toggle = document.createElement('button');
+      toggle.className = `archived-toggle${S.snoozedOpen ? ' open' : ''}`;
+      toggle.type = 'button';
+      toggle.appendChild(svgEl('chevron-right'));
+      const txt = document.createElement('span');
+      txt.textContent = `${T('Snoozed')} · ${sleeping.length}`;
+      toggle.appendChild(txt);
+      toggle.addEventListener('click', () => { S.snoozedOpen = !S.snoozedOpen; renderSessions(); });
+      root.appendChild(toggle);
+      if (S.snoozedOpen) for (const s of sleeping) root.appendChild(sessionRow(s, false, archived));
+    }
   }
 
   function sessionRow(s, isArchived, archived) {
@@ -1991,6 +2027,8 @@
     const replyingNow = !!(openTab && openTab.busy);
     if (replyingNow) b.classList.add('running');
     if (openTab && openTab.done && !openTab.busy) b.classList.add('done');
+    const isPinned = (S.prefs.pinned || []).includes(s.path);
+    if (isPinned) b.classList.add('pinned');
     const kind = s.lost ? T('unsaved chat') : (s.fork ? T('forked continuation') : T('session'));
     // The open tab knows the name the reader just typed; the store scan only learns
     // it after the file is rewritten, so prefer the tab while it is on screen.
@@ -2007,6 +2045,12 @@
     body.className = 'session-body';
     const title = document.createElement('span');
     title.className = 'session-title';
+    if (isPinned) {
+      const pin = document.createElement('span');
+      pin.className = 'pin-mark';
+      pin.innerHTML = icon('pin');
+      main.insertBefore(pin, main.firstChild);
+    }
     title.textContent = titleText(shown, s.path);
     const sub = document.createElement('span');
     sub.className = 'session-sub';
@@ -2523,6 +2567,19 @@
         setTimeout(() => { copy.querySelector('span').textContent = T('Copy'); }, 1200);
       });
       actions.appendChild(copy);
+      const quote = document.createElement('button');
+      quote.type = 'button';
+      quote.className = 'msg-action';
+      quote.innerHTML = `${icon('quote')}<span>${T('Quote')}</span>`;
+      quote.addEventListener('click', () => {
+        const src = String(m.text || '').trim();
+        const lines = src.split('\n').slice(0, 6).join('\n');
+        const quoted = lines.split('\n').map((line) => `> ${line}`).join('\n');
+        input.value = `${input.value.trim() ? `${input.value.trim()}\n\n` : ''}${quoted}\n\n`;
+        autosize();
+        input.focus();
+      });
+      actions.appendChild(quote);
       body.appendChild(actions);
       m._actions = actions;
       wrap.append(avatar, body);
@@ -3502,8 +3559,14 @@
       ]);
       return;
     }
+    const pinned = (S.prefs.pinned || []).includes(s.path);
+    const snoozedUntil = Number((S.prefs.snoozed || {})[s.path]) || 0;
     openMenu(anchor, [
       { label: 'Rename', icon: 'pencil', action: () => openRename(s) },
+      { label: pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => togglePin(s.path) },
+      snoozedUntil > Date.now()
+        ? { label: 'Unsnooze', icon: 'clock', action: () => setSnooze(s.path, 0) }
+        : { label: 'Snooze 1 hour', icon: 'clock', action: () => setSnooze(s.path, 3600e3) },
       {
         label: isArchived ? 'Unarchive' : 'Archive',
         icon: 'archive',
@@ -3527,6 +3590,25 @@
     const done = () => ghost(T('Transcript copied'));
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => ghost(T('Copy failed')));
     else ghost(T('Copy failed'));
+  }
+
+  function togglePin(path) {
+    const list = new Set(S.prefs.pinned || []);
+    if (list.has(path)) list.delete(path); else list.add(path);
+    S.prefs.pinned = [...list];
+    savePrefs();
+    renderSessions();
+    ghost(list.has(path) ? T('Pinned') : T('Unpinned'));
+  }
+
+  function setSnooze(path, ms) {
+    const map = { ...(S.prefs.snoozed || {}) };
+    if (ms <= 0) delete map[path];
+    else map[path] = Date.now() + ms;
+    S.prefs.snoozed = map;
+    savePrefs();
+    renderSessions();
+    ghost(ms > 0 ? T('Snoozed for an hour') : T('Unsnoozed'));
   }
 
   function toggleArchive(path) {
@@ -3818,6 +3900,63 @@
     });
     cmdEl.addEventListener('pointerdown', (e) => { if (e.target === cmdEl) closePalette(); });
     setTimeout(() => field.focus(), 0);
+  }
+
+  function fileContext() {
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, caret);
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(before);
+    return m ? { start: caret - m[1].length - 1, query: m[1] } : null;
+  }
+
+  function fileMatches() {
+    const q = fileMenu.query.toLowerCase();
+    const list = (S.files && S.files.list) || [];
+    const rows = q ? list.filter((p) => p.toLowerCase().includes(q)) : list;
+    return rows.slice(0, 30);
+  }
+
+  function renderFileMenu() {
+    const el = $('fileMenu');
+    if (!el || !fileMenu.open) return;
+    const rows = fileMatches();
+    if (!rows.length) {
+      el.innerHTML = `<div class="palette-empty">${esc(T('No files match.'))}</div>`;
+      el.classList.remove('hidden');
+      return;
+    }
+    fileMenu.index = Math.min(fileMenu.index, rows.length - 1);
+    fileMenu.index = Math.max(0, fileMenu.index);
+    el.innerHTML = rows.map((p, i) => `<button type="button" class="palette-item${i === fileMenu.index ? ' on' : ''}" data-path="${esc(p)}"><span class="palette-name">${esc(p)}</span></button>`).join('');
+    el.querySelectorAll('.palette-item').forEach((b) => b.addEventListener('mousedown', (e) => { e.preventDefault(); insertFile(b.dataset.path); }));
+    el.classList.remove('hidden');
+  }
+
+  function openFileMenu(ctx) {
+    fileMenu = { open: true, start: ctx.start, query: ctx.query, index: 0 };
+    const t = activeTab();
+    if (t && (!S.files || S.files.cwd !== t.cwd || !S.files.list.length)) {
+      t.send({ type: 'panel', op: 'files', cwd: t.cwd || '' });
+    }
+    renderFileMenu();
+  }
+
+  function closeFileMenu() {
+    fileMenu.open = false;
+    $('fileMenu')?.classList.add('hidden');
+  }
+
+  function insertFile(path) {
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, fileMenu.start);
+    const after = input.value.slice(caret);
+    const text = `@${path} `;
+    input.value = before + text + after;
+    const pos = before.length + text.length;
+    input.setSelectionRange(pos, pos);
+    closeFileMenu();
+    autosize();
+    input.focus();
   }
 
   function renderIntegrations() {
@@ -4721,8 +4860,43 @@
 
   input.addEventListener('blur', () => setTimeout(hidePalette, 120));
 
+  let recallAt = -1;
+  input.addEventListener('input', () => {
+    recallAt = -1;
+    const ctx = fileContext();
+    if (ctx) openFileMenu(ctx);
+    else if (fileMenu.open) closeFileMenu();
+  });
   input.addEventListener('keydown', (e) => {
+    if (fileMenu.open) {
+      const rows = fileMatches();
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        fileMenu.index = (fileMenu.index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % Math.max(1, rows.length);
+        renderFileMenu();
+        return;
+      }
+      if (e.key === 'Escape') { e.preventDefault(); closeFileMenu(); return; }
+      if ((e.key === 'Enter' || e.key === 'Tab') && rows.length) {
+        e.preventDefault();
+        insertFile(rows[fileMenu.index]);
+        return;
+      }
+    }
     const open = paletteItems.length > 0 && !$('palette').classList.contains('hidden');
+    // Shell-style history: an empty composer with ArrowUp walks back through this
+    // chat's own prompts, so tweaking and resending one does not need a copy.
+    if (!open && e.key === 'ArrowUp' && !e.shiftKey && e.altKey === false && input.value === '') {
+      const t = activeTab();
+      const prompts = (t ? t.msgs : []).filter((m) => m.role === 'user' && m.text);
+      if (prompts.length) {
+        e.preventDefault();
+        recallAt = recallAt < 0 ? prompts.length - 1 : Math.max(0, recallAt - 1);
+        input.value = prompts[recallAt].text || '';
+        autosize();
+        return;
+      }
+    }
     if (open) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();

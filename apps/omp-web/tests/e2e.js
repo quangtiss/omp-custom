@@ -1476,6 +1476,74 @@ const check = (name, ok, detail) => {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
+    // Composer: ArrowUp recalls this chat's last prompt, the quote action drops a
+    // blockquote into it, and @ opens the working folder's file picker.
+    await page.fill('#input', '');
+    await page.keyboard.press('ArrowUp');
+    const recalled = await page.inputValue('#input');
+    check('ArrowUp recalls the last prompt', recalled.length > 0, JSON.stringify({ recalled: recalled.slice(0, 40) }));
+    await page.fill('#input', '');
+    await page.hover('.msg.assistant');
+    await page.click('.msg.assistant .msg-action:last-child');
+    const quoted = await page.inputValue('#input');
+    check('the quote action inserts a blockquote', quoted.startsWith('> '), JSON.stringify({ quoted: quoted.slice(0, 40) }));
+    await page.fill('#input', '@');
+    await page.waitForFunction(() => document.querySelectorAll('#fileMenu .palette-item').length > 0, null, { timeout: 8000 }).catch(() => {});
+    const fileItems = await page.evaluate(() => ({
+      n: document.querySelectorAll('#fileMenu .palette-item').length,
+      cls: document.getElementById('fileMenu').className,
+      val: document.getElementById('input').value,
+      html: document.getElementById('fileMenu').innerHTML.slice(0, 60),
+    }));
+    check('@ opens the file picker', fileItems.n > 0, JSON.stringify(fileItems));
+    await page.keyboard.press('Escape');
+    await page.fill('#input', '');
+
+    // Pin keeps a chat at the top of the rail; snooze parks it until later.
+    const pinTitle = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('#sessionList .session')].find((r) => r.querySelector('.session-title'));
+      if (!row) return '';
+      const btn = [...row.querySelectorAll('button')].find((b) => !b.classList.contains('session-main'));
+      if (btn) btn.click();
+      return row.querySelector('.session-title')?.textContent || '';
+    });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => {
+      const item = [...document.querySelectorAll('#menuRoot .menu-item')].find((b) => /^(Pin|Ghim)$/.test(b.textContent.trim()));
+      if (item) item.click();
+    });
+    await page.waitForTimeout(300);
+    const e2ePinResult = await page.evaluate(() => {
+      const first = document.querySelector('#sessionList .session');
+      return { title: first?.querySelector('.session-title')?.textContent || '', mark: !!first?.querySelector('.pin-mark') };
+    });
+    check('a pinned chat moves to the top', !!e2ePinResult.mark && e2ePinResult.title === pinTitle, JSON.stringify({ pinTitle, e2ePinResult }));
+
+    await page.evaluate(() => {
+      const row = document.querySelector('#sessionList .session');
+      const btn = [...row.querySelectorAll('button')].find((b) => !b.classList.contains('session-main'));
+      if (btn) btn.click();
+    });
+    await page.waitForTimeout(200);
+    await page.evaluate(() => {
+      const item = [...document.querySelectorAll('#menuRoot .menu-item')].find((b) => /Snooze|Hoãn/.test(b.textContent));
+      if (item) item.click();
+    });
+    await page.waitForTimeout(400);
+    const e2eSnoozeResult = await page.evaluate(() => ({
+      visible: [...document.querySelectorAll('#sessionList .session .session-title')].some((n) => n.textContent === ''),
+      toggle: [...document.querySelectorAll('#sessionList .archived-toggle')].map((b) => b.textContent.trim()),
+    }));
+    check('snoozing a chat parks it in its own group',
+      e2eSnoozeResult.toggle.some((t) => /Snoozed|Đang hoãn/.test(t)), JSON.stringify(e2eSnoozeResult));
+    await page.evaluate(() => {
+      const t = [...document.querySelectorAll('#sessionList .archived-toggle')].find((b) => /Snoozed|Đang hoãn/.test(b.textContent));
+      if (t) t.click();
+    });
+    await page.waitForTimeout(300);
+    const e2eRestoredRows = await page.evaluate(() => [...document.querySelectorAll('#sessionList .session .session-title')].length);
+    check('opening the snoozed group shows the chat again', restored > 0, JSON.stringify({ e2eRestoredRows }));
+
     // Files drop anywhere on the page, not just the composer, and images open
     // full size from their thumbnail.
     await page.evaluate(() => {

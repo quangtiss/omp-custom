@@ -1070,3 +1070,11 @@ body { font-size: calc(14px * var(--font-scale)); }
 .md p { margin: 0 0 10px; }
 .msg { margin-bottom: 22px; }
 .msg.user + .msg.assistant { margin-top: 6px; }
+
+/* @file picker shares the slash-command popup surface */
+.file-menu { z-index: 31; }
+.palette-item.on { background: var(--selected); color: var(--text); }
+
+/* pinned rows: a small mark before the title, kept subtle */
+.pin-mark { display: inline-flex; color: var(--accent-bright); font-size: calc(11px * var(--font-scale)); flex: 0 0 auto; }
+.session.pinned .session-title { color: var(--text); }

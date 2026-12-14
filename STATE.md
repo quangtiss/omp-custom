@@ -620,6 +620,24 @@ e2e: "dragging files shows the drop overlay", "a dropped file becomes an
 attachment", "an image attachment opens a preview", "the image preview closes on
 Escape".
 
+## 2026-12-14 (7): composer + rail theo t3code
+
+Composer:
+- **ArrowUp** khi ô soạn trống = lịch sử prompt của chính chat đó (đi ngược).
+- Nút **Quote** trên message assistant chèn blockquote (6 dòng đầu) vào composer.
+- Gõ **@** mở picker file của thư mục làm việc (dùng lại `panel files`), lọc theo
+  query, Enter/Tab chèn `@path `, Esc đóng. Cache `S.files` theo cwd.
+
+Rail:
+- **Pin/Unpin** (prefs.pinned) — ghim nổi lên đầu, có mark `pin-mark`.
+- **Snooze 1 hour / Unsnooze** (prefs.snoozed) — ẩn vào nhóm `Snoozed · N`;
+  bấm toggle để xem lại; hết hạn tự trở lại.
+- Menu phiên thêm hai mục trên; i18n vi.
+
+e2e: "ArrowUp recalls the last prompt", "the quote action inserts a blockquote",
+"@ opens the file picker", "a pinned chat moves to the top", "snoozing a chat
+parks it in its own group", "opening the snoozed group shows the chat again".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
