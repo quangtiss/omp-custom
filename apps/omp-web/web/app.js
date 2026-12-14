@@ -1794,12 +1794,18 @@
     const d = dragonPath(w, h);
     const base = svg.querySelector('.dragon-a');
     const head = svg.querySelector('.dragon-b');
+    const band = svg.querySelector('.dragon-c');
     if (base) base.setAttribute('d', d);
     if (!head) return;
     head.setAttribute('d', d);
+    if (band) band.setAttribute('d', d);
     const len = head.getTotalLength();
     head.style.strokeDasharray = `${Math.round(len * 0.13)} ${Math.round(len * 0.87)}`;
     head.style.setProperty('--dash-len', `${len}`);
+    if (band) {
+      band.style.strokeDasharray = `${Math.round(len * 0.3)} ${Math.round(len * 0.7)}`;
+      band.style.setProperty('--dash-len', `${len}`);
+    }
   }
 
   function sideRefresh() {
