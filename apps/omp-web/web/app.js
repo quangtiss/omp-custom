@@ -3128,7 +3128,9 @@
 
   // Anything that is not prose reads as a surface you can copy: tables, code,
   // paths. Links stay links (blue, new tab) and are never chipped.
-  const MD_PATH = /((?:~|\.{1,2})?\/[^\s<>"'`*]+|\b[\w.@+-]+\/[\w.@+-]*\.[a-z0-9]{1,8}\b|\b[\w.@+-]+\/[\w.@+-]+\/[\w.@+./-]+\b)/g;
+  // A path must look like one: two or more segments, an explicit ./ ~/ prefix,
+  // or a file extension. A lone "/word" is prose ("mờ/phóng to"), not a path.
+  const MD_PATH = /((?:~|\.{1,2})(?:\/[\w.@+-]+)+|(?:\/[\w.@+-]+){2,}\/?|\/[\w.@+-]+\.[a-z0-9]{1,8}\b|[\w.@+-]+\/[\w.@+-]*\.[a-z0-9]{1,8}\b|[\w.@+-]+(?:\/[\w.@+-]+){2,})/g;
 
   function copyChip(label, cls, payload) {
     const b = document.createElement('button');

@@ -1526,11 +1526,13 @@ const check = (name, ok, detail) => {
       paths: document.querySelectorAll('.path-chip').length,
       inline: document.querySelectorAll('.inline-chip').length,
       linkBlank: document.querySelector('a[href="https://example.com/rich"]')?.target || '',
+      proseChip: [...document.querySelectorAll('.path-chip')].some((c) => c.textContent.includes('phóng')),
     }));
     check('tables, code and paths are copyable surfaces',
       rich.tables > 0 && rich.codeHeads > 0 && rich.paths >= 1 && rich.inline >= 2,
       JSON.stringify(rich));
     check('links stay links and open a new tab', rich.linkBlank === '_blank', JSON.stringify(rich));
+    check('a slash inside prose is not chipped as a path', rich.proseChip === false, JSON.stringify(rich));
     const pathCopied = await page.evaluate(async () => {
       const chip = document.querySelector('.path-chip');
       if (!chip) return false;
