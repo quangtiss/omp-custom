@@ -679,6 +679,18 @@ e2e: "tables, code and paths are copyable surfaces", "links stay links and open 
 new tab", "a path chip copies on click", "the code copy button sits in the block
 header"; fake `/rich` sinh bảng + code + path + link.
 
+## 2026-12-14 (11): chữ rõ hơn + "rồng lượn" khi đang trả lời
+
+- Độ tương phản: `--dim` #8b8b93 → #a2a2ab, `--muted` → #b8b8c0 (light:
+  #4b4b55 / #3a3a42); `.md`/`.msg .body` dùng `--text`, list/td `--text2`.
+- Bỏ vòng conic-gradient xoay quanh composer (nhìn như khung chữ nhật bị đứt ở
+  góc). Thay bằng SVG sóng nằm ở cạnh trên composer: một nét nền liên tục mờ +
+  một "đầu rồng" sáng chạy dọc theo cùng path (`stroke-dasharray: 64 236`,
+  `stroke-dashoffset` chạy), gradient 5 màu, bob nhẹ; chỉ hiện khi `.busy`.
+  `width:100%` + `preserveAspectRatio=none` để sóng phủ hết chiều ngang.
+- e2e: chọn cổng bằng `net.listen(0)` thay vì random 8790–8849 (đã đụng cổng
+  của editor helper trên máy, làm server test không boot).
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

@@ -66,7 +66,18 @@ fs.writeFileSync(path.join(AGENT_DIR, 'mcp.json'), JSON.stringify({
 }, null, 2));
 fs.writeFileSync(path.join(AGENT_DIR, 'skills', 'demo', 'SKILL.md'), '---\nname: demo-skill\ndescription: A skill used by the e2e run.\n---\n\n# demo\n');
 
-const PORT = 8790 + Math.floor(Math.random() * 60);
+// Ask the OS for a free port: a fixed range collides with whatever else the
+// machine has bound (an editor helper, an earlier test server) and fails to boot.
+const net = require('net');
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+let PORT = 0;
 const TOKEN = 'e2e-token-used-by-tests';
 
 let failed = 0;
@@ -79,6 +90,7 @@ const check = (name, ok, detail) => {
 };
 
 (async () => {
+  PORT = await freePort();
   const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', PROJECT_DIR], {
     env: {
       ...process.env,
