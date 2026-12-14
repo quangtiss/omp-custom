@@ -346,11 +346,26 @@
       closeUiPrompt(req.id);
       tab.send({ type: 'ui_response', request: { type: 'extension_ui_response', id: req.id, ...payload } });
     };
+    // Options answer with 1..9 (like an approval sheet), Enter takes the primary
+    // and Esc cancels — the dialog blocks the turn, so keys must be enough.
+    const choices = [];
+    const onKey = (e) => {
+      if (!node.isConnected) { document.removeEventListener('keydown', onKey, true); return; }
+      if (e.key === 'Escape') { e.preventDefault(); answer({ cancelled: true }); return; }
+      if (/^[1-9]$/.test(e.key) && choices[Number(e.key) - 1]) {
+        e.preventDefault();
+        choices[Number(e.key) - 1]();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
     const button = (label, action, primary) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `btn${primary ? ' primary' : ''}`;
       b.textContent = label;
+      // The shortcut badge is painted by CSS so the button's text stays the label.
+      if (choices.length < 9) b.dataset.key = String(choices.length + 1);
+      choices.push(action);
       b.addEventListener('click', action);
       return b;
     };
@@ -622,6 +637,7 @@
 
     addMsg(m) {
       m._el = null;
+      m._live = true;
       this.msgs.push(m);
       if (this === activeTab()) {
         ensureStream();
@@ -2546,9 +2562,10 @@
   }
 
   function makeMsgEl(m) {
+    const live = !!m._live;
     if (m.role === 'user') {
       const wrap = document.createElement('div');
-      wrap.className = 'msg user';
+      wrap.className = `msg user${live ? ' in' : ''}`;
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
       bubble.textContent = m.text || '';
@@ -2578,7 +2595,7 @@
     }
     if (m.role === 'assistant') {
       const wrap = document.createElement('div');
-      wrap.className = 'msg assistant';
+      wrap.className = `msg assistant${live ? ' in' : ''}`;
       const avatar = document.createElement('div');
       avatar.className = 'avatar';
       avatar.innerHTML = icon('hex');
@@ -3167,7 +3184,7 @@
     if (!items.length) return;
     for (const a of items) {
       const node = document.createElement('div');
-      node.className = `attachment ${a.kind}${a.status === 'error' ? ' error' : ''}`;
+      node.className = `attachment ${a.kind}${a.status === 'error' ? ' error' : ''}${a.status === 'uploading' ? ' uploading' : ''}`;
       if (a.kind === 'image' && a.preview) {
         const img = document.createElement('img');
         img.src = a.preview;

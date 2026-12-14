@@ -648,6 +648,16 @@ parks it in its own group", "opening the snoozed group shows the chat again".
 - e2e: fixture là một **git project thật** (`a.txt` sửa) + `OMP_FAKE_CWD` để fake
   báo đúng cwd; nhờ đó kiểm được "the diff is split per file" và Files tab thật.
 
+## 2026-12-14 (9): animation + approval keys
+
+- Message mới (do addMsg, không phải replay) trượt nhẹ vào (`msg-in .18s`);
+  history reload không animate.
+- Attachment đang upload có sheen chạy ngang.
+- Dialog duyệt lệnh: **1..9** chọn option, **Esc** cancel; số hiện bằng CSS
+  `attr(data-key)` nên text nút giữ nguyên "Approve"/"Deny" (không phá e2e cũ).
+
+e2e: các check approval cũ xanh lại sau khi đổi badge sang CSS.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
