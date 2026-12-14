@@ -1449,6 +1449,25 @@ const check = (name, ok, detail) => {
           && c.done === placedLive.cards[i].done && c.active === placedLive.cards[i].active),
       JSON.stringify({ placedLive, placedReload }));
 
+    // Command palette: ⌘K / Ctrl+K opens it, typing filters, Enter runs.
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(250);
+    const cmdPalette = await page.evaluate(() => ({
+      open: !!document.querySelector('.cmd-overlay'),
+      items: document.querySelectorAll('.cmd-item').length,
+    }));
+    check('the command palette opens', cmdPalette.open && cmdPalette.items > 0, JSON.stringify(cmdPalette));
+    await page.fill('.cmd-input', 'files');
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    const ran = await page.evaluate(() => ({
+      overlay: !!document.querySelector('.cmd-overlay'),
+      filesShown: !document.getElementById('sideFiles').classList.contains('hidden'),
+    }));
+    check('a palette command runs and closes it', !ran.overlay && ran.filesShown, JSON.stringify(ran));
+    await page.click('.side-tab[data-side="session"]');
+
   } finally {
     await browser.close();
     srv.kill('SIGTERM');

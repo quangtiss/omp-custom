@@ -3703,6 +3703,114 @@
     });
   }
 
+  // ── command palette (⌘K) ─────────────────────────────────────────
+  let cmdEl = null;
+  let cmdIndex = 0;
+  let cmdItems = [];
+
+  function commandItems(query) {
+    const q = query.trim().toLowerCase();
+    const items = [
+      { label: T('New chat'), hint: 'Alt N', match: 'new chat', run: () => createTab({}) },
+      { label: T('Settings'), hint: 'Alt ,', match: 'settings preferences', run: openSettings },
+      { label: T('Keyboard shortcuts'), match: 'shortcuts keys', run: openShortcuts },
+      { label: T('Choose folder'), hint: 'Alt O', match: 'folder project', run: openFolderModal },
+      { label: T('Refresh sessions'), hint: 'Alt R', match: 'refresh reload', run: refreshSessions },
+      { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files') },
+      { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff') },
+      { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
+      { label: S.prefs.showActivity ? T('Hide panel') : T('Show panel'), match: 'panel activity', run: toggleActivity },
+    ];
+    for (const s of S.sessions.slice(0, 40)) {
+      items.push({
+        label: titleText(s.title, s.path),
+        hint: s.age || '',
+        section: T('Sessions'),
+        run: () => openSession(s),
+      });
+    }
+    const seen = new Set();
+    return items
+      .filter((i) => !q || `${i.label} ${i.hint || ''} ${i.match || ''}`.toLowerCase().includes(q))
+      .filter((i) => {
+        const key = `${i.label}|${i.hint || ''}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 40);
+  }
+
+  function renderPalette() {
+    if (!cmdEl) return;
+    const list = cmdEl.querySelector('.cmd-list');
+    const frag = document.createDocumentFragment();
+    let section = '';
+    for (const [i, item] of cmdItems.entries()) {
+      if (item.section && item.section !== section) {
+        section = item.section;
+        const head = document.createElement('div');
+        head.className = 'cmd-section';
+        head.textContent = section;
+        frag.appendChild(head);
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `cmd-item${i === cmdIndex ? ' on' : ''}`;
+      b.innerHTML = `<span class="cmd-label">${esc(item.label)}</span>${item.hint ? `<kbd>${esc(item.hint)}</kbd>` : ''}`;
+      b.addEventListener('click', () => runPalette(item));
+      frag.appendChild(b);
+    }
+    if (!cmdItems.length) {
+      const empty = document.createElement('div');
+      empty.className = 'cmd-section';
+      empty.textContent = T('Nothing matches.');
+      frag.appendChild(empty);
+    }
+    list.replaceChildren(frag);
+    const on = list.querySelector('.cmd-item.on');
+    if (on) on.scrollIntoView({ block: 'nearest' });
+  }
+
+  function closePalette() {
+    if (!cmdEl) return;
+    cmdEl.remove();
+    cmdEl = null;
+  }
+
+  function runPalette(item) {
+    closePalette();
+    if (item) item.run();
+  }
+
+  function openPalette() {
+    closePalette();
+    cmdEl = document.createElement('div');
+    cmdEl.className = 'cmd-overlay';
+    cmdEl.innerHTML = `<div class="cmd-box" role="dialog" aria-label="${esc(T('Commands'))}">
+      <input class="cmd-input" type="text" placeholder="${esc(T('Type a command or a chat…'))}" aria-label="${esc(T('Commands'))}" autocomplete="off">
+      <div class="cmd-list" role="listbox"></div>
+    </div>`;
+    document.body.appendChild(cmdEl);
+    const field = cmdEl.querySelector('.cmd-input');
+    cmdItems = commandItems('');
+    cmdIndex = 0;
+    renderPalette();
+    field.addEventListener('input', () => {
+      cmdItems = commandItems(field.value);
+      cmdIndex = 0;
+      renderPalette();
+    });
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); cmdIndex = Math.min(cmdItems.length - 1, cmdIndex + 1); renderPalette(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); cmdIndex = Math.max(0, cmdIndex - 1); renderPalette(); }
+      else if (e.key === 'Enter') { e.preventDefault(); runPalette(cmdItems[cmdIndex]); }
+    });
+    cmdEl.addEventListener('pointerdown', (e) => { if (e.target === cmdEl) closePalette(); });
+    setTimeout(() => field.focus(), 0);
+  }
+
   function openMoreMenu() {
     openMenu($('moreBtn'), [
       { label: 'Refresh sessions', icon: 'refresh', shortcut: 'Alt R', action: refreshSessions },
@@ -4592,6 +4700,12 @@
   }, true);
 
   document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (cmdEl) closePalette();
+      else openPalette();
+      return;
+    }
     if (S.modal && e.key === 'Tab') {
       const root = $('modalRoot').querySelector('.modal');
       if (!root) return;

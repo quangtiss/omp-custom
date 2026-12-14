@@ -560,6 +560,15 @@ Files có preview file, Diffs tô màu +/-/@@. Refresh khi đổi tab/nút refre
 Test: rust `panel_reads_the_working_folder` (files, đọc file, chặn `../`, diff);
 e2e "the files tab lists the workspace", "the diff tab reports the folder state".
 
+## 2026-12-14 (2): command palette (⌘K)
+
+Lấy từ t3code: một ô lệnh gõ là ra. `⌘K`/`Ctrl+K` mở/đóng; mũi tên di chuyển,
+Enter chạy, Esc đóng, click nền đóng. Nội dung: New chat, Settings, Shortcuts,
+Choose folder, Refresh, tab Files/Diffs, ẩn/hiện sidebar/panel, và 40 session gần
+nhất (lọc theo `match` tiếng Anh nên gõ "files" vẫn khớp khi UI đang tiếng Việt).
+
+e2e: "the command palette opens", "a palette command runs and closes it".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
