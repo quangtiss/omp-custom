@@ -1302,6 +1302,8 @@
           this.commands = Array.isArray(v.commands) ? v.commands : [];
           break;
         case 'models': {
+          S.modelRows = Array.isArray(v.rows) ? v.rows : [];
+          renderProviders();
           // Rows are per session, so a late reply for a tab that is no longer
           // active must not repaint (or re-centre) the picker of the new one.
           if (!S.modelListOpen || this !== activeTab()) break;
@@ -1746,22 +1748,54 @@
     box.replaceChildren(frag);
   }
 
+  function diffLine(line) {
+    const cls = line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---')
+      ? 'hunk'
+      : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
+    const text = esc(line) || ' ';
+    return cls ? `<span class="${cls}">${text}</span>` : text;
+  }
+
+  // Split a git patch into one collapsible block per file, the way a review pane
+  // shows it: name and +/− counts first, then only that file's hunks.
+  function diffSections(patch) {
+    const files = [];
+    let current = null;
+    for (const line of patch.split('\n')) {
+      if (line.startsWith('diff --git ')) {
+        current = { name: line.replace(/^diff --git a\/\S+ b\//, ''), lines: [], add: 0, del: 0 };
+        files.push(current);
+        continue;
+      }
+      if (!current) continue;
+      if (line.startsWith('+++ ')) current.name = line.slice(4).replace(/^b\//, '');
+      if (!line.startsWith('+++') && !line.startsWith('---')) {
+        if (line.startsWith('+')) current.add += 1;
+        else if (line.startsWith('-')) current.del += 1;
+      }
+      current.lines.push(line);
+    }
+    return files;
+  }
+
   function renderDiffPanel(files, stat, patch) {
-    $('diffStat').textContent = files.length ? `${files.join('\n')}\n\n${stat}`.trim() : T('No changes.');
+    $('diffStat').textContent = files.length ? `${files.length} changed\n${stat}`.trim() : T('No changes.');
     const view = $('diffPatch');
     if (!patch) {
       view.textContent = '';
       view.classList.add('hidden');
       return;
     }
-    const html = patch.split('\n').map((line) => {
-      const cls = line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---')
-        ? 'hunk'
-        : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
-      const text = esc(line) || ' ';
-      return cls ? `<span class="${cls}">${text}</span>` : text;
-    }).join('\n');
-    view.innerHTML = html;
+    const sections = diffSections(patch);
+    if (!sections.length) {
+      view.innerHTML = `<pre>${patch.split('\n').map(diffLine).join('\n')}</pre>`;
+      view.classList.remove('hidden');
+      return;
+    }
+    view.innerHTML = sections.map((f) => `<details class="diff-file" open>
+      <summary><span class="diff-name">${esc(f.name)}</span><span class="diff-count"><span class="add">+${f.add}</span> <span class="del">−${f.del}</span></span></summary>
+      <pre>${f.lines.slice(0, 600).map(diffLine).join('\n')}</pre>
+    </details>`).join('');
     view.classList.remove('hidden');
   }
 
@@ -3959,6 +3993,33 @@
     input.focus();
   }
 
+  function providerKey(row) {
+    const id = String(row.id || '');
+    return String(row.provider || id.split('/')[0] || 'other');
+  }
+
+  function renderProviders() {
+    const box = $('providerList');
+    if (!box) return;
+    const rows = S.modelRows || [];
+    if (!rows.length) {
+      box.innerHTML = `<span class="muted">${esc(T('No models reported yet.'))}</span>`;
+      return;
+    }
+    const groups = new Map();
+    for (const row of rows) {
+      const key = providerKey(row);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(String(row.name || row.label || row.id || ''));
+    }
+    box.innerHTML = [...groups.entries()]
+      .sort((a, b) => b[1].length - a[1].length)
+      .map(([provider, models]) => `<div class="settings-item">
+        <div class="settings-item-main"><strong>${esc(provider)}</strong><small>${esc(models.slice(0, 4).join(' · '))}${models.length > 4 ? ' …' : ''}</small></div>
+        <span class="settings-tag">${models.length}</span>
+      </div>`).join('');
+  }
+
   function renderIntegrations() {
     const mcp = $('mcpList');
     const skills = $('skillList');
@@ -4412,6 +4473,7 @@
           <button type="button" class="settings-nav-item active" data-settings-tab="agent" role="tab" aria-selected="true">Agent</button>
           <button type="button" class="settings-nav-item" data-settings-tab="appearance" role="tab" aria-selected="false">Appearance</button>
           <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Actions</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="models" role="tab" aria-selected="false">Models</button>
           <button type="button" class="settings-nav-item" data-settings-tab="integrations" role="tab" aria-selected="false">Integrations</button>
           <button type="button" class="settings-nav-item" data-settings-tab="notifications" role="tab" aria-selected="false">Notifications</button>
           <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" role="tab" aria-selected="false">Shortcuts</button>
@@ -4470,6 +4532,13 @@
             <div id="settingsCommands" class="settings-commands"></div>
           </section>
 
+          <section class="settings-pane" role="tabpanel" data-settings-pane="models">
+            <h3 class="settings-title">Providers</h3>
+            <p class="settings-note">${T('Every provider this omp can reach, with how many models it offers. Switch models with the model pill or Alt K.')}</p>
+            <div class="settings-list" id="providerList"><span class="muted">${T('Loading…')}</span></div>
+            <button class="btn" id="providersReload" type="button">${T('Reload models')}</button>
+          </section>
+
           <section class="settings-pane" role="tabpanel" data-settings-pane="integrations">
             <h3 class="settings-title">MCP servers</h3>
             <div class="settings-list" id="mcpList"><span class="muted">${T('Loading…')}</span></div>
@@ -4518,8 +4587,14 @@
         if (t) {
           t.send({ type: 'settings', op: 'mcp' });
           t.send({ type: 'settings', op: 'skills' });
+          t.send({ type: 'models', query: '' });
         }
         renderIntegrations();
+        renderProviders();
+        $('providersReload')?.addEventListener('click', () => {
+          const tab = activeTab();
+          if (tab) tab.send({ type: 'models', query: '' });
+        });
         const update = () => {
           const font = $('setFont'); if (!font) return;
           p.fontScale = Number(font.value);

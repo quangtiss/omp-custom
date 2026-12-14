@@ -74,7 +74,7 @@ const todoText = () => {
 };
 const writeHistory = () => {
   try {
-    fs.writeFileSync(sessionFile, [JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }), ...histRows.map((r) => JSON.stringify(r))].join('\n') + '\n');
+    fs.writeFileSync(sessionFile, [JSON.stringify({ type: 'session', id: 'fake', cwd: FAKE_CWD }), ...histRows.map((r) => JSON.stringify(r))].join('\n') + '\n');
   } catch {}
 };
 const planPhases = () => [{
@@ -164,6 +164,8 @@ const commands = {
 };
 
 let approved = false;
+// The e2e can point the fake chat at a real project so the panel has files/diffs.
+const FAKE_CWD = process.env.OMP_FAKE_CWD || '/tmp';
 let aborted = false;
 let pendingPrompt = '';
 // After the approval answer lands the turn finishes; keep the two in one place.
@@ -311,7 +313,7 @@ const answerPrompt = async () => {
   }
   const finalText = text.join('') + attachedSuffix;
   const rows = [
-    JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
+    JSON.stringify({ type: 'session', id: 'fake', cwd: FAKE_CWD }),
     line(started, { role: 'user', content: [{ type: 'text', text: promptText || 'fake prompt' }] }),
     line(started + 300, {
       role: 'assistant',
@@ -383,7 +385,7 @@ rl.on('line', (line) => {
         items: [{
           path: sessionFile,
           title: promptText || 'Fake session',
-          cwd: '/tmp',
+          cwd: FAKE_CWD,
           thread: 'fake',
           age: 'now',
           fork: false,
@@ -426,7 +428,7 @@ rl.on('line', (line) => {
         const ts = new Date().toISOString();
         try {
           fs.writeFileSync(sessionFile, [
-            JSON.stringify({ type: 'session', id: 'fake', cwd: '/tmp' }),
+            JSON.stringify({ type: 'session', id: 'fake', cwd: FAKE_CWD }),
             JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } }),
             JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'pt1', name: 'bash', arguments: { command: 'echo pt' } }] } }),
             JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'pt1', isError: false, content: [{ type: 'text', text: 'pt\n' }] } }),

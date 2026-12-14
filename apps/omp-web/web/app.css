@@ -1078,3 +1078,14 @@ body { font-size: calc(14px * var(--font-scale)); }
 /* pinned rows: a small mark before the title, kept subtle */
 .pin-mark { display: inline-flex; color: var(--accent-bright); font-size: calc(11px * var(--font-scale)); flex: 0 0 auto; }
 .session.pinned .session-title { color: var(--text); }
+
+/* diff review: one collapsible block per file */
+.patch { white-space: normal; }
+.diff-file { border-bottom: 1px solid var(--border-muted); }
+.diff-file:last-child { border-bottom: 0; }
+.diff-file > summary { display: flex; align-items: center; gap: 8px; padding: 6px 4px; cursor: pointer; list-style: none; border-radius: 6px; }
+.diff-file > summary:hover { background: var(--selected); }
+.diff-file > summary::-webkit-details-marker { display: none; }
+.diff-name { flex: 1 1 auto; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-count { font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); color: var(--dim); }
+.diff-file > pre { margin: 0 0 8px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border-muted); border-radius: 8px; overflow: auto; max-height: 40vh; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); white-space: pre; }

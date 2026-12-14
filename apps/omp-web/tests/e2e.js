@@ -50,6 +50,16 @@ const SESSION_DIR = path.join(os.homedir(), '.omp/agent/sessions', `omp-web-e2e-
 const BIN = process.env.OMP_WEB_BIN || path.join(ROOT, 'target/release/omp-web');
 // Integrations read the agent dir; keep the test hermetic with its own fixture.
 const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-agent-'));
+// A tiny git project: the panel's Files/Diffs tabs need a real working folder.
+const PROJECT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-proj-'));
+fs.writeFileSync(path.join(PROJECT_DIR, 'a.txt'), 'one\n');
+{
+  const git = (args) => require('child_process').execFileSync('git', ['-C', PROJECT_DIR, ...args], { stdio: 'ignore' });
+  git(['init', '-q']);
+  git(['add', '.']);
+  git(['-c', 'user.email=e2e@example.com', '-c', 'user.name=e2e', 'commit', '-qm', 'init']);
+  fs.appendFileSync(path.join(PROJECT_DIR, 'a.txt'), 'two\n');
+}
 fs.mkdirSync(path.join(AGENT_DIR, 'skills', 'demo'), { recursive: true });
 fs.writeFileSync(path.join(AGENT_DIR, 'mcp.json'), JSON.stringify({
   mcpServers: { demo: { type: 'stdio', command: 'demo-mcp', args: ['--x'], env: { A: '1' } } },
@@ -69,12 +79,13 @@ const check = (name, ok, detail) => {
 };
 
 (async () => {
-  const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', '/tmp'], {
+  const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', PROJECT_DIR], {
     env: {
       ...process.env,
       OMP_BIN: path.join(__dirname, 'fake-omp.js'),
       OMP_E2E_SESSION_DIR: SESSION_DIR,
       OMP_AGENT_DIR: AGENT_DIR,
+      OMP_FAKE_CWD: PROJECT_DIR,
       OMP_WEB_TOKEN: TOKEN,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -1223,6 +1234,13 @@ const check = (name, ok, detail) => {
       stat: document.getElementById('diffStat').textContent.trim(),
     }));
     check('the diff tab reports the folder state', panelDiff.shown && panelDiff.stat.length > 0, JSON.stringify(panelDiff));
+    await page.waitForFunction(() => document.querySelectorAll('#diffPatch .diff-file').length > 0, null, { timeout: 8000 }).catch(() => {});
+    const diffFiles = await page.evaluate(() => ({
+      n: document.querySelectorAll('#diffPatch .diff-file').length,
+      name: document.querySelector('#diffPatch .diff-name')?.textContent || '',
+    }));
+
+    check('the diff is split per file', diffFiles.n > 0 && diffFiles.name === 'a.txt', JSON.stringify(diffFiles));
     await page.click('.side-tab[data-side="session"]');
 
     // An unfinished plan continues into the next turn; the finished ones do not.
@@ -1464,6 +1482,10 @@ const check = (name, ok, detail) => {
     await page.fill('.cmd-input', 'settings');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(400);
+    await page.click('[data-settings-tab="models"]');
+    await page.waitForFunction(() => document.querySelectorAll('#providerList .settings-item').length > 0, null, { timeout: 8000 }).catch(() => {});
+    const providerRows = await page.evaluate(() => document.querySelectorAll('#providerList .settings-item').length);
+    check('settings lists providers and their models', providerRows > 0, JSON.stringify({ providerRows }));
     await page.click('[data-settings-tab="integrations"]');
     await page.waitForTimeout(500);
     const integrations = await page.evaluate(() => ({
@@ -1603,6 +1625,7 @@ const check = (name, ok, detail) => {
 
   } finally {
     fs.rmSync(AGENT_DIR, { recursive: true, force: true });
+    fs.rmSync(PROJECT_DIR, { recursive: true, force: true });
     await browser.close();
     srv.kill('SIGTERM');
     fs.rmSync(SESSION_DIR, { recursive: true, force: true });

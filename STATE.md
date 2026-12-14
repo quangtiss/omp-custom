@@ -638,6 +638,16 @@ e2e: "ArrowUp recalls the last prompt", "the quote action inserts a blockquote",
 "@ opens the file picker", "a pinned chat moves to the top", "snoozing a chat
 parks it in its own group", "opening the snoozed group shows the chat again".
 
+## 2026-12-14 (8): diff review theo file + Settings/Models
+
+- Diffs tách theo từng file (`diff --git` → `<details>` với tên + `+N −M`, hunk
+  trong `<pre>` riêng, cap 600 dòng/file) — đọc dễ hơn một khối patch dài.
+- Settings thêm tab **Models**: gom model theo provider (id trước `/` hoặc
+  `provider`), đếm số model, nút "Reload models". Dùng lại lệnh `models` của
+  model picker.
+- e2e: fixture là một **git project thật** (`a.txt` sửa) + `OMP_FAKE_CWD` để fake
+  báo đúng cwd; nhờ đó kiểm được "the diff is split per file" và Files tab thật.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
