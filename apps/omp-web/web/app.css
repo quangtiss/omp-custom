@@ -1130,7 +1130,7 @@ body { font-size: calc(14px * var(--font-scale)); }
   position: absolute; inset: 0; width: 100%; height: 100%; display: block;
   /* Above the controls: the send/stop buttons must never clip the wave, and
      pointer-events: none keeps them clickable. */
-  pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 2;
+  pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 0;
 }
 .composer > *:not(.dragon) { position: relative; z-index: 1; }
 .composer.busy .dragon { opacity: 1; }
@@ -1179,3 +1179,8 @@ body { font-size: calc(14px * var(--font-scale)); }
   }
   .folder-group .folder-live { animation: none; }
 }
+
+/* the wave is allowed to leave the composer box: `overflow: hidden` was
+   clipping every crest at the border, and the svg itself now overhangs by 9px */
+.composer { overflow: visible; }
+.composer > svg.dragon { left: -9px; right: -9px; top: -9px; bottom: -9px; width: auto; height: auto; }

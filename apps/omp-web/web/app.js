@@ -1738,6 +1738,8 @@
   // The dragon ring is a real path in pixel space: a rounded frame with a sine
   // offset along its normal, so it winds on every edge (a stretched filter/rect
   // flattened it). The bright head is a dash that travels the same path.
+  const DRAGON_PAD = 9;
+
   function dragonPath(w, h, phase) {
     const inset = 2;
     const r = Math.min(13, Math.max(6, h / 2 - 3));
