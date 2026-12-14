@@ -1502,6 +1502,13 @@ fn home() -> PathBuf {
 }
 
 fn sessions_root() -> PathBuf {
+    // Tests and preview servers can point at their own store; two servers sharing
+    // one store could otherwise park/resume the same chat at once.
+    if let Ok(dir) = std::env::var("OMP_SESSIONS_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     home().join(".omp/agent/sessions")
 }
 

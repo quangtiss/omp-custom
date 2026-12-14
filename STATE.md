@@ -585,6 +585,13 @@ Thay class/ID giu nguyen (e2e phu thuoc), chi doi skin:
 
 Kiem: screenshot Playwright (dark/light/palette) + `node tests/e2e.js` xanh.
 
+## 2026-12-14 (5): OMP_SESSIONS_DIR cho server phụ
+
+`sessions_root()` đọc `OMP_SESSIONS_DIR` nếu có. Nhờ vậy có thể dựng server
+preview với store riêng (an toàn, không đụng phiên thật) và e2e cô lập hơn.
+Preview: `OMP_SESSIONS_DIR=/tmp/omp-web-preview OMP_WEB_TOKEN=preview omp-web
+--port 8792` → http://127.0.0.1:8792/?token=preview
+
 ## 2026-12-14 (4): Settings → Integrations (MCP + Skills)
 
 Lệnh WS `settings` (chỉ đọc), thư mục agent lấy từ `OMP_AGENT_DIR` hoặc
