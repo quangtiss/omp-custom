@@ -1100,3 +1100,26 @@ body { font-size: calc(14px * var(--font-scale)); }
 @keyframes upload-sheen { to { transform: translateX(100%); } }
 .ui-options .btn kbd { margin-left: 8px; }
 .ui-options .btn[data-key]::after { content: attr(data-key); margin-left: 8px; color: var(--dim); font-family: var(--mono); font-size: calc(10px * var(--font-scale)); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* non-prose surfaces: tables, code, paths, inline code — each copyable */
+.md a { color: var(--info); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, var(--info) 45%, transparent); }
+.md a:hover { color: var(--accent-bright); }
+.md-card { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); overflow: hidden; }
+.md-card-head, .code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--border-muted); color: var(--dim); font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); }
+.md-card table { margin: 0; border: 0; width: 100%; }
+.md-card table th { background: var(--bg3); }
+.chip { font-family: var(--mono); font-size: calc(11.5px * var(--font-scale)); background: var(--bg3); border: 1px solid var(--border-muted); border-radius: 6px; color: var(--text2); padding: 1px 6px; cursor: pointer; }
+.chip:hover { border-color: var(--border-strong); color: var(--text); }
+.chip.copied { border-color: var(--success); color: var(--success); }
+.md-card-copy { font-size: calc(10.5px * var(--font-scale)); padding: 0 6px; }
+.path-chip { margin: 0 1px; }
+.code-wrap { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); overflow: hidden; }
+.code-wrap > pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.code-wrap > .copy-code { position: static; margin: 0; border: 1px solid var(--border-muted); background: transparent; font-size: calc(10.5px * var(--font-scale)); padding: 1px 8px; }
+.code-wrap > .copy-code:hover { background: var(--selected); }
+.code-head .copy-code { position: static; top: auto; right: auto; opacity: 1; pointer-events: auto; background: transparent; border-color: var(--border-muted); }
+.code-head .copy-code:hover { background: var(--selected); }
+.tool-copy { margin-left: 4px; width: 22px; height: 22px; display: inline-grid; place-items: center; border: 1px solid transparent; border-radius: 5px; background: none; color: var(--dim); opacity: 0; cursor: pointer; padding: 0; }
+.tool:hover .tool-copy, .tool.open .tool-copy, .tool-copy:focus-visible { opacity: 1; }
+.tool-copy:hover { color: var(--text); border-color: var(--border); }
+.tool-copy.copied { color: var(--success); }

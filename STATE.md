@@ -658,6 +658,27 @@ parks it in its own group", "opening the snoozed group shows the chat again".
 
 e2e: các check approval cũ xanh lại sau khi đổi badge sang CSS.
 
+## 2026-12-14 (10): mọi thứ không phải prose đều là surface copy được
+
+Trong message assistant (`decorate`):
+- **Table** → card `.md-card` có header "Table" + nút Copy (copy dạng `a | b`).
+- **Code fence** → `.code-wrap` có header: tên ngôn ngữ (`language-*`) + Copy;
+  nút nằm trong header nên không trôi khi `pre` cuộn ngang.
+- **Inline code** → chip nền `--bg3`, click copy, flash xanh khi xong.
+- **Đường dẫn trong prose** → `.path-chip` (nền `--bg3`, click copy). Regex chỉ
+  nhận dạng chắc chắn: bắt đầu `~`/`/`/`./`, hoặc `a/b.ext`, hoặc `a/b/c`;
+  bỏ dấu câu cuối; không đụng URL/`a`/`code`.
+- **Link** → giữ là link, xanh (`--info`), underline, `target=_blank rel=noopener`;
+  không bao giờ bị chip.
+- **Tool row** có nút copy output (hiện khi hover).
+
+Giới hạn đã biết: tên thư mục trần (`src`) không tự nhận trong prose (quá nhiều
+false positive); nếu model viết trong backtick thì thành chip.
+
+e2e: "tables, code and paths are copyable surfaces", "links stay links and open a
+new tab", "a path chip copies on click", "the code copy button sits in the block
+header"; fake `/rich` sinh bảng + code + path + link.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

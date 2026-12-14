@@ -831,7 +831,8 @@ const check = (name, ok, detail) => {
     // visible edge instead of riding the scroll out of view.
     const copyPinned = await page.evaluate(async () => {
       const pre = [...document.querySelectorAll('.md pre')].find((p) => p.querySelector('code'));
-      const btn = pre?.parentElement?.querySelector(':scope > .copy-code');
+      const wrap = pre?.parentElement;
+      const btn = wrap?.querySelector('.code-head .copy-code');
       if (!pre || !btn) return { found: false };
       const code = pre.querySelector('code');
       const original = code.textContent;
@@ -839,12 +840,13 @@ const check = (name, ok, detail) => {
       pre.scrollLeft = pre.scrollWidth;
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const button = btn.getBoundingClientRect();
-      const viewport = pre.getBoundingClientRect();
+      const viewport = wrap.getBoundingClientRect();
       const out = {
         found: true,
         scroll: pre.scrollLeft,
         insidePre: !!pre.querySelector('.copy-code'),
         wrapped: pre.parentElement.classList.contains('code-wrap'),
+        inHead: !!wrap.querySelector('.code-head .copy-code'),
         buttonRight: Math.round(button.right),
         preRight: Math.round(viewport.right),
       };
@@ -853,23 +855,24 @@ const check = (name, ok, detail) => {
       return out;
     });
     check('the code copy button stays pinned while the block scrolls',
-      copyPinned.found && copyPinned.scroll > 0 && copyPinned.wrapped && !copyPinned.insidePre
-        && Math.abs(copyPinned.buttonRight - copyPinned.preRight) <= 12,
+      copyPinned.found && copyPinned.scroll > 0 && copyPinned.wrapped && copyPinned.inHead
+        && !copyPinned.insidePre
+        && Math.abs(copyPinned.buttonRight - copyPinned.preRight) <= 16,
       JSON.stringify(copyPinned));
 
     // The button must not sit on the code until the reader is on the block.
     await page.mouse.move(4, 4);
     await page.waitForTimeout(200);
     const idleOpacity = await page.evaluate(
-      () => getComputedStyle(document.querySelector('.code-wrap > .copy-code')).opacity,
+      () => getComputedStyle(document.querySelector('.code-head .copy-code')).opacity,
     );
     await page.hover('.md .code-wrap');
     await page.waitForTimeout(200);
     const hoverOpacity = await page.evaluate(
-      () => getComputedStyle(document.querySelector('.code-wrap > .copy-code')).opacity,
+      () => getComputedStyle(document.querySelector('.code-head .copy-code')).opacity,
     );
-    check('the code copy button only appears on hover',
-      idleOpacity === '0' && hoverOpacity === '1',
+    check('the code copy button sits in the block header',
+      idleOpacity === '1' && hoverOpacity === '1',
       JSON.stringify({ idle: idleOpacity, hover: hoverOpacity }));
 
     // The picker opens on the session's model, and each provider refreshes its
@@ -1497,6 +1500,33 @@ const check = (name, ok, detail) => {
       JSON.stringify(integrations).slice(0, 200));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
+
+    // Everything that is not prose is a surface you can copy; links stay links.
+    await page.click('#newBtn');
+    await page.waitForTimeout(200);
+    await page.fill('#input', '/rich');
+    await page.click('#send');
+    await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 40000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    const rich = await page.evaluate(() => ({
+      tables: document.querySelectorAll('.md-card .md-card-copy').length,
+      codeHeads: document.querySelectorAll('.code-wrap .code-head .copy-code').length,
+      paths: document.querySelectorAll('.path-chip').length,
+      inline: document.querySelectorAll('.inline-chip').length,
+      linkBlank: document.querySelector('a[href="https://example.com/rich"]')?.target || '',
+    }));
+    check('tables, code and paths are copyable surfaces',
+      rich.tables > 0 && rich.codeHeads > 0 && rich.paths >= 1 && rich.inline >= 2,
+      JSON.stringify(rich));
+    check('links stay links and open a new tab', rich.linkBlank === '_blank', JSON.stringify(rich));
+    const pathCopied = await page.evaluate(async () => {
+      const chip = document.querySelector('.path-chip');
+      if (!chip) return false;
+      chip.click();
+      await new Promise((r) => setTimeout(r, 200));
+      return chip.classList.contains('copied');
+    });
+    check('a path chip copies on click', pathCopied === true);
 
     // Composer: ArrowUp recalls this chat's last prompt, the quote action drops a
     // blockquote into it, and @ opens the working folder's file picker.

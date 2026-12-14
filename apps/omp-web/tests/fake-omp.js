@@ -266,7 +266,18 @@ const answerPrompt = async () => {
   // "list" exercises loose list items plus a reference link that only resolves once
   // its definition arrives — the shape that used to split into several <ol>.
   const listMode = promptText.includes('list');
-  const text = longMode
+  // "rich" exercises every non-prose surface: table, fenced code, inline code,
+  // an absolute path, a relative file path and a link.
+  const richMode = promptText.includes('rich');
+  const text = richMode
+    ? [
+        'Here is a table:\n\n',
+        '| name | value |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n',
+        'Copy `inline-code` and `src/main.rs` from the repo at /Users/trustwowweb/Projects/omp-custom.\n\n',
+        '```ts\nconst rich = true;\n```\n\n',
+        'See [docs](https://example.com/rich).\n',
+      ]
+    : longMode
     ? Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: streaming line for scroll and smoothness checks.\n\n`)
     : listMode
       ? [

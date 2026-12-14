@@ -2672,6 +2672,20 @@
       label.className = 'tool-state';
       meta.append(pip, label);
       row.append(glyph, name, meta);
+      if (m.detail) {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'tool-copy';
+        copy.title = T('Copy output');
+        copy.innerHTML = icon('copy');
+        copy.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await copyText(m.detail);
+          copy.classList.add('copied');
+          setTimeout(() => copy.classList.remove('copied'), 900);
+        });
+        row.append(copy);
+      }
       const pre = document.createElement('pre');
       pre.className = 'detail';
       pre.textContent = m.detail || '';
@@ -3008,11 +3022,100 @@
     }
   }
 
+  // Anything that is not prose reads as a surface you can copy: tables, code,
+  // paths. Links stay links (blue, new tab) and are never chipped.
+  const MD_PATH = /((?:~|\.{1,2})?\/[^\s<>"'`*]+|\b[\w.@+-]+\/[\w.@+-]*\.[a-z0-9]{1,8}\b|\b[\w.@+-]+\/[\w.@+-]+\/[\w.@+./-]+\b)/g;
+
+  function copyChip(label, cls, payload) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `chip ${cls}`;
+    b.textContent = label;
+    b.title = T('Copy');
+    b.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      await copyText(payload == null ? label : payload);
+      b.classList.add('copied');
+      setTimeout(() => b.classList.remove('copied'), 900);
+    });
+    return b;
+  }
+
+  function tableText(table) {
+    return [...table.rows]
+      .map((row) => [...row.cells].map((cell) => cell.textContent.trim()).join(' | '))
+      .join('\n');
+  }
+
+  function decoratePaths(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let node = walker.nextNode();
+    while (node) {
+      const parent = node.parentElement;
+      if (parent && !parent.closest('a, code, pre, button, .md-card-head, .path-chip')
+        && node.nodeValue.includes('/')) {
+        nodes.push(node);
+      }
+      node = walker.nextNode();
+    }
+    for (const textNode of nodes) {
+      const parts = String(textNode.nodeValue).split(MD_PATH);
+      if (parts.length < 3) continue;
+      const frag = document.createDocumentFragment();
+      parts.forEach((part, i) => {
+        if (i % 2) {
+          const trimmed = part.replace(/[.,;:)\]}]+$/, '');
+          const tail = part.slice(trimmed.length);
+          if (!trimmed || trimmed.includes('://')) {
+            frag.appendChild(document.createTextNode(part));
+            return;
+          }
+          frag.appendChild(copyChip(trimmed, 'path-chip'));
+          if (tail) frag.appendChild(document.createTextNode(tail));
+        } else if (part) {
+          frag.appendChild(document.createTextNode(part));
+        }
+      });
+      textNode.parentNode.replaceChild(frag, textNode);
+    }
+  }
+
   function decorate(root) {
     root.querySelectorAll('a[href]').forEach((a) => {
       a.target = '_blank';
       a.rel = 'noreferrer noopener';
     });
+    root.querySelectorAll('table').forEach((table) => {
+      if (table.closest('.md-card')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'md-card';
+      const head = document.createElement('div');
+      head.className = 'md-card-head';
+      const label = document.createElement('span');
+      label.textContent = T('Table');
+      head.appendChild(label);
+      head.appendChild(copyChip(T('Copy'), 'md-card-copy', tableText(table)));
+      wrap.appendChild(head);
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
+    root.querySelectorAll('code').forEach((code) => {
+      if (code.closest('pre')) return;
+      if (code.classList.contains('chip')) return;
+      if (/^https?:\/\//.test(code.textContent || '')) return;
+      code.classList.add('chip', 'inline-chip');
+      code.title = T('Copy');
+      code.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        await copyText(code.textContent || '');
+        code.classList.add('copied');
+        setTimeout(() => code.classList.remove('copied'), 900);
+      });
+    });
+    decoratePaths(root);
     root.querySelectorAll('pre').forEach((pre) => {
       // The button must not live inside the horizontally scrolling <pre>, or it
       // slides out of view when a long line is scrolled. Wrap first, then pin it
@@ -3026,7 +3129,23 @@
         wrap.appendChild(pre);
       }
       pre.dataset.code = (pre.querySelector('code') || pre).textContent;
-      if (wrap.querySelector(':scope > .copy-code')) return;
+      let head = wrap.querySelector(':scope > .code-head');
+      if (!head) {
+        head = document.createElement('div');
+        head.className = 'code-head';
+        wrap.insertBefore(head, pre);
+      }
+      const codeEl = pre.querySelector('code');
+      const lang = (codeEl && /language-([\w+-]+)/.exec(codeEl.className) || [])[1] || 'code';
+      if (head.dataset.lang !== lang) {
+        head.dataset.lang = lang;
+        const label = document.createElement('span');
+        label.textContent = lang;
+        head.replaceChildren(label);
+        const old = wrap.querySelector(':scope > .copy-code');
+        if (old) old.remove();
+      }
+      if (head.querySelector(':scope > .copy-code')) return;
       const b = document.createElement('button');
       b.className = 'copy-code';
       b.type = 'button';
@@ -3038,7 +3157,7 @@
         b.textContent = T('Copied');
         setTimeout(() => { b.textContent = T('Copy'); }, 1200);
       });
-      wrap.appendChild(b);
+      head.appendChild(b);
     });
   }
 
