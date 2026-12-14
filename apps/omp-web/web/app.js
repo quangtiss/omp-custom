@@ -2098,8 +2098,10 @@
     for (const [cwd, list] of groupsSorted) {
       const isOpen = !!q || !collapsed.has(cwd);
       let running = 0;
+      // Same matcher as the row: a fresh chat has no path yet, and the folder
+      // dot must agree with the row it labels.
       for (const s of list) {
-        const ot = S.tabs.find((t) => sameSession(t, s));
+        const ot = s.synthetic ? tabForSynthetic(s) : tabForSession(s);
         if (ot && ot.busy) running++;
       }
       const head = document.createElement('button');
