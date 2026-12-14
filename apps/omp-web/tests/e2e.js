@@ -48,6 +48,14 @@ const ROOT = path.join(__dirname, '..');
 // its own subfolder there and deletes it afterwards.
 const SESSION_DIR = path.join(os.homedir(), '.omp/agent/sessions', `omp-web-e2e-${process.pid}-${Date.now()}`);
 const BIN = process.env.OMP_WEB_BIN || path.join(ROOT, 'target/release/omp-web');
+// Integrations read the agent dir; keep the test hermetic with its own fixture.
+const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-agent-'));
+fs.mkdirSync(path.join(AGENT_DIR, 'skills', 'demo'), { recursive: true });
+fs.writeFileSync(path.join(AGENT_DIR, 'mcp.json'), JSON.stringify({
+  mcpServers: { demo: { type: 'stdio', command: 'demo-mcp', args: ['--x'], env: { A: '1' } } },
+}, null, 2));
+fs.writeFileSync(path.join(AGENT_DIR, 'skills', 'demo', 'SKILL.md'), '---\nname: demo-skill\ndescription: A skill used by the e2e run.\n---\n\n# demo\n');
+
 const PORT = 8790 + Math.floor(Math.random() * 60);
 const TOKEN = 'e2e-token-used-by-tests';
 
@@ -66,6 +74,7 @@ const check = (name, ok, detail) => {
       ...process.env,
       OMP_BIN: path.join(__dirname, 'fake-omp.js'),
       OMP_E2E_SESSION_DIR: SESSION_DIR,
+      OMP_AGENT_DIR: AGENT_DIR,
       OMP_WEB_TOKEN: TOKEN,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -1449,6 +1458,24 @@ const check = (name, ok, detail) => {
           && c.done === placedLive.cards[i].done && c.active === placedLive.cards[i].active),
       JSON.stringify({ placedLive, placedReload }));
 
+    // Settings → Integrations reads the machine: MCP servers and skills.
+    await page.keyboard.press('Control+k');
+    await page.waitForTimeout(200);
+    await page.fill('.cmd-input', 'settings');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    await page.click('[data-settings-tab="integrations"]');
+    await page.waitForTimeout(500);
+    const integrations = await page.evaluate(() => ({
+      mcp: document.getElementById('mcpList')?.textContent || '',
+      skills: document.getElementById('skillList')?.textContent || '',
+    }));
+    check('settings lists MCP servers and skills',
+      integrations.mcp.includes('demo-mcp') && integrations.skills.includes('demo-skill'),
+      JSON.stringify(integrations).slice(0, 200));
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+
     // Command palette: ⌘K / Ctrl+K opens it, typing filters, Enter runs.
     await page.keyboard.press('Control+k');
     await page.waitForTimeout(250);
@@ -1469,6 +1496,7 @@ const check = (name, ok, detail) => {
     await page.click('.side-tab[data-side="session"]');
 
   } finally {
+    fs.rmSync(AGENT_DIR, { recursive: true, force: true });
     await browser.close();
     srv.kill('SIGTERM');
     fs.rmSync(SESSION_DIR, { recursive: true, force: true });

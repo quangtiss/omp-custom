@@ -585,6 +585,19 @@ Thay class/ID giu nguyen (e2e phu thuoc), chi doi skin:
 
 Kiem: screenshot Playwright (dark/light/palette) + `node tests/e2e.js` xanh.
 
+## 2026-12-14 (4): Settings → Integrations (MCP + Skills)
+
+Lệnh WS `settings` (chỉ đọc), thư mục agent lấy từ `OMP_AGENT_DIR` hoặc
+`~/.omp/agent`:
+- `mcp`: đọc `mcp.json`, trả name/type/command/args/url/env count/disabled;
+- `skills`: quét `skills/*/SKILL.md`, parse front matter `name`/`description`.
+
+UI: tab **Integrations** trong Settings, hiển thị danh sách + đường dẫn file cấu
+hình. Chỉ xem (chưa ghi) để không làm hỏng config của engine.
+
+Test: rust `settings_lists_mcp_and_skills` (dùng `OMP_AGENT_DIR` tạm);
+e2e "settings lists MCP servers and skills" (fixture mcp.json + skill demo).
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

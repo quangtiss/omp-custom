@@ -1351,6 +1351,14 @@
           S.dirs = v;
           renderFolderList();
           break;
+        case 'settings': {
+          const op = String(v.op || '');
+          if (v.ok === false) break;
+          S.integrations = S.integrations || {};
+          S.integrations[op] = v;
+          renderIntegrations();
+          break;
+        }
         case 'panel': {
           const op = String(v.op || '');
           if (v.ok === false) {
@@ -3811,6 +3819,39 @@
     setTimeout(() => field.focus(), 0);
   }
 
+  function renderIntegrations() {
+    const mcp = $('mcpList');
+    const skills = $('skillList');
+    if (!mcp || !skills) return;
+    const data = S.integrations || {};
+    if (data.mcp) {
+      const rows = Array.isArray(data.mcp.servers) ? data.mcp.servers : [];
+      mcp.innerHTML = rows.length
+        ? rows.map((srv) => {
+          const how = srv.type === 'stdio'
+            ? [srv.command, ...(Array.isArray(srv.args) ? srv.args : [])].filter(Boolean).join(' ')
+            : (srv.url || '');
+          const meta = [srv.type, how, srv.env ? `${srv.env} env` : ''].filter(Boolean).join(' · ');
+          return `<div class="settings-item${srv.disabled ? ' off' : ''}">
+            <div class="settings-item-main"><strong>${esc(srv.name)}</strong><small>${esc(meta)}</small></div>
+            <span class="settings-tag">${srv.disabled ? esc(T('off')) : esc(T('on'))}</span>
+          </div>`;
+        }).join('')
+        : `<span class="muted">${esc(T('No MCP servers configured.'))}</span>`;
+      $('mcpPath').textContent = data.mcp.path || '';
+    }
+    if (data.skills) {
+      const rows = Array.isArray(data.skills.skills) ? data.skills.skills : [];
+      skills.innerHTML = rows.length
+        ? rows.map((sk) => `<div class="settings-item">
+            <div class="settings-item-main"><strong>${esc(sk.name)}</strong><small>${esc(sk.description || '')}</small></div>
+            <span class="settings-tag">${esc(sk.dir)}</span>
+          </div>`).join('')
+        : `<span class="muted">${esc(T('No skills installed.'))}</span>`;
+      $('skillPath').textContent = data.skills.path || '';
+    }
+  }
+
   function openMoreMenu() {
     openMenu($('moreBtn'), [
       { label: 'Refresh sessions', icon: 'refresh', shortcut: 'Alt R', action: refreshSessions },
@@ -4231,6 +4272,7 @@
           <button type="button" class="settings-nav-item active" data-settings-tab="agent" role="tab" aria-selected="true">Agent</button>
           <button type="button" class="settings-nav-item" data-settings-tab="appearance" role="tab" aria-selected="false">Appearance</button>
           <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Actions</button>
+          <button type="button" class="settings-nav-item" data-settings-tab="integrations" role="tab" aria-selected="false">Integrations</button>
           <button type="button" class="settings-nav-item" data-settings-tab="notifications" role="tab" aria-selected="false">Notifications</button>
           <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" role="tab" aria-selected="false">Shortcuts</button>
         </nav>
@@ -4288,6 +4330,15 @@
             <div id="settingsCommands" class="settings-commands"></div>
           </section>
 
+          <section class="settings-pane" role="tabpanel" data-settings-pane="integrations">
+            <h3 class="settings-title">MCP servers</h3>
+            <div class="settings-list" id="mcpList"><span class="muted">${T('Loading…')}</span></div>
+            <p class="settings-hint" id="mcpPath"></p>
+            <h3 class="settings-title">Skills</h3>
+            <div class="settings-list" id="skillList"><span class="muted">${T('Loading…')}</span></div>
+            <p class="settings-hint" id="skillPath"></p>
+          </section>
+
           <section class="settings-pane" role="tabpanel" data-settings-pane="notifications">
             <h3 class="settings-title">Completion feedback</h3>
             <label class="settings-toggle"><span><strong>Completion sound</strong><small>Chime when a turn finishes</small></span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
@@ -4324,6 +4375,11 @@
       footer: `<span class="settings-foot-note">${T('Changes are saved automatically')}</span><button class="btn" id="setReset">Reset appearance</button><button class="btn primary" id="setDone">Done</button>`,
       onMount: () => {
         document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => settingsTab(b.dataset.settingsTab)));
+        if (t) {
+          t.send({ type: 'settings', op: 'mcp' });
+          t.send({ type: 'settings', op: 'skills' });
+        }
+        renderIntegrations();
         const update = () => {
           const font = $('setFont'); if (!font) return;
           p.fontScale = Number(font.value);

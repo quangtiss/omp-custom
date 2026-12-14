@@ -576,6 +576,14 @@ async fn handle_command(
             }
         }
         "list" => send_sessions(tx, &app.meta),
+        // Settings reads: what this machine has installed (MCP servers, skills).
+        "settings" => {
+            let op = v["op"].as_str().unwrap_or_default().to_string();
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(settings_reply(&op));
+            });
+        }
         // Read-only workspace panel: file tree, file preview, git diff. Kept off the
         // agent's RPC on purpose — it is the host looking at the folder, not the model.
         "panel" => {
@@ -1830,6 +1838,83 @@ fn panel_diff(cwd: &Path) -> Result<(Vec<String>, String, String), String> {
     Ok((files, stat, patch))
 }
 
+
+// -- settings reads ----------------------------------------------------
+fn agent_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OMP_AGENT_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    sessions_root()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn front_field(text: &str, key: &str) -> Option<String> {
+    let body = text.strip_prefix("---")?;
+    let end = body.find("\n---")?;
+    let needle = format!("{key}:");
+    for line in body[..end].lines() {
+        if let Some(v) = line.strip_prefix(&needle) {
+            return Some(v.trim().trim_matches('"').trim_matches('\'').to_string());
+        }
+    }
+    None
+}
+
+fn settings_reply(op: &str) -> Value {
+    let dir = agent_dir();
+    match op {
+        "mcp" => {
+            let path = dir.join("mcp.json");
+            let parsed: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| json!({}));
+            let mut servers = Vec::new();
+            if let Some(map) = parsed["mcpServers"].as_object() {
+                for (name, cfg) in map {
+                    let disabled = cfg["disabled"].as_bool().unwrap_or_else(|| {
+                        cfg["enabled"].as_bool().map(|e| !e).unwrap_or(false)
+                    });
+                    servers.push(json!({
+                        "name": name,
+                        "type": cfg["type"].as_str().unwrap_or("stdio"),
+                        "command": cfg["command"].as_str().unwrap_or_default(),
+                        "args": cfg["args"].clone(),
+                        "url": cfg["url"].as_str().unwrap_or_default(),
+                        "disabled": disabled,
+                        "env": cfg["env"].as_object().map(|e| e.len()).unwrap_or(0),
+                    }));
+                }
+            }
+            json!({"type": "settings", "op": "mcp", "ok": true, "servers": servers, "path": path.to_string_lossy()})
+        }
+        "skills" => {
+            let path = dir.join("skills");
+            let mut skills = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(&path) {
+                for entry in rd.flatten() {
+                    let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) else {
+                        continue;
+                    };
+                    let dirname = entry.file_name().to_string_lossy().to_string();
+                    skills.push(json!({
+                        "name": front_field(&text, "name").unwrap_or_else(|| dirname.clone()),
+                        "description": front_field(&text, "description").unwrap_or_default(),
+                        "dir": dirname,
+                    }));
+                }
+            }
+            skills.sort_by(|a, b| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")));
+            json!({"type": "settings", "op": "skills", "ok": true, "skills": skills, "path": path.to_string_lossy()})
+        }
+        _ => json!({"type": "settings", "op": op, "ok": false, "error": "unknown op"}),
+    }
+}
+
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -2713,6 +2798,38 @@ mod tests {
         assert_eq!(msgs[1]["phases"][0]["tasks"][1]["content"], "B2");
         assert_eq!(msgs[1]["phases"][0]["tasks"][0]["status"], "completed");
         assert_eq!(msgs[3]["phases"][0]["tasks"][0]["content"], "C");
+    }
+
+    #[test]
+    fn settings_lists_mcp_and_skills() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-agent-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("skills/demo")).unwrap();
+        std::fs::write(
+            dir.join("mcp.json"),
+            r#"{"mcpServers":{"demo":{"type":"stdio","command":"demo-mcp","args":["--x"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("skills/demo/SKILL.md"),
+            "---\nname: demo-skill\ndescription: A demo.\n---\n# demo\n",
+        )
+        .unwrap();
+        std::env::set_var("OMP_AGENT_DIR", &dir);
+        let mcp = settings_reply("mcp");
+        let skills = settings_reply("skills");
+        std::env::remove_var("OMP_AGENT_DIR");
+        assert_eq!(mcp["servers"][0]["name"], "demo");
+        assert_eq!(mcp["servers"][0]["command"], "demo-mcp");
+        assert_eq!(skills["skills"][0]["name"], "demo-skill");
+        assert_eq!(skills["skills"][0]["description"], "A demo.");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
