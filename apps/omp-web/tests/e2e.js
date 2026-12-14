@@ -1199,6 +1199,23 @@ const check = (name, ok, detail) => {
     await page.waitForFunction(() => document.querySelectorAll('.plan-card').length > 0, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(800);
     const placedReload = await placement();
+    // The right panel reads the working folder from the host: files, then diffs.
+    await page.click('.side-tab[data-side="files"]');
+    await page.waitForFunction(() => document.querySelectorAll('#fileList .file-entry').length > 0, null, { timeout: 8000 }).catch(() => {});
+    const panelFiles = await page.evaluate(() => ({
+      n: document.querySelectorAll('#fileList .file-entry').length,
+      shown: !document.getElementById('sideFiles').classList.contains('hidden'),
+    }));
+    check('the files tab lists the workspace', panelFiles.shown && panelFiles.n > 0, JSON.stringify(panelFiles));
+    await page.click('.side-tab[data-side="diff"]');
+    await page.waitForTimeout(600);
+    const panelDiff = await page.evaluate(() => ({
+      shown: !document.getElementById('sideDiff').classList.contains('hidden'),
+      stat: document.getElementById('diffStat').textContent.trim(),
+    }));
+    check('the diff tab reports the folder state', panelDiff.shown && panelDiff.stat.length > 0, JSON.stringify(panelDiff));
+    await page.click('.side-tab[data-side="session"]');
+
     // An unfinished plan continues into the next turn; the finished ones do not.
     await page.fill('#input', '/carry');
     await page.click('#send');

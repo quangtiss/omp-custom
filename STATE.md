@@ -544,6 +544,22 @@ là đủ.
 e2e: "an off-screen finish marks the chat unread" và "touching the chat clears
 its unread mark".
 
+## 2026-12-14: panel workspace (Session / Files / Diffs)
+
+Lấy ý tưởng từ t3code nhưng giữ chất omp-web. Server (Rust) thêm lệnh WS `panel`
+chỉ đọc, không đi qua RPC của agent:
+- `files`: `git ls-files -co --exclude-standard -z` (fallback walk, cap 3000 file /
+  400 thư mục, bỏ `.git/node_modules/target/...`);
+- `file`: đọc text ≤ 2 MB, cắt 256 KB, từ chối binary, canonicalize + `starts_with`
+  để không thoát khỏi project;
+- `diff`: `git status --porcelain` + `git diff HEAD --stat` + patch (cap 512 KB).
+
+Client: rail phải thành 3 tab (Session/Files/Diffs, nhớ lựa chọn trong prefs);
+Files có preview file, Diffs tô màu +/-/@@. Refresh khi đổi tab/nút refresh.
+
+Test: rust `panel_reads_the_working_folder` (files, đọc file, chặn `../`, diff);
+e2e "the files tab lists the workspace", "the diff tab reports the folder state".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.

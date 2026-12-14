@@ -1351,6 +1351,28 @@
           S.dirs = v;
           renderFolderList();
           break;
+        case 'panel': {
+          const op = String(v.op || '');
+          if (v.ok === false) {
+            if (op === 'files') renderFileList([]);
+            else if (op === 'diff') renderDiffPanel([], '', '');
+            else if (op === 'file') {
+              const view = $('fileView');
+              view.textContent = String(v.error || '');
+              view.classList.remove('hidden');
+            }
+            break;
+          }
+          if (op === 'files') renderFileList(Array.isArray(v.files) ? v.files : []);
+          else if (op === 'diff') {
+            renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.stat || ''), String(v.patch || ''));
+          } else if (op === 'file') {
+            const view = $('fileView');
+            view.textContent = String(v.text || '') + (v.truncated ? '\n… truncated' : '');
+            view.classList.remove('hidden');
+          }
+          break;
+        }
         case 'renamed':
           S.sessions = S.sessions.map((s) => s.path === v.path ? { ...s, title: v.title } : s);
           for (const t of S.tabs) if (t.path === v.path) t.title = v.title;
@@ -1488,6 +1510,7 @@
     pruneChats(t.id);
     renderAll();
     syncHash();
+    sideRefresh();
     setTimeout(() => input.focus(), 0);
     return t;
   }
@@ -1645,6 +1668,79 @@
       t.stick = true;
       t.follow(true);
     }
+  }
+
+  // ── workspace panel: Session / Files / Diffs ─────────────────────
+  // The right rail keeps the session facts; the other two tabs read the working
+  // folder straight from the host (read-only) so a chat shows what it changed.
+  const SIDE_TABS = ['session', 'files', 'diff'];
+  const sideBodyId = (name) => `side${name[0].toUpperCase()}${name.slice(1)}`;
+
+  function activeSide() {
+    return SIDE_TABS.includes(S.prefs.sideTab) ? S.prefs.sideTab : 'session';
+  }
+
+  function requestPanel(op, path) {
+    const t = activeTab();
+    if (!t) return;
+    t.send({ type: 'panel', op, path: path || '', cwd: t.cwd || '' });
+  }
+
+  function setSideTab(name) {
+    if (!SIDE_TABS.includes(name)) return;
+    S.prefs.sideTab = name;
+    savePrefs();
+    for (const n of SIDE_TABS) $(sideBodyId(n)).classList.toggle('hidden', n !== name);
+    for (const b of document.querySelectorAll('.side-tab')) b.classList.toggle('on', b.dataset.side === name);
+    sideRefresh();
+  }
+
+  function sideRefresh() {
+    const name = activeSide();
+    if (name === 'files') requestPanel('files');
+    else if (name === 'diff') requestPanel('diff');
+  }
+
+  function renderFileList(files) {
+    const box = $('fileList');
+    if (!files.length) {
+      box.innerHTML = `<span class="muted">${esc(T('No files.'))}</span>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const file of files) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'file-entry';
+      b.textContent = file;
+      b.title = file;
+      b.addEventListener('click', () => {
+        for (const x of box.querySelectorAll('.file-entry.on')) x.classList.remove('on');
+        b.classList.add('on');
+        requestPanel('file', file);
+      });
+      frag.appendChild(b);
+    }
+    box.replaceChildren(frag);
+  }
+
+  function renderDiffPanel(files, stat, patch) {
+    $('diffStat').textContent = files.length ? `${files.join('\n')}\n\n${stat}`.trim() : T('No changes.');
+    const view = $('diffPatch');
+    if (!patch) {
+      view.textContent = '';
+      view.classList.add('hidden');
+      return;
+    }
+    const html = patch.split('\n').map((line) => {
+      const cls = line.startsWith('@@') || line.startsWith('+++') || line.startsWith('---')
+        ? 'hunk'
+        : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
+      const text = esc(line) || ' ';
+      return cls ? `<span class="${cls}">${text}</span>` : text;
+    }).join('\n');
+    view.innerHTML = html;
+    view.classList.remove('hidden');
   }
 
   function renderAll() {
@@ -4804,6 +4900,13 @@
   $('mobileRail').addEventListener('click', openMobileRail);
   $('railScrim').addEventListener('click', closeMobileRail);
   addEventListener('resize', () => { if (innerWidth > 760) closeMobileRail(); });
+  $('sideTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.side-tab');
+    if (b) setSideTab(b.dataset.side);
+  });
+  $('filesRefresh').addEventListener('click', () => requestPanel('files'));
+  $('diffRefresh').addEventListener('click', () => requestPanel('diff'));
+
   $('refreshBtn').addEventListener('click', refreshSessions);
   $('moreBtn').addEventListener('click', openMoreMenu);
   $('folderBtn').addEventListener('click', openFolderModal);
@@ -4859,6 +4962,7 @@
     createTab({ cwd: S.prefs.lastFolder || '' });
   }
   booting = false;
+  setSideTab(activeSide());
   window.addEventListener('hashchange', () => {
     const want = chatFromHash();
     if (!want) return;

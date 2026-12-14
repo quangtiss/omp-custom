@@ -85,8 +85,14 @@
     </div>
   </main>
 
-  <aside class="activity" id="activity" aria-label="Activity" data-i18n-aria="Activity">
-    <section>
+  <aside class="activity" id="activity" aria-label="Panel" data-i18n-aria="Panel">
+    <div class="side-tabs" role="tablist" id="sideTabs">
+      <button class="side-tab on" role="tab" data-side="session" data-i18n="Session">Session</button>
+      <button class="side-tab" role="tab" data-side="files" data-i18n="Files">Files</button>
+      <button class="side-tab" role="tab" data-side="diff" data-i18n="Diffs">Diffs</button>
+    </div>
+    <div class="side-body" id="sideSession" role="tabpanel">
+<section>
       <div class="side-title" data-i18n="Session">Session</div>
       <dl class="facts">
         <dt data-i18n="Folder">Folder</dt><dd id="factCwd">—</dd>
@@ -104,6 +110,17 @@
       <div class="side-title"><span data-i18n="Activity">Activity</span> <span id="activityCount" class="side-count"></span></div>
       <div class="tools" id="tools"><span class="muted" data-i18n="No tools yet.">No tools yet.</span></div>
     </section>
+      </div>
+    <div class="side-body hidden" id="sideFiles" role="tabpanel">
+      <div class="side-head"><span data-i18n="Files">Files</span><button class="icon-btn" id="filesRefresh" data-icon="refresh" title="Refresh files" data-i18n-title="Refresh files"></button></div>
+      <div class="files" id="fileList"><span class="muted" data-i18n="No files.">No files.</span></div>
+      <pre class="file-view hidden" id="fileView"></pre>
+    </div>
+    <div class="side-body hidden" id="sideDiff" role="tabpanel">
+      <div class="side-head"><span data-i18n="Changes">Changes</span><button class="icon-btn" id="diffRefresh" data-icon="refresh" title="Refresh diff" data-i18n-title="Refresh diff"></button></div>
+      <div class="diff-stat muted" id="diffStat"></div>
+      <pre class="patch" id="diffPatch"></pre>
+    </div>
   </aside>
 </div>
 

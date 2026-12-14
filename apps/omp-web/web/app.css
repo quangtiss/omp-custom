@@ -902,3 +902,24 @@ html { color-scheme: dark; }
   .composer-btn, .send, .stop { width: 44px; min-width: 44px; height: 44px; flex-basis: 44px; }
   .attachment-remove { width: 32px; height: 32px; flex-basis: 32px; }
 }
+
+/* ── workspace panel: Session / Files / Diffs ──────────────────── */
+.activity { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.side-tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--border-muted); flex: 0 0 auto; }
+.side-tab { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim); font: inherit; font-size: calc(11px * var(--font-scale)); padding: 6px 4px 8px; cursor: pointer; }
+.side-tab:hover { color: var(--text2); }
+.side-tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.side-body { padding: 14px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+.side-body.hidden { display: none; }
+.side-head { display: flex; align-items: center; justify-content: space-between; color: var(--dim); font-size: calc(10px * var(--font-scale)); text-transform: uppercase; letter-spacing: 1px; margin: 0 0 8px; gap: 6px; }
+.side-head .icon-btn { width: 22px; height: 22px; }
+.files { display: flex; flex-direction: column; gap: 1px; }
+.file-entry { text-align: left; background: none; border: 0; color: var(--text2); padding: 3px 6px; border-radius: 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); }
+.file-entry:hover { background: rgba(255,255,255,.04); }
+.file-entry.on { background: rgba(139,124,255,.14); color: var(--text); }
+.file-view { margin: 10px 0 0; padding: 10px; background: var(--bg2); border: 1px solid var(--border-muted); border-radius: 8px; overflow: auto; max-height: 55vh; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); white-space: pre; }
+.diff-stat { white-space: pre-wrap; font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); margin-bottom: 8px; }
+.patch { margin: 0; padding: 8px 10px; background: var(--bg2); border: 1px solid var(--border-muted); border-radius: 8px; overflow: auto; max-height: 65vh; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); white-space: pre; }
+.patch .add { color: var(--success); }
+.patch .del { color: var(--error); }
+.patch .hunk { color: var(--info); }

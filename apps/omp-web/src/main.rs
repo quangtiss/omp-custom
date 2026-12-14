@@ -576,6 +576,26 @@ async fn handle_command(
             }
         }
         "list" => send_sessions(tx, &app.meta),
+        // Read-only workspace panel: file tree, file preview, git diff. Kept off the
+        // agent's RPC on purpose — it is the host looking at the folder, not the model.
+        "panel" => {
+            let cwd = v["cwd"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .or_else(|| session.as_ref().map(|s| s.cwd.clone()))
+                .unwrap_or_else(|| app.cwd.as_str().to_string());
+            let req = json!({
+                "op": v["op"].as_str().unwrap_or_default(),
+                "cwd": cwd,
+                "path": v["path"].as_str().unwrap_or_default(),
+                "max": v["max"].as_u64().unwrap_or(0),
+            });
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(panel_reply(&req));
+            });
+        }
         "state" => {
             if let Some(s) = session.as_mut() {
                 s.request_state();
@@ -1683,6 +1703,133 @@ fn age_label(modified: SystemTime) -> String {
     }
 }
 
+
+// -- workspace panel ---------------------------------------------------
+fn panel_reply(req: &Value) -> Value {
+    let op = req["op"].as_str().unwrap_or_default();
+    let cwd = PathBuf::from(req["cwd"].as_str().unwrap_or_default());
+    if !cwd.is_dir() {
+        return json!({"type": "panel", "op": op, "ok": false, "error": "folder not found"});
+    }
+    match op {
+        "files" => match panel_files(&cwd) {
+            Ok(files) => json!({"type": "panel", "op": op, "ok": true, "files": files}),
+            Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
+        },
+        "file" => match panel_file(&cwd, req["path"].as_str().unwrap_or_default()) {
+            Ok((text, truncated)) => {
+                json!({"type": "panel", "op": op, "ok": true, "text": text, "truncated": truncated})
+            }
+            Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
+        },
+        "diff" => match panel_diff(&cwd) {
+            Ok((files, stat, patch)) => json!({
+                "type": "panel", "op": op, "ok": true,
+                "files": files, "stat": stat, "patch": patch,
+            }),
+            Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
+        },
+        _ => json!({"type": "panel", "op": op, "ok": false, "error": "unknown op"}),
+    }
+}
+
+fn git_out(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// git first (respects ignores, includes untracked), then a bounded walk so a plain
+// folder still works. Caps keep a giant repo from freezing the socket.
+fn panel_files(cwd: &Path) -> Result<Vec<String>, String> {
+    if let Ok(list) = git_out(cwd, &["ls-files", "-co", "--exclude-standard", "-z"]) {
+        let mut files: Vec<String> = list
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .take(4000)
+            .map(str::to_string)
+            .collect();
+        files.sort();
+        return Ok(files);
+    }
+    let skip = [".git", "node_modules", "target", "dist", ".next", "vendor", ".venv"];
+    let mut files = Vec::new();
+    let mut stack = vec![cwd.to_path_buf()];
+    let mut dirs = 0;
+    while let Some(dir) = stack.pop() {
+        dirs += 1;
+        if dirs > 400 || files.len() > 3000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') && name != ".env.example" {
+                continue;
+            }
+            if path.is_dir() {
+                if skip.contains(&name.as_str()) {
+                    continue;
+                }
+                stack.push(path);
+            } else if let Ok(rel) = path.strip_prefix(cwd) {
+                files.push(rel.to_string_lossy().to_string());
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn panel_file(cwd: &Path, rel: &str) -> Result<(String, bool), String> {
+    let base = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let want = base.join(rel).canonicalize().map_err(|_| "file not found".to_string())?;
+    if !want.starts_with(&base) {
+        return Err("path outside the project".into());
+    }
+    let meta = std::fs::metadata(&want).map_err(|e| e.to_string())?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err("file is larger than 2 MB".into());
+    }
+    let bytes = std::fs::read(&want).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err("binary file".into());
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (text, truncated) = if text.len() > 256 * 1024 {
+        let mut t = text;
+        t.truncate(256 * 1024);
+        (t, true)
+    } else {
+        (text, false)
+    };
+    Ok((text, truncated))
+}
+
+fn panel_diff(cwd: &Path) -> Result<(Vec<String>, String, String), String> {
+    let files: Vec<String> = git_out(cwd, &["status", "--porcelain"])?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(400)
+        .map(str::to_string)
+        .collect();
+    let stat = git_out(cwd, &["diff", "HEAD", "--stat"]).unwrap_or_default();
+    let mut patch = git_out(cwd, &["diff", "HEAD"]).unwrap_or_default();
+    if patch.len() > 512 * 1024 {
+        patch.truncate(512 * 1024);
+        patch.push_str("\n… diff truncated\n");
+    }
+    Ok((files, stat, patch))
+}
+
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -2566,6 +2713,36 @@ mod tests {
         assert_eq!(msgs[1]["phases"][0]["tasks"][1]["content"], "B2");
         assert_eq!(msgs[1]["phases"][0]["tasks"][0]["status"], "completed");
         assert_eq!(msgs[3]["phases"][0]["tasks"][0]["content"], "C");
+    }
+
+    #[test]
+    fn panel_reads_the_working_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-panel-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# hi\n").unwrap();
+        let _ = std::process::Command::new("git").arg("-C").arg(&dir).args(["init", "-q"]).output();
+
+        let files = panel_files(&dir).unwrap();
+        assert!(files.iter().any(|f| f == "README.md"), "{files:?}");
+        assert!(files.iter().any(|f| f == "src/main.rs"), "{files:?}");
+
+        let (text, truncated) = panel_file(&dir, "src/main.rs").unwrap();
+        assert!(text.contains("fn main"));
+        assert!(!truncated);
+
+        // Traversal must not escape the folder.
+        assert!(panel_file(&dir, "../etc/passwd").is_err());
+        // Diff works on a repo; on a folder without git it reports the reason.
+        assert!(panel_diff(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
