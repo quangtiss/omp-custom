@@ -68,6 +68,17 @@
     </div>
     <button class="jump hidden" id="jump" type="button" title="Jump to latest" data-i18n-title="Jump to latest"><span data-icon="arrow-down"></span> <span data-i18n="Latest">Latest</span></button>
 
+    <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
+      <div class="drop-card">
+        <span class="drop-icon" data-icon="upload"></span>
+        <strong data-i18n="Drop files to attach">Drop files to attach</strong>
+        <span class="muted" data-i18n="Images, text and any file up to 20 MB">Images, text and any file up to 20 MB</span>
+      </div>
+    </div>
+    <div class="lightbox hidden" id="lightbox" role="dialog" aria-label="Image">
+      <img id="lightboxImg" alt="">
+      <button class="icon-btn lightbox-close" id="lightboxClose" type="button" data-icon="x" aria-label="Close"></button>
+    </div>
     <div class="composer-wrap" id="composerWrap">
       <div class="palette hidden" id="palette" role="listbox" aria-label="Commands"></div>
       <div class="attachments" id="attachments" aria-live="polite"></div>

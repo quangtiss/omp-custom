@@ -59,6 +59,7 @@
     'chevron-down': '<path d="m6 9 6 6 6-6"/>',
     'chevron-right': '<path d="m9 6 6 6-6 6"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
     'arrow-up': '<path d="M12 19V5M6 11l6-6 6 6"/>',
     'arrow-down': '<path d="M12 5v14M6 13l6 6 6-6"/>',
@@ -4805,17 +4806,30 @@
   $('attachBtn').addEventListener('click', () => $('fileInput').click());
   $('pathBtn').addEventListener('click', openPathModal);
   $('fileInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
-  input.addEventListener('paste', (e) => {
-    const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
-    if (!files.length) return;
-    e.preventDefault();
-    addFiles(files);
+  // Files can land anywhere on the page, not only on the composer: drop on the
+  // transcript, the rail, anywhere. The overlay is the whole window's affordance.
+  const dropOverlay = $('dropOverlay');
+  let dragDepth = 0;
+  const hasFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  window.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth += 1;
+    dropOverlay.classList.remove('hidden');
   });
-  const dropZone = $('composerWrap');
-  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drop-target'); });
-  dropZone.addEventListener('dragleave', (e) => { if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drop-target'); });
-  dropZone.addEventListener('drop', (e) => {
-    e.preventDefault(); dropZone.classList.remove('drop-target');
+  window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropOverlay.classList.add('hidden');
+  });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.add('hidden');
     const dt = e.dataTransfer;
     const items = dt ? [...dt.items] : [];
     // A folder arrives as a 0-byte File; uploading that is junk, so drop it and
@@ -4831,6 +4845,36 @@
     if (skippedFolder) ghost(T("Folder drop isn't supported — use Attach by path"));
     addFiles(items.length ? picked : (dt?.files || []));
   });
+  // Paste of files works wherever focus is (a copied screenshot usually comes
+  // from another app, so the composer is not necessarily focused).
+  window.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(files);
+  });
+
+  // Image preview: click a thumbnail anywhere to look at it full size.
+  const lightbox = $('lightbox');
+  function openLightbox(src, alt) {
+    if (!src) return;
+    $('lightboxImg').src = src;
+    $('lightboxImg').alt = alt || '';
+    lightbox.classList.remove('hidden');
+  }
+  function closeLightbox() {
+    lightbox.classList.add('hidden');
+    $('lightboxImg').removeAttribute('src');
+  }
+  document.addEventListener('click', (e) => {
+    const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img');
+    if (img) { e.preventDefault(); openLightbox(img.src, img.alt); }
+  });
+  $('lightboxClose').addEventListener('click', closeLightbox);
+  lightbox.addEventListener('click', (e) => { if (e.target === lightbox) closeLightbox(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) { e.preventDefault(); closeLightbox(); }
+  }, true);
 
   function updatePending() {
     const t = activeTab();

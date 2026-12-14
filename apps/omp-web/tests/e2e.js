@@ -1476,6 +1476,44 @@ const check = (name, ok, detail) => {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
+    // Files drop anywhere on the page, not just the composer, and images open
+    // full size from their thumbnail.
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hi'], 'note.txt', { type: 'text/plain' }));
+      window.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true }));
+    });
+    await page.waitForTimeout(150);
+    const dropShown = await page.evaluate(() => !document.getElementById('dropOverlay').classList.contains('hidden'));
+    check('dragging files shows the drop overlay', dropShown, JSON.stringify({ dropShown }));
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hi'], 'note.txt', { type: 'text/plain' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(400);
+    const chips = await page.evaluate(() => ({
+      hidden: document.getElementById('attachments').classList.contains('hidden'),
+      names: [...document.querySelectorAll('#attachments .attachment-name')].map((n) => n.textContent),
+    }));
+    check('a dropped file becomes an attachment', !chips.hidden && chips.names.includes('note.txt'), JSON.stringify(chips));
+    await page.evaluate(() => {
+      const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([png], 'dot.png', { type: 'image/png' }));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(600);
+    await page.click('#attachments .attachment.image img');
+    await page.waitForTimeout(200);
+    const lightbox = await page.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden'));
+    check('an image attachment opens a preview', lightbox, JSON.stringify({ lightbox }));
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    const lightboxClosed = await page.evaluate(() => document.getElementById('lightbox').classList.contains('hidden'));
+    check('the image preview closes on Escape', lightboxClosed);
+    await page.evaluate(() => document.querySelectorAll('#attachments .attachment-remove').forEach((b) => b.click()));
+
     // Command palette: ⌘K / Ctrl+K opens it, typing filters, Enter runs.
     await page.keyboard.press('Control+k');
     await page.waitForTimeout(250);

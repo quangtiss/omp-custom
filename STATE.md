@@ -605,6 +605,21 @@ hình. Chỉ xem (chưa ghi) để không làm hỏng config của engine.
 Test: rust `settings_lists_mcp_and_skills` (dùng `OMP_AGENT_DIR` tạm);
 e2e "settings lists MCP servers and skills" (fixture mcp.json + skill demo).
 
+## 2026-12-14 (6): upload file + chat surface
+
+- Kéo-thả file ở **bất kỳ đâu** trong trang: overlay toàn màn hình (`dragenter`
+  đếm depth, `drop` nhận cả folder → gợi ý dùng Attach by path). Bỏ listener chỉ
+  ở composer để không nhận 2 lần.
+- Dán file ảnh ở bất kỳ đâu (window paste), không cần focus composer.
+- Thumbnail ảnh 44px trong composer, 38px trong bubble; click → **lightbox**
+  (Esc/click nền đóng).
+- Markdown + primary button về đúng palette trung tính (bỏ gradient tím,
+  `pre` dùng `--bg2`, `code` dùng `--bg3`).
+
+e2e: "dragging files shows the drop overlay", "a dropped file becomes an
+attachment", "an image attachment opens a preview", "the image preview closes on
+Escape".
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
