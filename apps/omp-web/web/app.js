@@ -1735,6 +1735,73 @@
     sideRefresh();
   }
 
+  // The dragon ring is a real path in pixel space: a rounded frame with a sine
+  // offset along its normal, so it winds on every edge (a stretched filter/rect
+  // flattened it). The bright head is a dash that travels the same path.
+  function dragonPath(w, h) {
+    const inset = 2;
+    const r = Math.min(13, Math.max(6, h / 2 - 3));
+    const amp = Math.min(2.6, h / 12);
+    const wave = 46;
+    const x0 = inset;
+    const y0 = inset;
+    const x1 = w - inset;
+    const y1 = h - inset;
+    let d = '';
+    let s = 0;
+    const add = (x, y) => { d += `${d ? ' L' : 'M'} ${x.toFixed(2)} ${y.toFixed(2)}`; };
+    const off = (dist) => amp * Math.sin((dist / wave) * Math.PI * 2);
+    const line = (ax, ay, bx, by, nx, ny, len) => {
+      const steps = Math.max(6, Math.round(len / 7));
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const o = off(s + len * t);
+        add(ax + (bx - ax) * t + nx * o, ay + (by - ay) * t + ny * o);
+      }
+      s += len;
+    };
+    const corner = (cx, cy, a0) => {
+      const steps = 7;
+      const arc = (Math.PI / 2) * r;
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const a = a0 + (Math.PI / 2) * t;
+        const o = r + off(s + arc * t);
+        add(cx + Math.cos(a) * o, cy + Math.sin(a) * o);
+      }
+      s += arc;
+    };
+    add(x0 + r, y0 + off(0));
+    line(x0 + r, y0, x1 - r, y0, 0, -1, x1 - x0 - 2 * r);
+    corner(x1 - r, y0 + r, -Math.PI / 2);
+    line(x1, y0 + r, x1, y1 - r, 1, 0, y1 - y0 - 2 * r);
+    corner(x1 - r, y1 - r, 0);
+    line(x1 - r, y1, x0 + r, y1, 0, 1, x1 - x0 - 2 * r);
+    corner(x0 + r, y1 - r, Math.PI / 2);
+    line(x0, y1 - r, x0, y0 + r, -1, 0, y1 - y0 - 2 * r);
+    corner(x0 + r, y0 + r, Math.PI);
+    return `${d} Z`;
+  }
+
+  function drawDragon() {
+    const box = $('composer');
+    const svg = document.querySelector('.dragon');
+    if (!box || !svg) return;
+    const w = box.clientWidth;
+    const h = box.clientHeight;
+    if (w < 40 || h < 16) return;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    const d = dragonPath(w, h);
+    const base = svg.querySelector('.dragon-a');
+    const head = svg.querySelector('.dragon-b');
+    if (base) base.setAttribute('d', d);
+    if (!head) return;
+    head.setAttribute('d', d);
+    const len = head.getTotalLength();
+    head.style.strokeDasharray = `${Math.round(len * 0.13)} ${Math.round(len * 0.87)}`;
+    head.style.setProperty('--dash-len', `${len}`);
+  }
+
   function sideRefresh() {
     const name = activeSide();
     if (name === 'files') requestPanel('files');
@@ -5562,6 +5629,9 @@
   }
   booting = false;
   setSideTab(activeSide());
+  drawDragon();
+  if (window.ResizeObserver) new ResizeObserver(drawDragon).observe($('composer'));
+  window.addEventListener('resize', drawDragon);
   window.addEventListener('hashchange', () => {
     const want = chatFromHash();
     if (!want) return;

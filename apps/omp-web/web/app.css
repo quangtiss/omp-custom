@@ -1124,22 +1124,19 @@ body { font-size: calc(14px * var(--font-scale)); }
 .tool-copy:hover { color: var(--text); border-color: var(--border); }
 .tool-copy.copied { color: var(--success); }
 
-/* ── busy state: a winding dragon line instead of a straight ring ───────── */
+/* ── busy state: a dragon winding around the composer frame ─────────────── */
 .composer.busy::before { display: none; }
-.composer.busy { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
-.composer.busy:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
-.composer .dragon {
-  position: absolute; left: 8px; right: 8px; top: 0; height: 13px; width: auto;
-  pointer-events: none; opacity: 0; transition: opacity .25s ease;
+.composer > svg.dragon {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 0;
 }
+.composer > *:not(.dragon) { position: relative; z-index: 1; }
 .composer.busy .dragon { opacity: 1; }
-.composer .dragon path { stroke-dasharray: 70 230; }
-.composer .dragon .dragon-a { animation: dragon-flow 2.6s linear infinite, dragon-bob 3.4s ease-in-out infinite alternate; }
-.composer .dragon .dragon-b { animation: dragon-flow 2.2s linear infinite reverse, dragon-bob 2.8s ease-in-out infinite alternate-reverse; }
-@keyframes dragon-flow { to { stroke-dashoffset: -300; } }
-@keyframes dragon-bob { from { transform: translateY(-1.5px); } to { transform: translateY(1.5px); } }
-@media (prefers-reduced-motion: reduce) {
-  .composer .dragon { display: none; }
+.composer .dragon .dragon-a { stroke-width: 1.5; opacity: .5; }
+.composer .dragon .dragon-b { stroke-width: 2.4; opacity: .95; animation: dragon-flow-len 3.6s linear infinite; }
+@keyframes dragon-flow-len {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: calc(var(--dash-len, 1800) * -1); }
 }
 
 /* ── readability: lift the secondary greys on both themes ───────────────── */
@@ -1149,9 +1146,6 @@ body { font-size: calc(14px * var(--font-scale)); }
 .md li, .md td { color: var(--text2); }
 .turn-status .ts-step, .session-sub, .settings-note, .settings-hint { color: var(--dim); }
 
-/* dragon v2: a continuous low line with one bright head travelling along it, so
-   the wave never reads as a broken bar */
-.composer .dragon path { stroke-dasharray: none; }
-.composer .dragon .dragon-a { stroke-width: 1.8; opacity: .38; animation: dragon-bob 3.4s ease-in-out infinite alternate; }
-.composer .dragon .dragon-b { stroke-width: 2.6; opacity: .95; stroke-dasharray: 64 236; animation: dragon-flow 2.6s linear infinite, dragon-bob 2.6s ease-in-out infinite alternate-reverse; }
-.composer .dragon { left: 0; right: 0; width: 100%; height: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  .composer .dragon { display: none; }
+}
