@@ -569,6 +569,22 @@ nhất (lọc theo `match` tiếng Anh nên gõ "files" vẫn khớp khi UI đan
 
 e2e: "the command palette opens", "a palette command runs and closes it".
 
+## 2026-12-14 (3): da giao dien theo t3code
+
+Thay class/ID giu nguyen (e2e phu thuoc), chi doi skin:
+- Token: nen den tuyet doi (`#000`), surface `#0a0a0a`, vien `white/8%`, text
+  `#f4f4f5`, dim `#8b8b93`, accent indigo `#6366f1`, radius 8px. Ban sang:
+  `zinc-25` + card trang + vien `#e4e4e7` (t3code dung zinc-25/zinc-900).
+- Typography: bo Be Vietnam Pro/Sono, dung system stack
+  (`-apple-system …`) + `ui-monospace`; co chu 14, line-height 1.65.
+- Topbar 48px nen dac (khong con chu xuyen qua), rail 264px, panel 300px,
+  transcript 820px.
+- Composer: card 12px, shadow mem, focus ring indigo; send indigo.
+- Nut moi/chat row: bo tim, dung surface trung tinh; rail row radius 6.
+- Palette/overlay/menu dung cung token.
+
+Kiem: screenshot Playwright (dark/light/palette) + `node tests/e2e.js` xanh.
+
 ## Quy tắc model (2026-12-07) — đã áp và đã cài
 
 Người dùng yêu cầu: không tự gọi model tốn tiền để test.
