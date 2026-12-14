@@ -96,16 +96,11 @@
               <stop offset=".7" stop-color="#fb923c"/>
               <stop offset=".84" stop-color="#f472b6"/>
               <stop offset="1" stop-color="#a78bfa"/>
-              <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="4.6s" repeatCount="indefinite"/>
+              <animateTransform attributeName="gradientTransform" type="rotate" from="0 0.5 0.5" to="360 0.5 0.5" dur="5s" repeatCount="indefinite"/>
             </linearGradient>
-            <filter id="dragonBlur" x="-6%" y="-30%" width="112%" height="160%">
-              <feGaussianBlur stdDeviation="3.2"/>
-            </filter>
           </defs>
           <g class="dragon-ring">
-            <path class="dragon-glow" fill="none" stroke="url(#dragonGrad)" stroke-linecap="round" stroke-linejoin="round" filter="url(#dragonBlur)"/>
             <path class="dragon-a" fill="none" stroke="url(#dragonGrad)" stroke-linecap="round" stroke-linejoin="round"/>
-            <path class="dragon-c2" fill="none" stroke="url(#dragonGrad)" stroke-linecap="round" stroke-linejoin="round"/>
             <path class="dragon-b" fill="none" stroke="url(#dragonGrad)" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
         </svg>

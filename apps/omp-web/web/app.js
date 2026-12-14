@@ -1738,11 +1738,11 @@
   // The dragon ring is a real path in pixel space: a rounded frame with a sine
   // offset along its normal, so it winds on every edge (a stretched filter/rect
   // flattened it). The bright head is a dash that travels the same path.
-  function dragonPath(w, h, phase, wavelength, amplitude) {
+  function dragonPath(w, h, phase) {
     const inset = 2;
     const r = Math.min(13, Math.max(6, h / 2 - 3));
-    const amp = amplitude || Math.min(4.2, h / 9.5);
-    const wave = wavelength || 46;
+    const amp = Math.min(3.4, h / 10);
+    const wave = 50;
     const ph = phase || 0;
     const x0 = inset;
     const y0 = inset;
@@ -1803,7 +1803,7 @@
     if (head._sig !== sig) {
       head._sig = sig;
       const len = head.getTotalLength();
-      head.style.strokeDasharray = `${Math.round(len * 0.19)} ${Math.round(len * 0.81)}`;
+      head.style.strokeDasharray = `${Math.round(len * 0.15)} ${Math.round(len * 0.85)}`;
       head.style.setProperty('--dash-len', `${len}`);
     }
   }
@@ -1818,7 +1818,7 @@
     if (!t || !t.busy) { dragonRaf = 0; return; }
     const dt = dragonLast ? Math.min(64, ts - dragonLast) : 16;
     dragonLast = ts;
-    dragonPhase += dt * 0.0031;
+    dragonPhase += dt * 0.0028;
     drawDragon(dragonPhase);
     dragonRaf = requestAnimationFrame(dragonFrame);
   }
