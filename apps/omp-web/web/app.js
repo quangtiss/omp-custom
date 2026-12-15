@@ -146,6 +146,7 @@
     update: null,
     updateProgress: null,
     updateChecked: false,
+    pendingReload: false,
     dirs: null,
     folderPath: '',
     helloCwd: '',
@@ -558,6 +559,9 @@
       try { ws = new WebSocket(url); } catch { this.offline = true; this.scheduleReconnect(); return; }
       this.ws = ws;
       ws.onopen = () => {
+        // The server swapped itself after a web update: this reconnect is the new
+        // binary, so load the page it now serves instead of keeping old assets.
+        if (S.pendingReload) { location.reload(); return; }
         this.connected = true;
         if (this.path) this.send({ type: 'resume', path: this.path });
         else this.send({ type: 'new', cwd: this.cwd, args: this.flags, parkedId: this.serverId || null });
@@ -1366,12 +1370,17 @@
         case 'update_result': {
           closeModal();
           S.updating = '';
+          S.updateProgress = null;
           const layer = String(v.layer || '');
-          S.updateProgress = v.ok ? { pct: 100, step: 'done', line: '' } : S.updateProgress;
+          if (v.ok) {
+            // The update is done: drop the old "available" state before the fresh
+            // check lands, or the rail offers the same update again for a moment
+            // (or forever if the check cannot reach the network).
+            if (S.update) S.update = { ...S.update, available: false };
+            if (v.restart) S.pendingReload = true;
+          }
           renderUpdateEntry();
-          setTimeout(() => {
-            if (!S.updating) { S.updateProgress = null; renderUpdateEntry(); }
-          }, 2400);
+          renderHeader();
           if (v.ok) {
             // The updater refuses to restart while a session is open (that would kill
             // a running turn) and says so on stderr, which the bridge returns as
@@ -4956,6 +4965,9 @@
     const text = $('railUpdateText');
     const bar = $('railUpdateBar');
     btn.disabled = !!S.updating;
+    // No pending update and nothing running: no entry at all. "Check for
+    // updates" lives in the palette/settings when there is nothing to show.
+    btn.classList.toggle('hidden', !S.updating && !(u && u.available));
     btn.classList.toggle('available', !!(u && u.available));
     if (S.updating) text.textContent = p ? `${p.pct}%` : T('Updating…');
     else if (u && u.available && u.latest) text.textContent = `v${u.latest}`;
@@ -5023,7 +5035,7 @@
       <p class="muted">${T('Updates the omp engine, this repo (config, extensions, skills) and rebuilds the omp-web UI.')}</p>
       <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
       <p class="muted">${status}</p>
-      <button class="btn primary" type="button" data-update-run="all">${T('Update all')}</button>
+      ${!u || u.available ? `<button class="btn primary" type="button" data-update-run="all">${T('Update all')}</button>` : ''}
     </div>`;
   }
 
