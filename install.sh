@@ -152,8 +152,12 @@ if [ -d "$REPO_DIR/bin" ]; then
   for f in "$REPO_DIR"/bin/*; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"
-    cp "$f" "$BIN_DIR/$name"
-    chmod +x "$BIN_DIR/$name"
+    # Atomic replace: this script itself may be the running copy (the web UI
+    # launches ~/.local/bin/omp-custom-update), and truncating a script a shell
+    # is still reading makes it execute garbage. Rename keeps the old inode.
+    cp "$f" "$BIN_DIR/.$name.tmp"
+    chmod +x "$BIN_DIR/.$name.tmp"
+    mv -f "$BIN_DIR/.$name.tmp" "$BIN_DIR/$name"
     echo "installed: ~/.local/bin/$name"
   done
 fi
