@@ -2559,65 +2559,110 @@ fn check_update(tx: &UnboundedSender<Value>) {
     });
 }
 
-// Three independent layers, three different owners:
-//   custom — this repo's config/extensions/skills (VERSION stamp)
+// One update covers every layer the page owns:
+//   web    — the omp-web binary, rebuilt from the checkout
 //   engine — upstream omp itself (`omp update`)
-//   web    — the omp-web binary, rebuilt from the checkout when the installer
-//            shipped sources (the default here)
-// Keeping them apart means the web UI can never drag a custom update across an
-// engine regression, or vice versa.
+//   custom — this repo's config/extensions/skills (VERSION stamp)
+// Each step reports a percentage so the rail can show how far the run is.
+fn layer_command(step: &str) -> Command {
+    #[cfg(not(windows))]
+    match step {
+        "engine" => {
+            let mut c = Command::new("omp");
+            c.arg("update");
+            c
+        }
+        "web" => {
+            let mut c = Command::new("omp-custom-update");
+            c.args(["web", "--quiet"]);
+            c
+        }
+        _ => {
+            let mut c = Command::new("omp-custom-update");
+            c.arg("--quiet");
+            c
+        }
+    }
+    // Windows has no sh updater: the custom layer installs through install.ps1,
+    // and the web layer is a cargo build of the same checkout.
+    #[cfg(windows)]
+    match step {
+        "engine" => {
+            let mut c = Command::new("omp");
+            c.arg("update");
+            c
+        }
+        "web" => {
+            let dir = std::env::var("OMP_WEB_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| home().join("Projects/omp-custom/apps/omp-web"));
+            let mut c = Command::new("cargo");
+            c.args(["build", "--release", "--quiet"]).current_dir(dir);
+            c
+        }
+        _ => {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+            ]);
+            c
+        }
+    }
+}
+
 fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
     let layer = layer.to_string();
     let tx = tx.clone();
     tokio::task::spawn_blocking(move || {
-        #[cfg(not(windows))]
-        let out = match layer.as_str() {
-            "engine" => Command::new("omp").arg("update").output(),
-            "web" => Command::new("omp-custom-update").args(["web", "--quiet"]).output(),
-            "all" => Command::new("omp-custom-update").args(["all", "--quiet"]).output(),
-            _ => Command::new("omp-custom-update").arg("--quiet").output(),
+        let steps: &[(&str, u8, u8)] = match layer.as_str() {
+            "web" => &[("web", 4, 96)],
+            "engine" => &[("engine", 4, 96)],
+            "custom" => &[("custom", 4, 96)],
+            _ => &[("web", 4, 40), ("engine", 40, 72), ("custom", 72, 98)],
         };
-        // Windows has no sh updater: the custom layer installs through
-        // install.ps1, and the web layer is a cargo build of the same checkout.
-        #[cfg(windows)]
-        let out = {
-            let web = || {
-                let dir = std::env::var("OMP_WEB_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|_| home().join("Projects/omp-custom/apps/omp-web"));
-                Command::new("cargo")
-                    .args(["build", "--release", "--quiet"])
-                    .current_dir(dir)
-                    .output()
-            };
-            let custom = || {
-                Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-Command",
-                        "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
-                    ])
-                    .output()
-            };
-            match layer.as_str() {
-                "engine" => Command::new("omp").arg("update").output(),
-                "web" => web(),
-                "all" => web().and_then(|_| custom()),
-                _ => custom(),
+        let mut ok = true;
+        let mut detail = String::new();
+        for (step, start, end) in steps {
+            let _ = tx.send(json!({"type": "update_progress", "pct": start, "step": step}));
+            let mut cmd = layer_command(step);
+            // stdout is a full install log; only stderr carries warnings and the
+            // refusal to restart, which the page must see.
+            cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    if let Some(err) = child.stderr.take() {
+                        for line in BufReader::new(err).lines().map_while(Result::ok) {
+                            let line = line.trim().to_string();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            detail = line.chars().take(400).collect();
+                            let _ = tx.send(json!({
+                                "type": "update_progress", "pct": start, "step": step,
+                                "line": detail.clone()
+                            }));
+                        }
+                    }
+                    if !matches!(child.wait(), Ok(s) if s.success()) {
+                        ok = false;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    ok = false;
+                    detail = e.to_string();
+                    break;
+                }
             }
-        };
-        // stderr only: the updater writes warnings and refusals there, and the page
-        // needs those. Its stdout is a full install log (hundreds of "installed:"
-        // lines) that flooded the one-line toast with noise when nothing was wrong.
-        let (ok, detail) = match out {
-            Ok(o) => {
-                let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                (o.status.success(), text.chars().take(400).collect::<String>())
-            }
-            Err(e) => (false, e.to_string()),
-        };
+            let _ = tx.send(json!({"type": "update_progress", "pct": end, "step": step}));
+        }
+        if ok {
+            let _ = tx.send(json!({"type": "update_progress", "pct": 100, "step": "done"}));
+        }
         let _ = tx.send(json!({"type": "update_result", "layer": layer, "ok": ok, "detail": detail}));
     });
 }

@@ -1193,3 +1193,21 @@ body { font-size: calc(14px * var(--font-scale)); }
 
 /* the wave overhangs the composer by 9px; give the hint below room to clear it */
 .hint { margin-top: 11px; }
+
+/* ── one update entry in the rail, with its progress ───────────────────── */
+.rail-update { display: flex; flex-direction: column; gap: 6px; padding: 6px 7px 4px; }
+.rail-update-btn {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  border: 1px solid var(--border); background: var(--bg2); color: var(--text2);
+  border-radius: 7px; padding: 6px 9px; font-size: calc(11px * var(--font-scale));
+  cursor: pointer; text-align: left;
+}
+.rail-update-btn:hover { background: var(--selected); color: var(--text); }
+.rail-update-btn.available { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--text); }
+.rail-update-btn:disabled { opacity: .65; cursor: default; }
+.rail-update-track { height: 4px; border-radius: 99px; background: var(--bg3); overflow: hidden; }
+.rail-update-track i { display: block; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--info)); transition: width .35s ease; }
+.rail-update-note { color: var(--dim); font-size: calc(10px * var(--font-scale)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.update-all { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.update-all p { margin: 0; }
+.update-facts { display: flex; gap: 12px; flex-wrap: wrap; font-family: var(--mono); font-size: calc(10px * var(--font-scale)); }

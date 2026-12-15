@@ -144,6 +144,7 @@
     modelRefreshId: '',
     modelRefreshTimer: 0,
     update: null,
+    updateProgress: null,
     updateChecked: false,
     dirs: null,
     folderPath: '',
@@ -1347,13 +1348,30 @@
         case 'update':
           S.update = v;
           renderHeader();
+          renderUpdateEntry();
           if (v.available) ghost(T('Update available: v{0}', {0: v.latest}));
           if (S.modalKind === 'update') renderUpdateModal();
+          break;
+        case 'update_progress':
+          // The run reports its position from the server; the rail owns the bar.
+          S.updating = 'all';
+          S.updateProgress = {
+            pct: Math.max(0, Math.min(100, Number(v.pct) || 0)),
+            step: String(v.step || ''),
+            line: String(v.line || ''),
+          };
+          renderUpdateEntry();
+          renderHeader();
           break;
         case 'update_result': {
           closeModal();
           S.updating = '';
           const layer = String(v.layer || '');
+          S.updateProgress = v.ok ? { pct: 100, step: 'done', line: '' } : S.updateProgress;
+          renderUpdateEntry();
+          setTimeout(() => {
+            if (!S.updating) { S.updateProgress = null; renderUpdateEntry(); }
+          }, 2400);
           if (v.ok) {
             // The updater refuses to restart while a session is open (that would kill
             // a running turn) and says so on stderr, which the bridge returns as
@@ -1969,7 +1987,7 @@
     // An update runs for a minute (custom) with no other sign of life; keep the
     // badge on screen saying so until update_result lands.
     $('updateBadge').classList.toggle('hidden', !S.updating && !(S.update && S.update.available));
-    if (S.updating) $('updateText').textContent = T('Updating…');
+    if (S.updating) $('updateText').textContent = S.updateProgress ? `${S.updateProgress.pct}%` : T('Updating…');
     else if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
     $('factCwd').textContent = basename(t.cwd);
     $('factCwd').title = t.cwd || '';
@@ -4922,6 +4940,37 @@
     ghost(T('Checking for updates…'));
   }
 
+  const UPDATE_STEP = {
+    web: 'Updating the web UI…',
+    engine: 'Updating the omp engine…',
+    custom: 'Installing omp-custom…',
+    done: 'Update complete',
+  };
+
+  // The rail owns the single entry: one label, one progress bar, one note.
+  function renderUpdateEntry() {
+    const btn = $('railUpdateBtn');
+    if (!btn) return;
+    const u = S.update;
+    const p = S.updateProgress;
+    const text = $('railUpdateText');
+    const bar = $('railUpdateBar');
+    btn.disabled = !!S.updating;
+    btn.classList.toggle('available', !!(u && u.available));
+    if (S.updating) text.textContent = p ? `${p.pct}%` : T('Updating…');
+    else if (u && u.available && u.latest) text.textContent = `v${u.latest}`;
+    else text.textContent = T('Update');
+    const active = !!(S.updating || p);
+    bar.classList.toggle('hidden', !active);
+    if (p) {
+      $('railUpdateFill').style.width = `${p.pct}%`;
+      bar.setAttribute('aria-valuenow', String(p.pct));
+    }
+    const note = $('railUpdateNote');
+    note.textContent = p && p.line ? p.line : (p ? T(UPDATE_STEP[p.step] || 'Updating…') : '');
+    note.classList.toggle('hidden', !active || !note.textContent);
+  }
+
   function openUpdateModal() {
     S.modalKind = 'update';
     S.update = S.update || null;
@@ -4934,39 +4983,48 @@
       onMount: () => {
         $('updateClose').onclick = closeModal;
         $('updateCheck').onclick = () => { checkUpdates(); setTimeout(renderUpdateModal, 600); };
-        for (const b of document.querySelectorAll('#modalRoot [data-update-run]')) {
-          b.onclick = () => runUpdateLayer(b.dataset.updateRun, b.dataset.updateLabel);
-        }
+        const run = document.querySelector('#modalRoot [data-update-run]');
+        if (run) run.onclick = runFullUpdate;
       },
     });
   }
 
-  function runUpdateLayer(layer, label) {
-    if (!confirm(T('Run the {0} update now?', { 0: label }))) return;
+  function runFullUpdate() {
     const t = activeTab() || S.tabs[0];
-    const sent = t ? t.send({ type: 'update_run', layer }) : false;
+    if (!t) { ghost(T('Connection lost')); return; }
     closeModal();
-    S.updating = sent === false ? '' : layer;
+    S.updating = 'all';
+    S.updateProgress = { pct: 0, step: 'web', line: '' };
+    renderUpdateEntry();
     renderHeader();
-    ghost(sent === false ? T('Connection lost') : T('Updating…'));
+    ghost(T('Updating…'));
+    if (t.send({ type: 'update_run', layer: 'all' }) === false) {
+      S.updating = '';
+      S.updateProgress = null;
+      renderUpdateEntry();
+      renderHeader();
+      ghost(T('Connection lost'));
+    }
   }
 
-  // Each layer is listed on its own line: they are updated independently, and a
-  // web rebuild restarts this server while custom/engine wait for the next start.
+  // One card: what the update covers, the versions it starts from, one button.
   function renderUpdateBody() {
     const u = S.update;
-    if (!u) return `<p class="muted">${T('Not checked yet.')}</p>`;
-    // The row always lists the layer; the action appears only when that layer
-    // has something newer, so "check" never offers a pointless update.
-    const row = (name, state, layer, label, showAction) => `<div class="update-row" data-update-layer="${esc(layer)}"><div class="grow"><strong>${esc(name)}</strong><div class="muted">${state}</div></div>${showAction ? `<button class="btn" type="button" data-update-run="${esc(layer)}" data-update-label="${esc(label)}">${T('Update')}</button>` : ''}</div>`;
-    const custom = u.available
-      ? T('A new version is available: {0}', { 0: `${u.current || '—'} → ${u.latest}` })
-      : T('You are on the latest version ({0}).', { 0: u.current || '—' });
-    return [
-      row(T('omp-custom'), custom, 'custom', T('omp-custom'), !!u.available),
-      row(T('Web UI'), T('Rebuilds the omp-web binary and restarts it'), 'web', T('Web UI'), true),
-      row(T('omp engine'), u.engine ? T('Installed {0}', { 0: u.engine }) : T('Not found'), 'engine', T('omp engine'), true),
-    ].join('');
+    const current = (u && u.current) || '—';
+    const latest = (u && u.latest) || '';
+    const engine = (u && u.engine) || T('not installed');
+    const status = !u
+      ? T('Not checked yet.')
+      : u.available
+        ? T('A new version is available: {0}', { 0: `${current} → ${latest}` })
+        : T('You are on the latest version ({0}).', { 0: current });
+    return `<div class="update-all">
+      <strong>${T('Update everything')}</strong>
+      <p class="muted">${T('Updates the omp engine, this repo (config, extensions, skills) and rebuilds the omp-web UI.')}</p>
+      <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
+      <p class="muted">${status}</p>
+      <button class="btn primary" type="button" data-update-run="all">${T('Update all')}</button>
+    </div>`;
   }
 
   function renderUpdateModal() {
@@ -5620,6 +5678,8 @@
   $('modelBtn').addEventListener('click', openModelPicker);
   $('effortBtn').addEventListener('click', openEffortPicker);
   $('updateBadge').addEventListener('click', openUpdateModal);
+  $('railUpdateBtn').addEventListener('click', openUpdateModal);
+  renderUpdateEntry();
   $('send').addEventListener('click', () => sendPrompt(false));
   $('stop').addEventListener('click', abortTurn);
   $('search').addEventListener('input', () => { S.search = $('search').value; renderSessions(); });

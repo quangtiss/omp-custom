@@ -30,6 +30,11 @@
       <input id="search" type="search" placeholder="Search sessions" data-i18n-placeholder="Search sessions" autocomplete="off" aria-label="Search sessions" data-i18n-aria="Search sessions">
     </label>
     <div class="rail-scroll" id="sessionList"></div>
+    <div class="rail-update">
+      <button class="rail-update-btn" id="railUpdateBtn" type="button" title="Update omp-custom, omp-web and the omp engine" data-i18n-title="Update omp-custom, omp-web and the omp engine"><span data-icon="refresh"></span><span id="railUpdateText" data-i18n="Update">Update</span></button>
+      <div class="rail-update-track hidden" id="railUpdateBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-i18n-aria="Update progress"><i id="railUpdateFill"></i></div>
+      <div class="rail-update-note hidden" id="railUpdateNote"></div>
+    </div>
     <button class="conn" id="conn" type="button" title="Connection status">
       <span class="dot" id="connDot"></span><span id="connText">connecting</span>
     </button>

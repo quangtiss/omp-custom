@@ -123,7 +123,11 @@ update_web() {
     # it. So a restart waits: build now, restart after the turns finish (the next
     # `omp-web restart`, or the button again when idle). `--no-restart` stays for
     # callers that manage this themselves.
-    busy_count=$(pgrep -fl 'omp --mode rpc' 2>/dev/null | wc -l | tr -d ' ')
+    # pgrep misses these children on macOS (it returns 0 while `ps` shows them),
+    # and a false zero restarts the server under a live turn — killing the chat.
+    # `ps -axo` is the reliable check.
+    busy_count=$(ps -axo command | grep -c '[o]mp --mode rpc' 2>/dev/null || true)
+    busy_count=${busy_count:-0}
     if [ "${busy_count:-0}" != 0 ]; then
       # `err` rather than `say`: the web UI calls with --quiet, and this reason has
       # to reach it, or the page reports a restart that never happened.

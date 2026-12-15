@@ -1080,17 +1080,34 @@ const check = (name, ok, detail) => {
 
     fs.rmSync(attachRoot, { recursive: true, force: true });
 
-    // Updates are three independent layers, each with its own action.
-    await page.evaluate(() => document.getElementById('updateBadge').click());
-    await page.waitForSelector('#modalRoot [data-update-run]', { timeout: 8000 });
+    // One update entry: what it covers, one action, and a rail progress bar.
+    await page.evaluate(() => document.getElementById('railUpdateBtn').click());
+    await page.waitForSelector('#modalRoot [data-update-run="all"]', { timeout: 8000 });
     const updateRows = await page.evaluate(() => ({
       title: document.querySelector('#modalRoot h2')?.textContent,
-      layers: [...document.querySelectorAll('#modalRoot [data-update-layer]')].map((b) => b.dataset.updateLayer),
+      layers: document.querySelectorAll('#modalRoot [data-update-layer]').length,
+      covers: /engine/i.test(document.querySelector('#modalRoot .update-all')?.textContent || ''),
     }));
-    check('the update dialog lists custom, web and engine separately',
-      updateRows.title === 'Cập nhật' && ['custom', 'web', 'engine'].every((l) => updateRows.layers.includes(l)),
+    check('the update dialog is one entry covering every layer',
+      updateRows.title === 'Cập nhật' && updateRows.layers === 0 && updateRows.covers,
       JSON.stringify(updateRows));
-    await page.keyboard.press('Escape');
+    await page.evaluate(() => document.querySelector('#modalRoot [data-update-run="all"]').click());
+    const sawProgress = await page.waitForFunction(
+      () => {
+        const bar = document.getElementById('railUpdateBar');
+        const fill = document.getElementById('railUpdateFill');
+        return bar && !bar.classList.contains('hidden') && parseInt(fill.style.width, 10) > 0;
+      },
+      null,
+      { timeout: 4000 },
+    ).then(() => true).catch(() => false);
+    const progressUi = await page.evaluate(() => ({
+      pct: document.getElementById('railUpdateFill').style.width,
+      bar: document.getElementById('railUpdateBar').getAttribute('aria-valuenow'),
+      note: document.getElementById('railUpdateNote').textContent,
+    }));
+    check('the rail shows update progress', sawProgress && parseInt(progressUi.bar, 10) > 0, JSON.stringify(progressUi));
+    await page.waitForTimeout(1400);
 
     await page.evaluate(() => document.getElementById('newBtn').click());
     await page.waitForTimeout(400);
