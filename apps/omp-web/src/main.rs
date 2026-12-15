@@ -23,10 +23,62 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
+fn state_dir() -> PathBuf {
+    std::env::var("OMP_WEB_STATE_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share/omp-web"))
+}
+
+// Open turns across every connection of this server, mirrored to a marker file
+// so `omp-custom-update web` can tell a running turn from an idle chat child
+// (every open page holds an idle `omp --mode rpc` child, so `ps` counted them
+// all and never restarted). The marker holds the server pid; a stale one from a
+// killed server is removed at startup and ignored by the script when the pid is
+// gone.
+struct Turns {
+    n: Mutex<usize>,
+    marker: PathBuf,
+}
+impl Turns {
+    fn open(&self) {
+        let mut n = self.n.lock().unwrap();
+        *n += 1;
+        if *n == 1 {
+            let _ = std::fs::write(&self.marker, std::process::id().to_string());
+        }
+    }
+    fn close(&self) {
+        let mut n = self.n.lock().unwrap();
+        if *n == 0 {
+            return;
+        }
+        *n -= 1;
+        if *n == 0 {
+            let _ = std::fs::remove_file(&self.marker);
+        }
+    }
+    fn any(&self) -> bool {
+        *self.n.lock().unwrap() > 0
+    }
+}
+
+fn set_turn(guard: &Mutex<bool>, turns: &Turns, open: bool) {
+    let mut g = guard.lock().unwrap();
+    if *g == open {
+        return;
+    }
+    *g = open;
+    if open { turns.open() } else { turns.close() }
+}
+
 #[derive(Clone)]
 struct App {
     token: Arc<String>,
+    port: u16,
     cwd: Arc<String>,
+    turns: Arc<Turns>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
     // A running turn must survive a page reload: on socket close the session is
     // parked here (child still alive, events buffered) and reattached on resume.
@@ -70,9 +122,16 @@ async fn main() {
         i += 1;
     }
     let token = resolve_token();
+    let turns = Arc::new(Turns {
+        n: Mutex::new(0),
+        marker: state_dir().join(format!("{port}.busy")),
+    });
+    let _ = std::fs::remove_file(&turns.marker);
     let app = App {
         token: Arc::new(token.clone()),
+        port,
         cwd: Arc::new(cwd),
+        turns,
         owners: Arc::new(Mutex::new(HashMap::new())),
         parked: Arc::new(Mutex::new(HashMap::new())),
         meta: Arc::new(Mutex::new(HashMap::new())),
@@ -288,7 +347,7 @@ async fn handle_socket(socket: WebSocket, app: App) {
                     }
                     if let Some(s) = session.as_mut() {
                         if sid == Some(s.id) {
-                            process_child_event(s, v, &tx);
+                            process_child_event(s, v, &tx, &app.turns);
                         }
                     }
                     continue;
@@ -365,7 +424,7 @@ async fn handle_command(
                         .collect()
                 })
                 .unwrap_or_default();
-            match spawn_session(cwd, None, None, &extra, tx.clone(), app.owners.clone(), conn) {
+            match spawn_session(cwd, None, None, &extra, tx.clone(), app.owners.clone(), conn, app.turns.clone()) {
                 Ok(s) => {
                     let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd, "sid": s.id}));
                     *session = Some(s);
@@ -497,7 +556,7 @@ async fn handle_command(
                 "title": title,
             }));
             *session = None;
-            match spawn_session(&cwd, Some(path), None, &[], tx.clone(), app.owners.clone(), conn) {
+            match spawn_session(&cwd, Some(path), None, &[], tx.clone(), app.owners.clone(), conn, app.turns.clone()) {
                 Ok(mut s) => {
                     s.path = Some(path.into());
                     s.title = title.clone();
@@ -554,9 +613,12 @@ async fn handle_command(
                     _ => "followUp",
                 });
             }
-            s.rpc(msg);
+            // Open the turn before sending: a prompt that fails or runs locally
+            // answers almost at once, and a reader that closes the turn first
+            // would leave the count open forever.
             s.busy = true;
-            *s.turn_open.lock().unwrap() = true;
+            set_turn(&s.turn_open, &app.turns, true);
+            s.rpc(msg);
             let _ = tx.send(json!({"type": "prompt_sent"}));
         }
         "abort" => {
@@ -783,7 +845,7 @@ async fn handle_command(
             }
         }
         "update_check" => check_update(tx),
-        "update_run" => run_update(v["layer"].as_str().unwrap_or_default(), tx),
+        "update_run" => run_update(v["layer"].as_str().unwrap_or_default(), app.port, app.turns.clone(), tx),
         _ => {}
     }
 }
@@ -1024,6 +1086,7 @@ fn spawn_session(
     tx: UnboundedSender<Value>,
     owners: Arc<Mutex<HashMap<String, u64>>>,
     conn: u64,
+    turns: Arc<Turns>,
 ) -> Result<Session, String> {
     let bin = omp_bin();
     let mut cmd = Command::new(&bin);
@@ -1087,7 +1150,7 @@ fn spawn_session(
                 continue;
             };
             if v["type"] == "prompt_result" {
-                *turn_open2.lock().unwrap() = false;
+                set_turn(&turn_open2, &turns, false);
             }
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("__session_event".into(), json!(true));
@@ -1095,6 +1158,8 @@ fn spawn_session(
             }
             deliver(&sink2, &buffer2, v);
         }
+        // Child exited on its own or was reaped while parked: its turn is over.
+        set_turn(&turn_open2, &turns, false);
         let eof = json!({"type": "__eof", "__session_event": true, "__sid": id});
         deliver(&sink2, &buffer2, eof);
     });
@@ -1147,11 +1212,11 @@ fn deliver(sink: &Arc<Mutex<Option<UnboundedSender<Value>>>>, buffer: &Arc<Mutex
 
 // ── event pump ────────────────────────────────────────────────────────
 // Kept as a separate function so the socket loop only dispatches events.
-fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Value>) {
+fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Value>, turns: &Turns) {
     if v["type"] == "__eof" {
         session.ended = true;
         session.busy = false;
-        *session.turn_open.lock().unwrap() = false;
+        set_turn(&session.turn_open, turns, false);
         // Give the stderr reader a beat to drain before the page asks why.
         std::thread::sleep(Duration::from_millis(60));
         let raw = session.exit_reason.lock().unwrap().clone();
@@ -1238,7 +1303,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         "response" if v["command"] == "prompt" => {
             if v["success"] != true {
                 session.busy = false;
-                *session.turn_open.lock().unwrap() = false;
+                set_turn(&session.turn_open, turns, false);
                 let _ = tx.send(json!({
                     "type": "prompt_failed",
                     "message": v["error"].as_str().unwrap_or("prompt failed"),
@@ -1246,7 +1311,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 session.request_state();
             } else if v["data"]["agentInvoked"] == false {
                 session.busy = false;
-                *session.turn_open.lock().unwrap() = false;
+                set_turn(&session.turn_open, turns, false);
                 let _ = tx.send(json!({"type": "prompt_local"}));
                 session.request_state();
             }
@@ -1272,14 +1337,14 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         "prompt_result" => {
             if v["sessionSettled"] != false {
                 session.busy = false;
-                *session.turn_open.lock().unwrap() = false;
+                set_turn(&session.turn_open, turns, false);
             }
             let _ = tx.send(v.clone());
             session.request_state();
         }
         "session_settled" => {
             session.busy = false;
-            *session.turn_open.lock().unwrap() = false;
+            set_turn(&session.turn_open, turns, false);
             let _ = tx.send(v.clone());
             session.request_state();
         }
@@ -2573,8 +2638,11 @@ fn layer_command(step: &str) -> Command {
             c
         }
         "web" => {
+            // The bridge restarts the server itself once no turn is running: a
+            // restart from this child would `omp-web stop` its own parent, and
+            // the stop kills every child of the server, this updater included.
             let mut c = Command::new("omp-custom-update");
-            c.args(["web", "--quiet"]);
+            c.args(["web", "--quiet", "--no-restart"]);
             c
         }
         _ => {
@@ -2614,7 +2682,7 @@ fn layer_command(step: &str) -> Command {
     }
 }
 
-fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
+fn run_update(layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<Value>) {
     let layer = layer.to_string();
     let tx = tx.clone();
     tokio::task::spawn_blocking(move || {
@@ -2626,7 +2694,12 @@ fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
         };
         let mut ok = true;
         let mut detail = String::new();
+        let mut built_web = false;
         for (step, start, end) in steps {
+            detail.clear();
+            if *step == "web" {
+                built_web = true;
+            }
             let _ = tx.send(json!({"type": "update_progress", "pct": start, "step": step}));
             let mut cmd = layer_command(step);
             // stdout is a full install log; only stderr carries warnings and the
@@ -2660,11 +2733,47 @@ fn run_update(layer: &str, tx: &UnboundedSender<Value>) {
             }
             let _ = tx.send(json!({"type": "update_progress", "pct": end, "step": step}));
         }
+        let mut restart = false;
+        if ok && built_web {
+            if turns.any() {
+                detail = "Có phiên omp đang chạy — không khởi động lại để không dừng lượt đang chạy. Bản mới có hiệu lực ở lần khởi động lại kế tiếp: omp-web restart".into();
+            } else {
+                #[cfg(not(windows))]
+                {
+                    restart = true;
+                }
+            }
+        }
         if ok {
             let _ = tx.send(json!({"type": "update_progress", "pct": 100, "step": "done"}));
         }
-        let _ = tx.send(json!({"type": "update_result", "layer": layer, "ok": ok, "detail": detail}));
+        let _ = tx.send(json!({
+            "type": "update_result", "layer": layer, "ok": ok, "detail": detail, "restart": restart
+        }));
+        // Answer first, then swap the process: stop/start runs after a beat so
+        // the page receives update_result and knows to reload on reconnect.
+        #[cfg(not(windows))]
+        if restart {
+            spawn_restart(port);
+        }
+        #[cfg(windows)]
+        let _ = (port, restart);
     });
+}
+
+// Detached so `omp-web stop` (which kills every child of this server) cannot
+// take the restarter down with the process it is replacing.
+#[cfg(not(windows))]
+fn spawn_restart(port: u16) {
+    let state_file = state_dir().join(format!("{port}.state"));
+    let cmd = format!(
+        "(sleep 1; W=$(command -v omp-web || echo \"$HOME/.local/bin/omp-web\"); \
+         cwd=$(sed -n 's/^cwd=//p' '{}' 2>/dev/null | head -n 1); \
+         \"$W\" stop {port} >/dev/null 2>&1; \
+         \"$W\" start --port {port} --cwd \"${{cwd:-$HOME}}\" --no-open >/dev/null 2>&1) >/dev/null 2>&1 &",
+        state_file.display()
+    );
+    let _ = Command::new("sh").arg("-c").arg(cmd).spawn();
 }
 
 fn omp_bin() -> String {
@@ -2763,6 +2872,23 @@ fn open_browser(url: &str) {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn turns_marker_follows_open_turns() {
+        let marker = std::env::temp_dir().join(format!("omp-web-turns-{}.busy", std::process::id()));
+        let turns = Turns { n: Mutex::new(0), marker: marker.clone() };
+        let flag = Mutex::new(false);
+        assert!(!turns.any());
+        set_turn(&flag, &turns, true);
+        set_turn(&flag, &turns, true); // idempotent: one turn, one count
+        assert!(turns.any());
+        assert!(marker.exists());
+        set_turn(&flag, &turns, false);
+        set_turn(&flag, &turns, false);
+        assert!(!turns.any());
+        assert!(!marker.exists());
+        let _ = std::fs::remove_file(&marker);
+    }
 
     #[test]
     fn history_rebuilds_text_thinking_and_tool_results() {
