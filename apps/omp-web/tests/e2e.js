@@ -1226,12 +1226,17 @@ const check = (name, ok, detail) => {
       if (!root) return null;
       const kids = [...root.children];
       const cards = kids.map((k, i) => ({ k, i })).filter(({ k }) => k.classList.contains('plan-card'))
-        .map(({ k, i }) => ({
-          idx: i,
-          prevIsUser: !!k.previousElementSibling?.classList.contains('user'),
-          done: k.querySelectorAll('.plan-task.done').length,
-          active: k.querySelectorAll('.plan-task.active').length,
-        }));
+        .map(({ k, i }) => {
+          let sib = k.nextElementSibling;
+          while (sib && (sib.id === 'turnSpacer' || sib.classList.contains('turn-status'))) sib = sib.nextElementSibling;
+          return {
+            idx: i,
+            prevIsUser: !!k.previousElementSibling?.classList.contains('user'),
+            atBottom: !sib || sib.classList.contains('user'),
+            done: k.querySelectorAll('.plan-task.done').length,
+            active: k.querySelectorAll('.plan-task.active').length,
+          };
+        });
       return { cards, users: kids.filter((k) => k.classList.contains('user')).length };
     });
     await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
@@ -1240,10 +1245,11 @@ const check = (name, ok, detail) => {
     await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
     await page.waitForTimeout(600);
     const placedLive = await placement();
-    // Turn 1 keeps its own finished card; turn 2 gets a new one under its prompt.
-    check('each turn keeps its own plan card',
+    // Each turn keeps its own card at the bottom of that turn, after its working
+    // rows / answer (not directly under the prompt).
+    check('each turn keeps its own plan card at the turn bottom',
       !!placedLive && placedLive.cards.length === 2
-        && placedLive.cards.every((c) => c.prevIsUser)
+        && placedLive.cards.every((c) => c.atBottom && !c.prevIsUser)
         && placedLive.cards[0].done === 2 && placedLive.cards[1].done === 3,
       JSON.stringify(placedLive));
     await page.reload();
@@ -1275,24 +1281,23 @@ const check = (name, ok, detail) => {
     check('the diff is split per file', diffFiles.n > 0 && diffFiles.name === 'a.txt', JSON.stringify(diffFiles));
     await page.click('.side-tab[data-side="session"]');
 
-    // An unfinished plan continues into the next turn; the finished ones do not.
+    // A turn that writes no todo of its own gets no carried plan card.
     await page.fill('#input', '/carry');
     await page.click('#send');
     await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
     await page.waitForTimeout(500);
     const carried = await placement();
-    check('an unfinished plan continues into the next turn',
-      !!carried && carried.cards.length === 3 && carried.cards[2].prevIsUser
-        && carried.cards[2].done === 3 && carried.cards[2].active === 1,
+    check('a turn without its own plan gets no plan card',
+      !!carried && carried.cards.length === 2 && carried.users === 3
+        && carried.cards.every((c) => c.atBottom && !c.prevIsUser),
       JSON.stringify(carried));
     await page.reload();
     await page.waitForSelector('#input', { timeout: 15000 });
-    await page.waitForFunction(() => document.querySelectorAll('.plan-card').length === 3, null, { timeout: 15000 }).catch(() => {});
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(1200);
     const carriedReload = await placement();
-    check('a reload keeps the carried plan in the same turn',
-      !!carriedReload && carriedReload.cards.length === 3
-        && carriedReload.cards.every((c, i) => c.prevIsUser
+    check('a reload keeps plans only in the turns that produced them',
+      !!carriedReload && carriedReload.cards.length === 2
+        && carriedReload.cards.every((c, i) => c.atBottom
           && c.done === carried.cards[i].done && c.active === carried.cards[i].active),
       JSON.stringify({ carried, carriedReload }));
 
@@ -1502,9 +1507,9 @@ const check = (name, ok, detail) => {
     check('a pasted link opens that chat',
       linked.hash === link1.hash && linked.users === link1.users, JSON.stringify({ link1, linked }));
 
-    check('a reload rebuilds one plan card per turn in the same place',
+    check('a reload rebuilds one plan card per turn at the same turn bottom',
       !!placedReload && placedReload.cards.length === placedLive.cards.length
-        && placedReload.cards.every((c, i) => c.prevIsUser
+        && placedReload.cards.every((c, i) => c.atBottom && !c.prevIsUser
           && c.done === placedLive.cards[i].done && c.active === placedLive.cards[i].active),
       JSON.stringify({ placedLive, placedReload }));
 

@@ -643,16 +643,21 @@
     addMsg(m) {
       m._el = null;
       m._live = true;
+      if (m.role === 'user') this.resetTurnCards();
       this.msgs.push(m);
+      // A plan card lives at the bottom of its turn: whenever this turn gains new
+      // content, the turn's plan moves to the end of the array too, so a re-render
+      // and the live DOM show the same order.
+      if (this.turnPlan && this.turnPlan !== m && m.role !== 'user' && m.role !== 'plan') {
+        const pi = this.msgs.indexOf(this.turnPlan);
+        if (pi >= 0 && pi < this.msgs.length - 1) {
+          this.msgs.splice(pi, 1);
+          this.msgs.push(this.turnPlan);
+        }
+      }
       if (this === activeTab()) {
         ensureStream();
-        // A new prompt starts a fresh run: new cards, nothing pinned, no fold choice.
-        if (m.role === 'user') this.resetTurnCards();
         appendMsgEl(m);
-        if (m.role === 'user' && this._planCarry) {
-          this.showPlan(this._planCarry, true);
-          this._planCarry = null;
-        }
         updatePending();
         this.follow(false);
       }
@@ -660,14 +665,9 @@
     }
 
     resetTurnCards() {
-      // A finished plan stays with its turn. An unfinished one continues into the
-      // new turn, because that is the plan still being worked on.
-      const prev = [...this.msgs].reverse().find((x) => x.role === 'plan');
-      this._planCarry = prev && (prev.phases || []).some((ph) => (ph.tasks || [])
-        .some((t) => t.status !== 'completed' && t.status !== 'abandoned')) ? prev.phases : null;
-      // Settle the previous turn's cards here as well: a steered continuation keeps
-      // the tab busy, so the idle tick that normally folds them never runs and the
-      // old card keeps a live-looking "working" header (and stays unfolded).
+      // Plan cards belong to the turn that produced them: the previous turn keeps
+      // its card, and a new prompt starts with no card until the engine reports a
+      // todo change during this turn.
       foldTurn(this);
       this.turnPlan = null;
       this.turnPlanSig = '';
@@ -680,60 +680,11 @@
       this._turnElapsed = 0;
     }
 
-    placePlan(m, prev) {
-      const inner = streamEl;
-      if (!inner || !m._el) return;
-      let anchor = prev && prev._el;
-      if (!anchor) {
-        if (this._activityBox && this._activityBox.isConnected) anchor = this._activityBox;
-        else anchor = this.turnUser?._el;
-      }
-      if (anchor && anchor.parentElement === inner) {
-        inner.insertBefore(m._el, anchor.nextSibling);
-      }
-      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!reduce && m._el.isConnected) {
-        const h = m._el.offsetHeight;
-        if (h > 0) {
-          clearTimeout(m._el._revealTimer);
-          m._el.style.overflow = 'hidden';
-          m._el.style.height = '0px';
-          m._el.style.transition = 'none';
-          void m._el.offsetHeight;
-          m._el.style.transition = 'height .22s cubic-bezier(.2,.7,.2,1)';
-          m._el.style.height = `${h}px`;
-          m._el._revealTimer = setTimeout(() => {
-            m._el.style.overflow = '';
-            m._el.style.height = '';
-            m._el.style.transition = '';
-          }, 240);
-        }
-      }
-    }
-
-    addPlanMsg(phases) {
-      const userIdx = this.turnUser ? this.msgs.lastIndexOf(this.turnUser) : -1;
-      let idx = -1;
-      for (let i = this.msgs.length - 1; i > userIdx; i -= 1) {
-        if (this.msgs[i].role === 'plan') { idx = i + 1; break; }
-      }
-      if (idx < 0) idx = userIdx >= 0 ? userIdx + 1 : this.msgs.length;
-      const m = { role: 'plan', phases, open: true, _el: null };
-      this.msgs.splice(idx, 0, m);
-      if (this === activeTab()) {
-        ensureStream();
-        appendMsgEl(m);
-        updatePending();
-        this.follow(false);
-      }
-      return m;
-    }
-
-    // One plan card per turn, directly under that turn's prompt. The engine keeps
-    // reporting the same `todoPhases` across prompts, so a new turn only gets a
-    // card when the plan actually changed there; a finished turn keeps its own.
-    // History rebuilds these from the `todo` tool rows, so a reload matches.
-    showPlan(phases, carry = false) {
+    // One plan card per turn, at the bottom of the turn (under its working rows
+    // and output). The engine keeps reporting the same todoPhases across prompts,
+    // so a new turn only gets a card when the plan actually changed in it; a turn
+    // with no todo activity gets none. History rebuilds these per turn too.
+    showPlan(phases) {
       const same = (m) => JSON.stringify(m.phases) === JSON.stringify(phases);
       const sig = planStruct(phases);
       let lastUser = -1;
@@ -745,30 +696,16 @@
         if (this.msgs[i].role === 'plan') { m = this.msgs[i]; break; }
       }
       if (!m) {
-        // Unchanged since the previous turn: that turn's card is the same plan and
-        // this prompt did not write a new one. A carried plan is the exception: the
-        // previous turn left it unfinished, so this turn shows it too.
         const prev = [...this.msgs].reverse().find((x) => x.role === 'plan');
-        if (!carry && prev && same(prev)) {
-          this.turnPlan = prev;
-          this.turnPlanSig = sig;
-          return prev;
-        }
+        if (prev && same(prev)) return prev;
         m = { role: 'plan', phases, open: true, _el: null };
-        this.msgs.splice(lastUser + 1, 0, m);
+        this.msgs.push(m);
         this.turnPlan = m;
         this.turnPlanSig = sig;
         if (this === activeTab()) {
           ensureStream();
-          // `appendMsgEl` treats a plan as "the run ended" and drops the live
-          // activity box; restoring it keeps the rows and the live clock on one
-          // card instead of leaving the new card empty under the "working" bar.
-          const liveBox = this._activityBox;
           appendMsgEl(m);
-          this._activityBox = liveBox;
-          if (lastUser >= 0 && this.msgs[lastUser]._el) this.msgs[lastUser]._el.after(m._el);
           updatePending();
-          paintMsg(m);
           this.follow(false);
         }
         return m;
@@ -2368,6 +2305,8 @@
     t._lastActivityEl = null;
     if (t.msgStart == null) t.msgStart = Math.max(0, t.msgs.length - INITIAL_HISTORY);
     t.msgStart = Math.max(0, Math.min(t.msgStart, t.msgs.length));
+    t.turnPlan = null;
+    t.turnPlanSig = '';
     if (t.msgStart > 0) {
       const more = document.createElement('button');
       more.type = 'button';
@@ -2454,8 +2393,11 @@
       setDetailsOpen(box, open);
     });
     // A replayed turn renders its status line before the card exists; adopt it.
+    const planEl = t && t.turnPlan && t.turnPlan._el && t.turnPlan._el.isConnected
+      && t.turnPlan._el.parentElement === root ? t.turnPlan._el : null;
     const prev = at ? at.previousElementSibling : root.lastElementChild;
-    if (at) root.insertBefore(box, at);
+    if (planEl) root.insertBefore(box, planEl);
+    else if (at) root.insertBefore(box, at);
     else root.appendChild(box);
     if (prev && prev.classList.contains('turn-status')) {
       head.appendChild(prev);
@@ -2553,17 +2495,24 @@
       // Keep the newest row in view unless the reader scrolled this card up.
       stickCard(body);
       if (t) t._lastActivityEl = el;
-    } else {
-      // An answer or a plan ends the current run.
-      if (t) t._activityBox = null;
+    } else if (m.role === 'plan') {
+      // The plan card sits at the bottom of its turn: after the working cards and
+      // the answer, right before the pinned spacer.
       if (inFlow) root.insertBefore(el, spacer);
       else root.appendChild(el);
-      if (t && m.role === 'user') t._turnUserEl = el;
-      // A replayed plan belongs directly under its prompt, above the turn's status
-      // chip; appending leaves it after the chip and reorders the turn vs live.
-      if (t && m.role === 'plan' && t._turnUserEl && t._turnUserEl.isConnected
-        && t._turnUserEl.parentElement === el.parentElement) {
-        t._turnUserEl.after(el);
+      if (t) t.turnPlan = m;
+    } else {
+      // An answer ends the current run, but the turn's plan card stays at the
+      // bottom: insert the answer above it.
+      if (t) t._activityBox = null;
+      const planEl = t && m.role !== 'user' && t.turnPlan && t.turnPlan._el
+        && t.turnPlan._el.isConnected && t.turnPlan._el.parentElement === root ? t.turnPlan._el : null;
+      if (planEl) root.insertBefore(el, planEl);
+      else if (inFlow) root.insertBefore(el, spacer);
+      else root.appendChild(el);
+      if (t && m.role === 'user') {
+        t._turnUserEl = el;
+        t.turnPlan = null;
       }
     }
     // A user row starts a turn: its duration is the turn's, used by every card that

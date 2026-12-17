@@ -2303,25 +2303,10 @@ fn todo_phases(text: &str) -> Vec<Value> {
         .collect()
 }
 
-// One plan card per turn, right under that turn's prompt: the last snapshot the
-// turn wrote, so a reload draws exactly what the live page drew. A turn that wrote
-// no plan inherits the previous one only while it is unfinished — a finished plan
-// stays with the turn that finished it.
-fn plan_open(p: &Value) -> bool {
-    p["phases"]
-        .as_array()
-        .map(|phases| {
-            phases.iter().any(|ph| {
-                ph["tasks"].as_array().map_or(false, |tasks| {
-                    tasks.iter().any(|t| {
-                        !matches!(t["status"].as_str().unwrap_or_default(), "completed" | "abandoned")
-                    })
-                })
-            })
-        })
-        .unwrap_or(false)
-}
-
+// One plan card per turn, at the bottom of that turn (after its working/output):
+// the last snapshot the turn wrote, so a reload draws exactly what the live page
+// drew. A turn that wrote no plan gets none — plan cards stay with their turn
+// instead of one plan being inherited across the whole chat.
 fn plans_per_turn(out: &mut Vec<Value>) {
     for row in out.iter_mut() {
         if row["role"] == "tool" && row["name"] == "todo" {
@@ -2334,8 +2319,7 @@ fn plans_per_turn(out: &mut Vec<Value>) {
     let rows = std::mem::take(out);
     let mut kept: Vec<Value> = Vec::with_capacity(rows.len());
     let mut turn: Vec<Value> = Vec::new();
-    let mut last_plan: Option<Value> = None;
-    let flush = |kept: &mut Vec<Value>, turn: &mut Vec<Value>, last_plan: &mut Option<Value>| {
+    let flush = |kept: &mut Vec<Value>, turn: &mut Vec<Value>| {
         if turn.is_empty() {
             return;
         }
@@ -2348,7 +2332,6 @@ fn plans_per_turn(out: &mut Vec<Value>) {
                 rest.push(r);
             }
         }
-        let plan = own.or_else(|| last_plan.as_ref().filter(|p| plan_open(p)).cloned());
         let user = if rest.first().map(|r| r["role"] == "user").unwrap_or(false) {
             Some(rest.remove(0))
         } else {
@@ -2357,19 +2340,18 @@ fn plans_per_turn(out: &mut Vec<Value>) {
         if let Some(u) = user {
             kept.push(u);
         }
-        if let Some(p) = plan {
-            *last_plan = Some(p.clone());
+        kept.append(&mut rest);
+        if let Some(p) = own {
             kept.push(p);
         }
-        kept.append(&mut rest);
     };
     for row in rows {
         if row["role"] == "user" {
-            flush(&mut kept, &mut turn, &mut last_plan);
+            flush(&mut kept, &mut turn);
         }
         turn.push(row);
     }
-    flush(&mut kept, &mut turn, &mut last_plan);
+    flush(&mut kept, &mut turn);
     kept.retain(|r| r["role"] != "plan" || !r["phases"].as_array().map_or(true, |p| p.is_empty()));
     *out = kept;
 }
@@ -3037,6 +3019,40 @@ mod tests {
             .starts_with("/tool-image/"));
         assert!(msgs[2]["images"][0]["data"].is_null());
         assert_eq!(msgs[3]["text"], "done");
+    }
+
+    #[test]
+    fn history_plan_sits_at_turn_end_and_is_not_carried() {
+        let plan = "Remaining items (2):\n  - A [completed] (P1)\n  - B [pending] (P1)\n";
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-plan-end-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#.to_string(),
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"one"}]}}"#.to_string(),
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"todo","arguments":{"op":"init"}}]}}"#.to_string(),
+            format!(
+                r#"{{"type":"message","message":{{"role":"toolResult","toolCallId":"t1","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan
+            ),
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"working answer"}]}}"#.to_string(),
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"two"}]}}"#.to_string(),
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"no plan this turn"}]}}"#.to_string(),
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(roles, vec!["user", "assistant", "plan", "user", "assistant"]);
+        assert_eq!(msgs[2]["phases"][0]["tasks"][1]["content"], "B");
     }
 
     #[test]
