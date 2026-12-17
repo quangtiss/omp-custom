@@ -457,9 +457,21 @@ async fn handle_command(
                     // Rebuilding a long transcript parses megabytes; keep that off
                     // the socket loop or every other tab stalls while it opens.
                     let hp = PathBuf::from(path);
-                    let history = tokio::task::spawn_blocking(move || history_messages(&hp))
+                    let mut history = tokio::task::spawn_blocking(move || history_messages(&hp))
                         .await
                         .unwrap_or_default();
+                    // omp writes the transcript at the end of a turn. A reload mid-turn
+                    // has the previous turns on disk but not the prompt that is running
+                    // right now; its events happened before the socket closed and are not
+                    // in the backlog either, so restore it from the parked session.
+                    if s.busy && !s.turn_prompt.trim().is_empty() {
+                        let text = s.turn_prompt.trim().to_string();
+                        let already = history.iter().rev().take(4)
+                            .any(|m| m["role"] == "user" && m["text"].as_str().map(str::trim) == Some(text.as_str()));
+                        if !already {
+                            history.push(json!({"role": "user", "text": text}));
+                        }
+                    }
                     let _ = tx.send(json!({
                         "type": "history",
                         "adopted": true,
@@ -603,6 +615,7 @@ async fn handle_command(
                 return;
             };
             let busy = s.busy;
+            s.turn_prompt = text.clone();
             let mut msg = json!({"type": "prompt", "message": text});
             if !images.is_empty() {
                 msg["images"] = Value::Array(images);
