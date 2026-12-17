@@ -1842,9 +1842,16 @@ fn panel_reply(req: &Value) -> Value {
             Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
         },
         "file" => match panel_file(&cwd, req["path"].as_str().unwrap_or_default()) {
-            Ok((text, truncated)) => {
-                json!({"type": "panel", "op": op, "ok": true, "text": text, "truncated": truncated})
+            Ok(mut out) => {
+                out["type"] = json!("panel");
+                out["op"] = json!(op);
+                out["ok"] = json!(true);
+                out
             }
+            Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
+        },
+        "reveal" => match panel_reveal(&cwd, req["path"].as_str().unwrap_or_default()) {
+            Ok(()) => json!({"type": "panel", "op": op, "ok": true}),
             Err(e) => json!({"type": "panel", "op": op, "ok": false, "error": e}),
         },
         "diff" => match panel_diff(&cwd) {
@@ -1914,19 +1921,58 @@ fn panel_files(cwd: &Path) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
-fn panel_file(cwd: &Path, rel: &str) -> Result<(String, bool), String> {
+fn image_mime(bytes: &[u8], ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => return Some("image/png"),
+        "jpg" | "jpeg" => return Some("image/jpeg"),
+        "gif" => return Some("image/gif"),
+        "webp" => return Some("image/webp"),
+        "bmp" => return Some("image/bmp"),
+        "ico" => return Some("image/x-icon"),
+        "avif" => return Some("image/avif"),
+        "svg" => return Some("image/svg+xml"),
+        _ => {}
+    }
+    // Files without an extension still preview when the magic bytes say image.
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn panel_file(cwd: &Path, rel: &str) -> Result<Value, String> {
     let base = cwd.canonicalize().map_err(|e| e.to_string())?;
     let want = base.join(rel).canonicalize().map_err(|_| "file not found".to_string())?;
     if !want.starts_with(&base) {
         return Err("path outside the project".into());
     }
     let meta = std::fs::metadata(&want).map_err(|e| e.to_string())?;
-    if meta.len() > 2 * 1024 * 1024 {
-        return Err("file is larger than 2 MB".into());
+    if meta.len() > 12 * 1024 * 1024 {
+        return Err("file is larger than 12 MB".into());
     }
+    let ext = want
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
     let bytes = std::fs::read(&want).map_err(|e| e.to_string())?;
+    if let Some(mime) = image_mime(&bytes, &ext) {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        return Ok(json!({
+            "kind": "image",
+            "dataUrl": format!("data:{mime};base64,{encoded}"),
+            "size": meta.len(),
+        }));
+    }
     if bytes.iter().take(8192).any(|b| *b == 0) {
-        return Err("binary file".into());
+        return Err("binary file — cannot preview".into());
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let (text, truncated) = if text.len() > 256 * 1024 {
@@ -1936,7 +1982,26 @@ fn panel_file(cwd: &Path, rel: &str) -> Result<(String, bool), String> {
     } else {
         (text, false)
     };
-    Ok((text, truncated))
+    Ok(json!({"kind": "text", "text": text, "truncated": truncated}))
+}
+
+fn panel_reveal(cwd: &Path, rel: &str) -> Result<(), String> {
+    let base = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let want = base.join(rel).canonicalize().map_err(|_| "file not found".to_string())?;
+    if !want.starts_with(&base) {
+        return Err("path outside the project".into());
+    }
+    #[cfg(target_os = "macos")]
+    let spawned = Command::new("open").arg("-R").arg(&want).spawn();
+    #[cfg(target_os = "windows")]
+    let spawned = Command::new("explorer")
+        .arg(format!("/select,{}", want.display()))
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = Command::new("xdg-open")
+        .arg(want.parent().unwrap_or(&want))
+        .spawn();
+    spawned.map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn panel_diff(cwd: &Path) -> Result<(Vec<String>, String, String), String> {
@@ -3074,12 +3139,19 @@ mod tests {
         assert!(files.iter().any(|f| f == "README.md"), "{files:?}");
         assert!(files.iter().any(|f| f == "src/main.rs"), "{files:?}");
 
-        let (text, truncated) = panel_file(&dir, "src/main.rs").unwrap();
-        assert!(text.contains("fn main"));
-        assert!(!truncated);
+        let out = panel_file(&dir, "src/main.rs").unwrap();
+        assert_eq!(out["kind"], "text");
+        assert!(out["text"].as_str().unwrap().contains("fn main"));
+        assert_eq!(out["truncated"], false);
+
+        std::fs::write(dir.join("dot.png"), [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        let img = panel_file(&dir, "dot.png").unwrap();
+        assert_eq!(img["kind"], "image");
+        assert!(img["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
 
         // Traversal must not escape the folder.
         assert!(panel_file(&dir, "../etc/passwd").is_err());
+        assert!(panel_reveal(&dir, "../etc/passwd").is_err());
         // Diff works on a repo; on a folder without git it reports the reason.
         assert!(panel_diff(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);

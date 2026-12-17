@@ -919,6 +919,9 @@ html { color-scheme: dark; }
 .file-entry { text-align: left; background: none; border: 0; color: var(--text2); padding: 3px 6px; border-radius: 5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); }
 .file-entry:hover { background: rgba(255,255,255,.04); }
 .file-entry.on { background: rgba(139,124,255,.14); color: var(--text); }
+.file-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.file-bar .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); font-size: calc(11.5px * var(--font-scale)); font-family: var(--mono); }
+.file-image { display: block; max-width: 100%; max-height: 55vh; margin-top: 8px; border: 1px solid var(--border-muted); border-radius: 8px; background: var(--bg2); cursor: zoom-in; }
 .file-view { margin: 10px 0 0; padding: 10px; background: var(--bg2); border: 1px solid var(--border-muted); border-radius: 8px; overflow: auto; max-height: 55vh; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); white-space: pre; }
 .diff-stat { white-space: pre-wrap; font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); margin-bottom: 8px; }
 .patch { margin: 0; padding: 8px 10px; background: var(--bg2); border: 1px solid var(--border-muted); border-radius: 8px; overflow: auto; max-height: 65vh; font-family: var(--mono); font-size: calc(11px * var(--font-scale)); white-space: pre; }

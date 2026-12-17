@@ -1415,24 +1415,23 @@
           if (v.ok === false) {
             if (op === 'files') renderFileList([]);
             else if (op === 'diff') renderDiffPanel([], '', '');
-            else if (op === 'file') {
-              const view = $('fileView');
-              view.textContent = String(v.error || '');
-              view.classList.remove('hidden');
-            }
+            else if (op === 'file') showFilePanel(v);
+            else if (op === 'reveal') ghost(String(v.error || T('Could not reveal the file.')));
             break;
           }
           if (op === 'files') {
-            S.files = { cwd: this.cwd || '', list: Array.isArray(v.files) ? v.files : [] };
-            renderFileList(S.files.list);
+            const list = Array.isArray(v.files) ? v.files : [];
+            const prev = S.files && S.files.selected;
+            const selected = prev && list.includes(prev) ? prev : null;
+            S.files = { cwd: this.cwd || '', list, selected };
+            renderFileList(list);
+            if (!selected) hideFilePanel();
             if (fileMenu.open) renderFileMenu();
           }
           else if (op === 'diff') {
             renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.stat || ''), String(v.patch || ''));
           } else if (op === 'file') {
-            const view = $('fileView');
-            view.textContent = String(v.text || '') + (v.truncated ? '\n… truncated' : '');
-            view.classList.remove('hidden');
+            showFilePanel(v);
           }
           break;
         }
@@ -1876,6 +1875,41 @@
     else if (name === 'diff') requestPanel('diff');
   }
 
+  function hideFilePanel() {
+    $('fileBar').classList.add('hidden');
+    $('fileView').classList.add('hidden');
+    const img = $('fileImage');
+    img.classList.add('hidden');
+    img.removeAttribute('src');
+  }
+
+  // Text renders in the pre; images render full width; anything omp-web cannot
+  // preview (binary, too big) still names the file and keeps the Reveal in Finder
+  // button one click away.
+  function showFilePanel(v) {
+    const name = (S.files && S.files.selected) || '';
+    $('fileName').textContent = name;
+    $('fileBar').classList.toggle('hidden', !name);
+    const view = $('fileView');
+    const img = $('fileImage');
+    view.classList.add('hidden');
+    img.classList.add('hidden');
+    img.removeAttribute('src');
+    if (!v.ok) {
+      view.textContent = String(v.error || T('Preview unavailable'));
+      view.classList.remove('hidden');
+      return;
+    }
+    if (v.kind === 'image' && v.dataUrl) {
+      img.src = v.dataUrl;
+      img.alt = name;
+      img.classList.remove('hidden');
+      return;
+    }
+    view.textContent = String(v.text || '') + (v.truncated ? '\n… truncated' : '');
+    view.classList.remove('hidden');
+  }
+
   function renderFileList(files) {
     const box = $('fileList');
     if (!files.length) {
@@ -1886,12 +1920,15 @@
     for (const file of files) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'file-entry';
+      b.className = `file-entry${S.files && S.files.selected === file ? ' on' : ''}`;
       b.textContent = file;
       b.title = file;
       b.addEventListener('click', () => {
         for (const x of box.querySelectorAll('.file-entry.on')) x.classList.remove('on');
         b.classList.add('on');
+        if (S.files) S.files.selected = file;
+        $('fileName').textContent = file;
+        $('fileBar').classList.remove('hidden');
         requestPanel('file', file);
       });
       frag.appendChild(b);
@@ -5575,7 +5612,7 @@
     $('lightboxImg').removeAttribute('src');
   }
   document.addEventListener('click', (e) => {
-    const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img');
+    const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img, .md img, .file-image');
     if (img) { e.preventDefault(); openLightbox(img.src, img.alt); }
   });
   $('lightboxClose').addEventListener('click', closeLightbox);
@@ -5827,6 +5864,10 @@
     if (b) setSideTab(b.dataset.side);
   });
   $('filesRefresh').addEventListener('click', () => requestPanel('files'));
+  $('fileReveal').addEventListener('click', () => {
+    const file = S.files && S.files.selected;
+    if (file) requestPanel('reveal', file);
+  });
   $('diffRefresh').addEventListener('click', () => requestPanel('diff'));
 
   $('refreshBtn').addEventListener('click', refreshSessions);
