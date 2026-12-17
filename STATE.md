@@ -797,7 +797,7 @@ bản khớp: `npx playwright@<version khớp> install chromium`.
 ## Nhập pstack (2026-12-17)
 
 Nguồn `cursor/plugins` @ `21fd23b`, MIT (poteto). Đã fork `quangtiss/plugins`;
-clone sparse `~/Projects/plugins` để tham chiếu. Nhặt 16 skill vào `skills/`
+clone sparse để tham chiếu rồi xoá sau khi port. Muốn xem lại: `git clone --filter=blob:none --sparse git@github.com:quangtiss/plugins.git && git -C plugins sparse-checkout set pstack`. Nhặt 16 skill vào `skills/`
 (10 standalone + 6 `principle-*`), mỗi thư mục kèm `LICENSE`. 4 playbook
 (`hillclimb`, `perf-issue`, `shipping`, `trace-forensics`) tách thành skill riêng
 có frontmatter; `bug-fix` trùng `systematic-debugging` nên không thêm.
