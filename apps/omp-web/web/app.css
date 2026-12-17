@@ -249,6 +249,8 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .md li::marker { color: var(--dim); }
 .md a { color: var(--accent-bright); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+.msg.user .bubble a.msg-link { color: var(--info); text-decoration: none; }
+.msg.user .bubble a.msg-link:hover { text-decoration: underline; cursor: pointer; }
 .md strong { color: var(--text); font-weight: 600; }
 .md blockquote { margin: 9px 0; padding: 2px 11px; border-left: 2px solid var(--accent); color: var(--dim); background: rgba(139,124,255,.04); }
 .md code { font-family: var(--mono); font-size: calc(11.8px * var(--font-scale)); background: var(--bg3); border: 1px solid var(--border-muted); border-radius: 4px; padding: 1px 4px; color: #d9d2ff; }

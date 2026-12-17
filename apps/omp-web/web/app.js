@@ -2698,6 +2698,43 @@
     }
   }
 
+  // Bare links in text that is not run through markdown (user bubbles): blue,
+  // clickable in a new tab, selectable/copyable, Alt-click copies the URL.
+  const LINK_RE = /\b(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+)/gi;
+  function linkify(text) {
+    const frag = document.createDocumentFragment();
+    const str = String(text || '');
+    let last = 0;
+    let match;
+    const re = new RegExp(LINK_RE.source, 'gi');
+    while ((match = re.exec(str))) {
+      const raw = match[0];
+      const trimmed = raw.replace(/[.,;:!?)\]}"']+$/, '');
+      const tail = raw.slice(trimmed.length);
+      if (match.index > last) frag.appendChild(document.createTextNode(str.slice(last, match.index)));
+      if (trimmed) {
+        const a = document.createElement('a');
+        a.className = 'msg-link';
+        a.href = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
+        a.textContent = trimmed;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.title = T('Click to open · Alt-click to copy');
+        a.addEventListener('click', (e) => {
+          if (!e.altKey) return;
+          e.preventDefault();
+          copyText(a.href);
+          ghost(T('Copied'));
+        });
+        frag.appendChild(a);
+      }
+      if (tail) frag.appendChild(document.createTextNode(tail));
+      last = match.index + raw.length;
+    }
+    if (last < str.length) frag.appendChild(document.createTextNode(str.slice(last)));
+    return frag;
+  }
+
   function makeMsgEl(m) {
     const live = !!m._live;
     if (m.role === 'user') {
@@ -2705,7 +2742,7 @@
       wrap.className = `msg user${live ? ' in' : ''}`;
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
-      bubble.textContent = m.text || '';
+      bubble.replaceChildren(linkify(m.text || ''));
       if (m.attachments && m.attachments.length) {
         const strip = document.createElement('div');
         strip.className = 'bubble-attachments';
@@ -3319,7 +3356,24 @@
     root.querySelectorAll('code').forEach((code) => {
       if (code.closest('pre')) return;
       if (code.classList.contains('chip')) return;
-      if (/^https?:\/\//.test(code.textContent || '')) return;
+      // A URL the model wrapped in backticks is still a link, not a code box.
+      const urlText = String(code.textContent || '').trim();
+      if (/^(https?:\/\/|www\.)[^\s]+$/i.test(urlText)) {
+        const a = document.createElement('a');
+        a.href = /^www\./i.test(urlText) ? `https://${urlText}` : urlText;
+        a.textContent = urlText;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.title = T('Click to open · Alt-click to copy');
+        a.addEventListener('click', (e) => {
+          if (!e.altKey) return;
+          e.preventDefault();
+          copyText(a.href);
+          ghost(T('Copied'));
+        });
+        code.replaceWith(a);
+        return;
+      }
       code.classList.add('chip', 'inline-chip');
       code.title = T('Copy');
       code.addEventListener('click', async (e) => {
