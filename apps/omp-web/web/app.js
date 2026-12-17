@@ -2744,7 +2744,11 @@
       copy.className = 'msg-action';
       copy.innerHTML = `${icon('copy')}<span>${T('Copy')}</span>`;
       copy.addEventListener('click', async () => {
-        await copyText(m.text || '');
+        // Copy what the reader sees (rendered HTML + readable text), not the
+        // markdown source: the point of this button is pasting into other pages.
+        const md = m._el && m._el.querySelector('.md');
+        if (md) await copyRich(clipboardNode(md).innerHTML, clipboardText(md));
+        else await copyText(m.text || '');
         copy.querySelector('span').textContent = T('Copied');
         setTimeout(() => { copy.querySelector('span').textContent = T('Copy'); }, 1200);
       });
@@ -3153,13 +3157,82 @@
     }
   }
 
+  // Rich copy: paste into Docs/Word/Notion keeps headings, lists, tables and
+  // code; plain-text targets get `text` (tables as TSV so spreadsheets split
+  // cells). Raw markdown is never what the reader sees, so never copy it.
+  async function copyRich(html, text) {
+    const plain = String(text == null ? '' : text);
+    if (html != null && window.ClipboardItem && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        })]);
+        return;
+      } catch {}
+    }
+    let handled = false;
+    const onCopy = (e) => {
+      if (!e.clipboardData) return;
+      e.preventDefault();
+      if (html != null) e.clipboardData.setData('text/html', html);
+      e.clipboardData.setData('text/plain', plain);
+      handled = true;
+    };
+    document.addEventListener('copy', onCopy, true);
+    try { document.execCommand('copy'); } catch {}
+    document.removeEventListener('copy', onCopy, true);
+    if (!handled) await copyText(plain);
+  }
+
+  // Rendered DOM -> clean clipboard node: drop our buttons/labels, keep inline
+  // code as <code> and paths as text, unwrap the table/code chrome wrappers.
+  function clipboardNode(root) {
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('button').forEach((n) => { if (!n.classList.contains('chip')) n.remove(); });
+    clone.querySelectorAll('.md-card-head, .code-head, .msg-actions, .md-tail').forEach((n) => n.remove());
+    clone.querySelectorAll('.chip').forEach((n) => {
+      const el = document.createElement(n.tagName === 'CODE' ? 'code' : 'span');
+      el.textContent = n.textContent;
+      n.replaceWith(el);
+    });
+    clone.querySelectorAll('.md-card, .code-wrap').forEach((w) => w.replaceWith(...w.childNodes));
+    clone.querySelectorAll('[data-code]').forEach((n) => n.removeAttribute('data-code'));
+    return clone;
+  }
+
+  // Plain-text mirror that keeps block breaks and emits tables as TSV (what
+  // spreadsheets and plain editors expect), rather than running cells together.
+  function clipboardText(root) {
+    const clone = clipboardNode(root);
+    const walk = (node) => {
+      if (node.nodeType === 3) return node.nodeValue;
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName;
+      if (tag === 'BR') return '\n';
+      if (tag === 'TABLE') {
+        return [...node.rows].map((row) => [...row.cells]
+          .map((cell) => walk(cell).replace(/\s+/g, ' ').trim())
+          .join('\t')).join('\n') + '\n';
+      }
+      if (tag === 'PRE') return (node.textContent || '').replace(/\n+$/, '') + '\n';
+      let out = '';
+      for (const child of node.childNodes) out += walk(child);
+      if (/^(P|DIV|H[1-6]|LI|UL|OL|BLOCKQUOTE|TR|SECTION|ARTICLE)$/.test(tag)) {
+        return out.replace(/[ \t]+\n/g, '\n').trimEnd() + '\n';
+      }
+      return out;
+    };
+    return walk(clone).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   // Anything that is not prose reads as a surface you can copy: tables, code,
   // paths. Links stay links (blue, new tab) and are never chipped.
   // A path must look like one: two or more segments, an explicit ./ ~/ prefix,
   // or a file extension. A lone "/word" is prose ("mờ/phóng to"), not a path.
   const MD_PATH = /((?:~|\.{1,2})(?:\/[\w.@+-]+)+|(?:\/[\w.@+-]+){2,}\/?|\/[\w.@+-]+\.[a-z0-9]{1,8}\b|[\w.@+-]+\/[\w.@+-]*\.[a-z0-9]{1,8}\b|[\w.@+-]+(?:\/[\w.@+-]+){2,})/g;
 
-  function copyChip(label, cls, payload) {
+  function copyChip(label, cls, payload, html) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = `chip ${cls}`;
@@ -3168,7 +3241,8 @@
     b.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      await copyText(payload == null ? label : payload);
+      if (html != null) await copyRich(html, payload == null ? label : payload);
+      else await copyText(payload == null ? label : payload);
       b.classList.add('copied');
       setTimeout(() => b.classList.remove('copied'), 900);
     });
@@ -3177,7 +3251,9 @@
 
   function tableText(table) {
     return [...table.rows]
-      .map((row) => [...row.cells].map((cell) => cell.textContent.trim()).join(' | '))
+      .map((row) => [...row.cells]
+        .map((cell) => cell.textContent.trim().replace(/\s*\n\s*/g, ' '))
+        .join('\t'))
       .join('\n');
   }
 
@@ -3229,7 +3305,7 @@
       const label = document.createElement('span');
       label.textContent = T('Table');
       head.appendChild(label);
-      head.appendChild(copyChip(T('Copy'), 'md-card-copy', tableText(table)));
+      head.appendChild(copyChip(T('Copy'), 'md-card-copy', tableText(table), clipboardNode(table).outerHTML));
       wrap.appendChild(head);
       table.parentNode.insertBefore(wrap, table);
       wrap.appendChild(table);
