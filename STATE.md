@@ -793,3 +793,20 @@ cd apps/omp-web && sh tests/run.sh     # unit + cargo + build + e2e + live
 `@playwright/cli`, `omniroute`). Trước 2026-12-07 bước thứ ba không có nên cả hai
 bộ test **SKIP im lặng** trên máy này dù playwright có sẵn. Nếu chromium thiếu
 bản khớp: `npx playwright@<version khớp> install chromium`.
+
+## Nhập pstack (2026-12-17)
+
+Nguồn `cursor/plugins` @ `21fd23b`, MIT (poteto). Đã fork `quangtiss/plugins`;
+clone sparse `~/Projects/plugins` để tham chiếu. Nhặt 16 skill vào `skills/`
+(10 standalone + 6 `principle-*`), mỗi thư mục kèm `LICENSE`. 4 playbook
+(`hillclimb`, `perf-issue`, `shipping`, `trace-forensics`) tách thành skill riêng
+có frontmatter; `bug-fix` trùng `systematic-debugging` nên không thêm.
+
+Bỏ: router `poteto-mode` (gọi skill không mang sang + tool Cursor-only),
+`automations/benny`, `setup-pstack`, `swarm`/`arena`/`worktree cleanup` (trùng
+skill đã có). **Lưu ý `tdd`:** superpowers TDD từng bị gỡ vì conflict ponytail;
+bản pstack này chỉ chạy khi được yêu cầu rõ hoặc có test path rẻ, nên giữ, nhưng
+nếu thấy nó kéo thêm test không cần thì gỡ trước.
+
+16 skill mới làm skill index tăng ~0.8–1k token/lượt (chưa đo lại). Muốn đo:
+dump payload `before_provider_request` rồi `omp toks` như bảng phía trên.

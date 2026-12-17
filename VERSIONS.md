@@ -15,6 +15,7 @@
 | superpowers | 7.0.2, commit `22f0b46` | https://github.com/obra/superpowers | 10 skill trong `skills/*` + `extensions/superpowers`; đã bỏ writing/executing-plans, subagent-driven-development, test-driven-development, diagnosing-superpowers |
 | taste-skill | 2.5.1, commit `952435f` | https://github.com/Leonxlnx/taste-skill | `skills/design-taste-frontend` |
 | apple-design | không pin commit | https://github.com/dickwu/apple-design-skill | `skills/apple-design` (123 trang HIG + scripts); cập nhật: `npx skills update apple-design` rồi copy lại |
+| pstack (16 skill) | commit `21fd23b` (2026-12-16) | https://github.com/cursor/plugins (fork `quangtiss/plugins`) | `skills/{why,blast-radius,benchmark-checklist,interrogate,show-me-your-work,tdd,hillclimb,perf-issue,shipping,trace-forensics}` + 6 `skills/principle-*` (LICENSE MIT kèm mỗi thư mục); bỏ router `poteto-mode`, `benny` automations, `setup-pstack` (Cursor-only); 4 playbook được tách thành skill riêng có frontmatter |
 | omp (engine) | 19.5.1 | https://github.com/can1357/oh-my-pi | `~/.local/bin/omp` qua `omp update` (không vendor trong repo) |
 | rea | rea-agents 7.0.0, commit `c9bc373` | https://github.com/morluto/rea | `skills/reverse-engineer-anything` + `config/mcp.json` (MCP server `rea`, 274 tool) |
 
@@ -32,6 +33,7 @@ git -C ~/path/to/caveman-clone pull
 git -C ~/path/to/gsap-skills-clone pull
 git -C ~/path/to/superpowers-clone pull
 git -C ~/path/to/taste-skill-clone pull
+git -C ~/path/to/plugins-clone pull   # pstack
 ```
 
 Sau đó copy lại asset vào repo, đọc diff trước khi commit. Ponytail trong repo chỉ giữ `package.json`, `pi-extension/`, hai file `hooks/ponytail-*.js` cần thiết, `skills/`, `AGENTS.md`, `LICENSE`; CLI-Anything chỉ giữ asset extension, không giữ toàn bộ repo.
