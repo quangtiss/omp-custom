@@ -480,7 +480,7 @@
       // user can read and copy it, but nothing will be written to disk.
       this.lost = false;
       this.title = opts.title || '';
-    this.pendingTitle = '';
+      this.pendingTitle = '';
       this.msgs = [];
       this.msgStart = null;
       this.busy = false;
@@ -1438,15 +1438,21 @@
         }
         case 'renamed':
           S.sessions = S.sessions.map((s) => s.path === v.path ? { ...s, title: v.title } : s);
-          for (const t of S.tabs) if (t.path === v.path) t.title = v.title;
+          // The reply lands on whichever socket sent the rename; apply it to the
+          // tab that owns that path, never to the connection's active chat.
+          for (const t of S.tabs) {
+            if (t.path !== v.path) continue;
+            if (v.title) { t.title = v.title; t._titleLock = v.title; }
+            t.pendingTitle = '';
+          }
+          if (this.path === v.path) {
+            if (v.title) { this.title = v.title; this._titleLock = v.title; }
+            this.pendingTitle = '';
+          }
           renderSessions();
           renderChrome();
           renderHeader();
-          if (v.title) {
-            this.title = v.title;
-            this._titleLock = v.title;
-          }
-          this.pendingTitle = '';
+          this.send({ type: 'list' });
           break;
         case 'trashed':
           S.sessions = S.sessions.filter((s) => s.path !== v.path);
@@ -3939,6 +3945,13 @@
       ]);
       return;
     }
+    // A live chat's row has a pseudo-path (`tab:<id>`) until the store lists
+    // its file: pin/snooze/archive/delete would key on that fake path and do
+    // nothing. Only rename makes sense while it is still unsaved.
+    if (s.synthetic) {
+      openMenu(anchor, [{ label: 'Rename', icon: 'pencil', action: () => openRename(s) }]);
+      return;
+    }
     const pinned = (S.prefs.pinned || []).includes(s.path);
     const snoozedUntil = Number((S.prefs.snoozed || {})[s.path]) || 0;
     openMenu(anchor, [
@@ -4011,19 +4024,22 @@
         const save = () => {
           const title = el.value.trim();
           if (!title) return;
-          // A chat with no file yet cannot be renamed on disk; keep the title on the
-          // tab and write it the moment omp reports the session path.
-          const tab = s.synthetic ? tabForSynthetic(s) : (tabForSession(s) || activeTab() || S.tabs[0]);
-          if (tab) {
-            tab.title = title;
-            tab.pendingTitle = title;
-            if (tab.path) tab.send({ type: 'rename', path: tab.path, title });
-            renderChrome();
-            renderSessions();
-          } else {
-            const t = activeTab() || S.tabs[0];
-            if (t) t.send({ type: 'rename', path: s.path, title });
+          // A synthetic row belongs to its tab; an open saved chat to its own
+          // tab. A saved chat not open anywhere must rename `s.path` through a
+          // live connection — routing it through activeTab() renamed the chat
+          // in front of the reader instead of the one whose menu was used.
+          const open = s.synthetic ? tabForSynthetic(s) : tabForSession(s);
+          if (open) {
+            open.title = title;
+            open.pendingTitle = title;
+            if (open.path) open.send({ type: 'rename', path: open.path, title });
+          } else if (s.path) {
+            const conn = S.tabs.find((t) => t.connected && t.ws?.readyState === WebSocket.OPEN);
+            if (conn) conn.send({ type: 'rename', path: s.path, title });
+            else ghost(T('Not connected — try again when the chat reconnects.'));
           }
+          renderChrome();
+          renderSessions();
           closeModal();
         };
         $('renameSave').onclick = save;

@@ -330,6 +330,7 @@
     'Interface language': 'Ngôn ngữ giao diện',
     'Keyboard shortcuts': 'Phím tắt',
     'Rename session': 'Đổi tên phiên',
+    'Not connected — try again when the chat reconnects.': 'Mất kết nối — thử lại khi chat kết nối lại.',
     'Title': 'Tiêu đề',
     'Delete session': 'Xoá phiên',
     'The file is moved to ~/.Trash.': 'Tệp được chuyển vào ~/.Trash.',

@@ -824,6 +824,18 @@ async fn handle_command(
                     let _ = tx.send(json!({"type": "renamed", "path": path, "title": title}));
                     send_sessions(tx, &app.meta);
                 }
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A fresh chat has a sessionFile path before omp writes the
+                    // file (the transcript is written at the end of the first
+                    // turn). Hold the title and write it once the file exists.
+                    if let Some(s) = session.as_mut() {
+                        s.title = title.clone();
+                        s.pending_title = Some(title.clone());
+                        let _ = tx.send(json!({"type": "renamed", "path": path, "title": title}));
+                    } else {
+                        let _ = tx.send(json!({"type": "error", "message": format!("rename: {e}")}));
+                    }
+                }
                 Ok(Err(e)) => {
                     let _ = tx.send(json!({"type": "error", "message": format!("rename: {e}")}));
                 }
@@ -956,6 +968,13 @@ struct Session {
     cwd: String,
     path: Option<String>,
     title: String,
+    // A rename can arrive before omp writes the transcript file (it reports the
+    // sessionFile path at startup, but writes the file at the end of the first
+    // turn). Hold the title here and write it once the file exists.
+    pending_title: Option<String>,
+    // The text of the turn in flight. The transcript file is only written when a
+    // turn ends, so a reload mid-turn must rebuild this prompt from memory.
+    turn_prompt: String,
     busy: bool,
     // The same answer from the reader thread, which keeps watching stdout while the
     // session is parked. `busy` cannot update then (the pump only runs with a socket),
@@ -1174,6 +1193,8 @@ fn spawn_session(
         cwd: if cwd.is_empty() { "/".into() } else { cwd.to_string() },
         path: resume.map(str::to_string),
         title: String::new(),
+        pending_title: None,
+        turn_prompt: String::new(),
         busy: false,
         turn_open,
         ended: false,
@@ -1236,6 +1257,17 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 let t = session_label(Path::new(p));
                 if !t.trim().is_empty() {
                     session.title = t;
+                }
+                // A title held from before the transcript was written lands here:
+                // get_state is asked again right after the first turn finishes,
+                // which is when omp has created the file.
+                if let Some(title) = session.pending_title.clone() {
+                    let pf = PathBuf::from(p);
+                    if pf.exists() && rename_session(&pf, &title).is_ok() {
+                        session.pending_title = None;
+                        session.title = title.clone();
+                        let _ = tx.send(json!({"type": "renamed", "path": p, "title": title}));
+                    }
                 }
             }
             let model = d["model"]["name"].as_str().unwrap_or_default();
@@ -3119,6 +3151,8 @@ mod tests {
             cwd: "/".into(),
             path: None,
             title: String::new(),
+            pending_title: None,
+            turn_prompt: String::new(),
             busy: true,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
@@ -3151,6 +3185,8 @@ mod tests {
             cwd: "/".into(),
             path: None,
             title: String::new(),
+            pending_title: None,
+            turn_prompt: String::new(),
             busy: true,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
@@ -3241,6 +3277,8 @@ mod tests {
             cwd: "/".into(),
             path: None,
             title: String::new(),
+            pending_title: None,
+            turn_prompt: String::new(),
             busy: true,
             turn_open: Arc::new(Mutex::new(false)),
             ended: false,
