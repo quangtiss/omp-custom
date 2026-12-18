@@ -27,6 +27,13 @@ async:
 task:
   maxConcurrency: 4
   completionProbe: false
+  # Cho phép subagent đặt isolated: true — mỗi task chạy trong git worktree/checkout
+  # riêng (APFS clone trên máy này) rồi apply/merge thay đổi về checkout cha.
+  isolation:
+    enabled: true
+  # Chỉ có tác dụng khi judge role resolve được native judge (TypeSafe Jev / decisions);
+  # hiện `providers.judgmentProvider: llm` không có native judge nên sẽ là no-op.
+  autoParallel: "on"
 title:
   generator: tiny
 recap:
