@@ -4544,12 +4544,11 @@
   function selectModel(r) {
     const tab = activeTab();
     if (!tab) return;
-    // Reflect the chosen model's real effort support at once; the session state
-    // below confirms it. `thinking: null` means the model has no effort levels.
-    tab.efforts = Array.isArray(r.thinking) ? r.thinking : [];
-    if (!tab.efforts.includes(tab.effort)) {
-      tab.effort = tab.efforts.includes('auto') ? 'auto' : (tab.efforts[0] || '');
-    }
+    // Hide the effort control until get_state confirms the new model's list:
+    // offering levels for the wrong model risks setting a costly or unsupported
+    // thinking level.
+    tab.efforts = [];
+    tab.effort = '';
     renderHeader();
     tab.send({ type: 'model', provider: r.provider, modelId: r.id });
     closePopover();

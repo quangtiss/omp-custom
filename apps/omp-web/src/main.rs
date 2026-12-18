@@ -696,6 +696,10 @@ async fn handle_command(
         }
         "model" => {
             if let Some(s) = session.as_mut() {
+                // Forget the old model's levels until get_state confirms the new
+                // model's list; effort commands in between are rejected.
+                s.efforts.clear();
+                s.efforts_known = false;
                 s.rpc(json!({
                     "type": "set_model",
                     "provider": v["provider"].as_str().unwrap_or_default(),
@@ -730,9 +734,17 @@ async fn handle_command(
         }
         "effort" => {
             if let Some(s) = session.as_mut() {
+                let level = v["level"].as_str().unwrap_or_default();
+                if !effort_allowed(s.efforts_known, &s.efforts, level) {
+                    let _ = tx.send(json!({
+                        "type": "error",
+                        "message": format!("effort '{level}' is not supported by this model"),
+                    }));
+                    return;
+                }
                 s.rpc(json!({
                     "type": "set_thinking_level",
-                    "level": v["level"].as_str().unwrap_or_default(),
+                    "level": level,
                 }));
                 s.request_state();
             }
@@ -988,6 +1000,12 @@ struct Session {
     // The text of the turn in flight. The transcript file is only written when a
     // turn ends, so a reload mid-turn must rebuild this prompt from memory.
     turn_prompt: String,
+    // Supported reasoning levels from the last get_state: a model with no effort
+    // support reports an empty list (efforts_known = true). Unsupported levels are
+    // rejected here so a stale page cannot set one; the engine also clamps, but
+    // wrong levels can still cost tokens or fail provider validation.
+    efforts: Vec<String>,
+    efforts_known: bool,
     busy: bool,
     // The same answer from the reader thread, which keeps watching stdout while the
     // session is parked. `busy` cannot update then (the pump only runs with a socket),
@@ -1208,6 +1226,8 @@ fn spawn_session(
         title: String::new(),
         pending_title: None,
         turn_prompt: String::new(),
+        efforts: Vec::new(),
+        efforts_known: false,
         busy: false,
         turn_open,
         ended: false,
@@ -1264,6 +1284,16 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         }
         "response" if v["command"] == "get_state" => {
             let d = &v["data"];
+            session.efforts = d["thinkingLevels"]
+                .as_array()
+                .map(|levels| {
+                    levels
+                        .iter()
+                        .filter_map(|level| level.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            session.efforts_known = d["thinkingLevels"].is_array();
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
                 session.path = Some(p.to_string());
                 session.claim(&session_owner_key(Path::new(p)));
@@ -1919,6 +1949,10 @@ fn panel_files(cwd: &Path) -> Result<Vec<String>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+fn effort_allowed(known: bool, efforts: &[String], level: &str) -> bool {
+    known && !level.is_empty() && efforts.iter().any(|supported| supported == level)
 }
 
 fn image_mime(bytes: &[u8], ext: &str) -> Option<&'static str> {
@@ -2966,6 +3000,20 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn effort_levels_must_be_supported_by_the_model() {
+        let levels = vec!["off".to_string(), "auto".to_string(), "low".to_string(), "medium".to_string(), "high".to_string()];
+        assert!(effort_allowed(true, &levels, "high"));
+        assert!(effort_allowed(true, &levels, "off"));
+        assert!(!effort_allowed(true, &levels, "max"));
+        assert!(!effort_allowed(true, &levels, "xhigh"));
+        assert!(!effort_allowed(true, &levels, ""));
+        // A model with no effort support reports an empty list.
+        assert!(!effort_allowed(true, &[], "low"));
+        // Levels are not trusted until get_state confirms the model.
+        assert!(!effort_allowed(false, &levels, "low"));
+    }
+
+    #[test]
     fn turns_marker_follows_open_turns() {
         let marker = std::env::temp_dir().join(format!("omp-web-turns-{}.busy", std::process::id()));
         let turns = Turns { n: Mutex::new(0), marker: marker.clone() };
@@ -3254,6 +3302,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            efforts: Vec::new(),
+            efforts_known: false,
             busy: true,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
@@ -3288,6 +3338,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            efforts: Vec::new(),
+            efforts_known: false,
             busy: true,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
@@ -3380,6 +3432,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            efforts: Vec::new(),
+            efforts_known: false,
             busy: true,
             turn_open: Arc::new(Mutex::new(false)),
             ended: false,
