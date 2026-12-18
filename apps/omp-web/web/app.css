@@ -954,6 +954,20 @@ html { color-scheme: dark; }
 .goal-meta { color: var(--muted); font-size: calc(11px * var(--font-scale)); flex: 0 0 auto; }
 .goal-actions { display: flex; gap: 4px; flex: 0 0 auto; }
 .goal-actions .chip { padding: 3px 7px; font-size: calc(11px * var(--font-scale)); }
+.pill.subtle.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-muted)); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.msg.goal { display: flex; align-items: flex-start; gap: 10px; margin: 12px auto; padding: 10px 12px; width: min(100%, 760px); border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border-muted)); border-left: 3px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, var(--bg2)); }
+.goal-msg-glyph { display: grid; place-items: center; width: 26px; height: 26px; flex: 0 0 auto; border-radius: 8px; color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.goal-msg-glyph svg { width: 15px; height: 15px; }
+.goal-msg-body { min-width: 0; flex: 1; }
+.goal-msg-label { color: var(--accent); font-size: calc(10.5px * var(--font-scale)); font-weight: 700; text-transform: uppercase; letter-spacing: .7px; }
+.goal-msg-text { margin-top: 3px; color: var(--text); font-size: calc(12.5px * var(--font-scale)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-msg-meta { margin-top: 3px; color: var(--muted); font-size: calc(10.5px * var(--font-scale)); }
+.msg.goal.goal-paused { border-left-color: var(--warn, #d6a84b); }
+.msg.goal.goal-paused .goal-msg-label, .msg.goal.goal-paused .goal-msg-glyph { color: var(--warn, #d6a84b); }
+.msg.goal.goal-completed { border-left-color: var(--ok, #57c78b); }
+.msg.goal.goal-completed .goal-msg-label, .msg.goal.goal-completed .goal-msg-glyph { color: var(--ok, #57c78b); }
+.msg.goal.goal-dropped { border-left-color: var(--muted); opacity: .8; }
+.msg.goal.goal-dropped .goal-msg-label, .msg.goal.goal-dropped .goal-msg-glyph { color: var(--muted); }
 .tasks { display: flex; flex-direction: column; gap: 6px; padding: 8px; overflow: auto; min-height: 0; flex: 1; }
 .task-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border: 1px solid var(--border-muted); border-radius: 8px; background: var(--bg2); }
 .task-main { min-width: 0; flex: 1; }

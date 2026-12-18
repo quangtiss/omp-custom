@@ -55,7 +55,9 @@ if (resumeAt >= 0) {
   // the file with only the new turn and lose every earlier turn's plan.
   try {
     histRows = fs.readFileSync(sessionFile, 'utf8').split('\n').filter(Boolean)
-      .map((l) => JSON.parse(l)).filter((r) => r.type === 'message');
+      .map((l) => JSON.parse(l))
+      .filter((r) => r.type === 'message' || r.type === 'mode_change'
+        || (r.type === 'custom' && r.customType === 'goal-completed'));
   } catch {}
 }
 const todoText = () => {
@@ -96,8 +98,14 @@ const saveGoal = () => {
   try {
     if (goalState) fs.writeFileSync(goalFile, JSON.stringify(goalState));
     else fs.rmSync(goalFile, { force: true });
-    // Real omp writes the session header when it persists goal mode; without a
-    // file the bridge's resume guard rejects the path after a page reload.
+    // Real omp records mode changes in the transcript; web history rebuilds
+    // goal cards from them after a reload.
+    if (goalState) {
+      const mode = goalState.goal?.status === 'paused' ? 'goal_paused' : 'goal';
+      histRows.push({ type: 'mode_change', timestamp: new Date().toISOString(), mode, data: { goal: JSON.parse(JSON.stringify(goalState.goal)) } });
+    } else {
+      histRows.push({ type: 'mode_change', timestamp: new Date().toISOString(), mode: 'none' });
+    }
     writeHistory();
   } catch {}
 };
@@ -425,7 +433,11 @@ rl.on('line', (line) => {
         error = `Unknown goal op: ${op}`;
       }
       if (error) send({ type: 'response', command: 'goal', id: v.id, success: false, error });
-      else { saveGoal(); goalReply(v.id, goalPayload()); goalUpdated(); }
+      else {
+        if (op !== 'get') saveGoal();
+        goalReply(v.id, goalPayload());
+        goalUpdated();
+      }
       break;
     }
     case 'set_subagent_subscription':
@@ -467,6 +479,24 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message === '/goalcomplete' && goalState) {
+        // Simulates the model calling its goal tool to complete the goal.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const done = { ...goalState.goal, status: 'complete', tokensUsed: 1234, timeUsedSeconds: 42 };
+        send({ type: 'tool_execution_start', toolCallId: 'g1', toolName: 'goal', args: { op: 'complete' } });
+        send({ type: 'goal_updated', goal: done, state: { enabled: false, mode: 'exiting', goal: done } });
+        send({ type: 'tool_execution_end', toolCallId: 'g1', toolName: 'goal', result: { content: [{ type: 'text', text: 'Goal: done\nStatus: complete' }] } });
+        histRows.push({ type: 'mode_change', timestamp: new Date().toISOString(), mode: 'none' });
+        histRows.push({ type: 'custom', customType: 'goal-completed', timestamp: new Date().toISOString(), data: { objective: done.objective, tokensUsed: done.tokensUsed, tokenBudget: done.tokenBudget, timeUsedSeconds: done.timeUsedSeconds } });
+        writeHistory();
+        goalState = null;
+        try { fs.rmSync(goalFile, { force: true }); } catch {}
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Goal complete.' } });
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 120);
+        setTimeout(() => send({ type: 'session_settled' }), 140);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/parallel')) {
         // Two background subagents: one finishes quickly, one stays live across
         // a reload so the Tasks panel and cancel action can be checked.

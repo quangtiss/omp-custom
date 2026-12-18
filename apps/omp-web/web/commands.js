@@ -15,6 +15,7 @@
       name: 'goal',
       source: 'web',
       local: 'goal',
+      hidden: true,
       description: 'Set or manage a persistent goal; the web RPC session auto-continues it',
       input: { hint: '[objective] | pause | resume | drop' },
     },
@@ -22,19 +23,28 @@
       name: 'new',
       source: 'web',
       local: 'new',
+      hidden: true,
       description: 'Start a new chat in the current folder',
     },
     {
       name: 'clear',
       source: 'web',
       local: 'clear',
+      hidden: true,
       description: 'Clear the conversation context in place (transcript file is kept)',
     },
   ];
 
-  // The model picker lives in the header; /switch just duplicates it and its
-  // output is confusing next to a visible selector.
-  const HIDDEN_COMMANDS = new Set(['switch']);
+  // Commands with a direct visible control are kept typeable for power users
+  // (or still handled by parseLocal) but stay out of the palette/Settings list:
+  // people use the model picker, effort pill, goal button, header ctx and the
+  // Settings fast/slow/clear/quick-action controls instead.
+  const HIDDEN_COMMANDS = new Set([
+    'switch', 'model', 'effort', 'fast', 'slow',
+    'rename', 'session', 'pin', 'unpin',
+    'compact', 'context', 'usage', 'retry', 'export', 'todo',
+    'refresh-models', 'update',
+  ]);
 
   const GROUP_ORDER = [
     'web', 'builtin', 'extension', 'custom', 'project', 'file', 'mcp_prompt', 'skill',
@@ -50,7 +60,7 @@
     const engine = Array.isArray(engineCommands) ? engineCommands : [];
     const hostNames = new Set(HOST_COMMANDS.map((c) => c.name));
     const entries = [
-      ...HOST_COMMANDS,
+      ...HOST_COMMANDS.filter((c) => !c.hidden),
       ...engine
         .filter((c) => c && typeof c.name === 'string' && !hostNames.has(c.name) && !HIDDEN_COMMANDS.has(c.name))
         .map((c) => ({ ...c, source: c.source || 'builtin' })),
@@ -97,6 +107,15 @@
     return { action: 'create', objective: raw };
   }
 
+  // Goal RPC takes text only, so attach files as paths in the objective; omp's
+  // own tools read them on the first and every continuation turn.
+  function goalObjective(objective, attachments) {
+    const files = (attachments || []).filter((a) => a && a.path);
+    if (!files.length) return objective;
+    const lines = files.map((a) => `- ${a.path}${a.mime ? ` (${a.mime})` : ''}`);
+    return `${objective}\n\nAttached files (read these with your tools):\n${lines.join('\n')}`;
+  }
+
   function parseLocal(text) {
     const goal = parseGoal(text);
     if (goal) return { kind: 'goal', ...goal };
@@ -114,5 +133,6 @@
     search,
     parseGoal,
     parseLocal,
+    goalObjective,
   };
 });

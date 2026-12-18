@@ -2345,20 +2345,107 @@ fn settings_reply(op: &str) -> Value {
     }
 }
 
+fn push_goal_row(out: &mut Vec<Value>, event: &str, goal: &Value, ts: Option<i64>) {
+    let text = goal["objective"].as_str().unwrap_or_default();
+    let mut row = json!({
+        "role": "goal",
+        "event": event,
+        "text": text,
+        "status": goal["status"].as_str().unwrap_or(event),
+    });
+    for key in ["tokensUsed", "tokenBudget", "timeUsedSeconds"] {
+        if let Some(n) = goal[key].as_u64() {
+            row[key] = json!(n);
+        }
+    }
+    if let Some(t) = ts {
+        row["ts"] = json!(t);
+    }
+    out.push(row);
+}
+
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
+    let mut goal_tool_ids: HashSet<String> = HashSet::new();
+    let mut goal_mode: Option<String> = None;
+    let mut last_goal: Option<Value> = None;
     let mut turn_user: Option<usize> = None;
     let mut turn_start = 0i64;
     let mut turn_last = 0i64;
     let Ok(file) = std::fs::File::open(path) else {
         return out;
     };
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+    let records: Vec<Value> = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .collect();
+    for (idx, v) in records.iter().enumerate() {
+        let typ = v["type"].as_str().unwrap_or_default();
+        let ts = v["timestamp"].as_str().and_then(iso_ms);
+        if typ == "mode_change" {
+            match v["mode"].as_str().unwrap_or_default() {
+                "goal" => {
+                    if let Some(goal) = v["data"]["goal"].as_object().map(|_| v["data"]["goal"].clone()) {
+                        let objective = goal["objective"].as_str().unwrap_or_default();
+                        let prev_obj = last_goal.as_ref().and_then(|g| g["objective"].as_str()).unwrap_or_default();
+                        let event = if goal_mode.as_deref() == Some("goal_paused") && prev_obj == objective {
+                            Some("resumed")
+                        } else if goal_mode.as_deref() == Some("goal") && prev_obj == objective {
+                            None
+                        } else if matches!(goal_mode.as_deref(), Some("goal" | "goal_paused")) && prev_obj == objective {
+                            Some("resumed")
+                        } else {
+                            Some("set")
+                        };
+                        if let Some(event) = event {
+                            push_goal_row(&mut out, event, &goal, ts);
+                        }
+                        last_goal = Some(goal);
+                    }
+                    goal_mode = Some("goal".into());
+                }
+                "goal_paused" => {
+                    if let Some(goal) = v["data"]["goal"].as_object().map(|_| v["data"]["goal"].clone()) {
+                        push_goal_row(&mut out, "paused", &goal, ts);
+                        last_goal = Some(goal);
+                    }
+                    goal_mode = Some("goal_paused".into());
+                }
+                "none" => {
+                    let completed_next = records.get(idx + 1).is_some_and(|next| {
+                        next["type"] == "custom" && next["customType"] == "goal-completed"
+                    });
+                    if !completed_next {
+                        if matches!(goal_mode.as_deref(), Some("goal" | "goal_paused")) {
+                            if let Some(goal) = last_goal.as_ref() {
+                                push_goal_row(&mut out, "dropped", goal, ts);
+                            }
+                        }
+                    }
+                    goal_mode = Some("none".into());
+                    last_goal = None;
+                }
+                _ => {}
+            }
             continue;
-        };
-        if v["type"] != "message" {
+        }
+        if typ == "custom" && v["customType"] == "goal-completed" {
+            let data = &v["data"];
+            let goal = json!({
+                "objective": data["objective"].as_str().unwrap_or_default(),
+                "status": "complete",
+                "tokensUsed": data["tokensUsed"],
+                "tokenBudget": data["tokenBudget"],
+                "timeUsedSeconds": data["timeUsedSeconds"],
+            });
+            push_goal_row(&mut out, "completed", &goal, ts);
+            last_goal = None;
+            goal_mode = Some("none".into());
+            continue;
+        }
+        if typ != "message" {
             continue;
         }
         let m = &v["message"];
@@ -2452,6 +2539,12 @@ fn history_messages(path: &Path) -> Vec<Value> {
                                 }
                                 "toolCall" => {
                                     flush(&mut out, &mut text);
+                                    if part["name"].as_str() == Some("goal") {
+                                        if let Some(id) = part["id"].as_str() {
+                                            goal_tool_ids.insert(id.to_string());
+                                        }
+                                        continue;
+                                    }
                                     let a = &part["arguments"];
                                     let hint = ["command", "path", "pattern", "query", "description"]
                                         .iter()
@@ -2476,6 +2569,11 @@ fn history_messages(path: &Path) -> Vec<Value> {
                 flush(&mut out, &mut text);
             }
             "toolResult" => {
+                let is_goal = m["toolName"].as_str() == Some("goal")
+                    || m["toolCallId"].as_str().is_some_and(|id| goal_tool_ids.contains(id));
+                if is_goal {
+                    continue;
+                }
                 let text = text_of(&m["content"]);
                 let idx = m["toolCallId"]
                     .as_str()
@@ -3709,6 +3807,48 @@ mod tests {
         assert_eq!(att[0]["path"], "/Users/a/Downloads/shot.png");
         assert_eq!(att[1]["kind"], "file");
         assert_eq!(att[1]["path"], "/tmp/notes.txt");
+    }
+
+    #[test]
+    fn history_renders_goal_lifecycle_as_special_messages() {
+        let path = write_jsonl("goallife", &[
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:00.000Z","mode":"goal","data":{"goal":{"objective":"ship parity","status":"active","tokensUsed":10,"tokenBudget":500}}}"#,
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"continue"}]}}"#,
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:03.000Z","mode":"goal_paused","data":{"goal":{"objective":"ship parity","status":"paused","tokensUsed":20,"tokenBudget":500}}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:04.000Z","mode":"goal","data":{"goal":{"objective":"ship parity","status":"active","tokensUsed":20,"tokenBudget":500}}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:05.000Z","mode":"none"}"#,
+            r#"{"type":"custom","customType":"goal-completed","timestamp":"2026-12-19T00:00:05.001Z","data":{"objective":"ship parity","tokensUsed":30,"tokenBudget":500,"timeUsedSeconds":12}}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let goals: Vec<(String, String)> = msgs
+            .iter()
+            .filter(|m| m["role"] == "goal")
+            .map(|m| (m["event"].as_str().unwrap_or_default().to_string(), m["text"].as_str().unwrap_or_default().to_string()))
+            .collect();
+        assert_eq!(
+            goals,
+            vec![
+                ("set".to_string(), "ship parity".to_string()),
+                ("paused".to_string(), "ship parity".to_string()),
+                ("resumed".to_string(), "ship parity".to_string()),
+                ("completed".to_string(), "ship parity".to_string()),
+            ]
+        );
+        assert!(!msgs.iter().any(|m| m["role"] == "tool" && m["name"] == "goal"));
+    }
+
+    #[test]
+    fn history_renders_dropped_goal_without_a_completed_entry() {
+        let path = write_jsonl("goaldrop", &[
+            r#"{"type":"mode_change","mode":"goal","data":{"goal":{"objective":"temp","status":"active"}}}"#,
+            r#"{"type":"mode_change","mode":"none"}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let events: Vec<&str> = msgs.iter().filter(|m| m["role"] == "goal").filter_map(|m| m["event"].as_str()).collect();
+        assert_eq!(events, vec!["set", "dropped"]);
     }
 
     #[test]

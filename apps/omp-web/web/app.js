@@ -85,6 +85,7 @@
     file: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
     diff: '<path d="M8 3v12M4 9h8M8 21h8M14 3h6v6M20 3l-7 7"/>',
     spark: '<path d="M12 3.5 13.6 8l4.4 1.6L13.6 11 12 15.5 10.4 11 6 9.6 10.4 8Z"/><path d="M18 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7Z"/>',
+    goal: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/>',
   };
 
   function icon(name, cls = '') {
@@ -1032,18 +1033,19 @@
           if (v.text) this.addMsg({ role: 'command', text: String(v.text), name: this._lastCommand || '' });
           break;
         case 'goal_result':
-          if (!v.ok) {
-            ghost(String(v.message || T('Goal action failed')));
-          } else {
-            const data = v.data || {};
-            this.goal = data.state || this.goal;
-            if (this === activeTab()) renderGoal();
-          }
+          if (!v.ok) ghost(String(v.message || T('Goal action failed')));
+          else if (this === activeTab()) renderGoal();
           break;
-        case 'goal_updated':
-          this.goal = v.state || (v.goal ? { enabled: true, goal: v.goal } : null);
+        case 'goal_updated': {
+          const prev = goalFacts(this.goal);
+          const nextRaw = v.state || (v.goal ? { enabled: true, goal: v.goal } : null);
+          const next = goalFacts(nextRaw);
+          const event = goalEventFor(prev, next);
+          this.goal = nextRaw;
+          if (event) addGoalEventMsg(this, event, next || prev);
           if (this === activeTab()) renderGoal();
           break;
+        }
         case 'subagents':
           this.subagents = new Map();
           for (const item of Array.isArray(v.subagents) ? v.subagents : []) {
@@ -1179,6 +1181,7 @@
         }
         case 'tool_execution_start': {
           this.closeText();
+          if (v.toolName === 'goal') { this.turnStep = T('Goal mode…'); break; }
           const a = v.args || {};
           const hint = ['command', 'path', 'pattern', 'query', 'description']
             .map((k) => a[k]).find((x) => typeof x === 'string') || '';
@@ -1202,6 +1205,7 @@
           break;
         }
         case 'tool_execution_update': {
+          if (v.toolName === 'goal') break;
           const tool = (v.toolCallId && this.curTools.get(v.toolCallId)) || this.curTool;
           if (tool && v.partialResult != null) {
             tool.detail = toolText(v.partialResult);
@@ -1214,6 +1218,13 @@
           break;
         }
         case 'tool_execution_end': {
+          if (v.toolName === 'goal') {
+            this.turnStep = T('Thinking…');
+            this.turnPreview = '';
+            renderActivity();
+            updatePending();
+            break;
+          }
           const key = v.toolCallId;
           const tool = (key && this.curTools.get(key))
             || [...this.curTools.values()].find((m) => m.name === v.toolName)
@@ -2848,6 +2859,35 @@
       wrap.appendChild(bubble);
       return wrap;
     }
+    if (m.role === 'goal') {
+      const labels = {
+        set: T('Goal set'), paused: T('Goal paused'), resumed: T('Goal resumed'),
+        updated: T('Goal updated'), completed: T('Goal completed'), dropped: T('Goal dropped'),
+      };
+      const wrap = document.createElement('div');
+      wrap.className = `msg goal goal-${m.event || 'set'}`;
+      const glyph = document.createElement('div');
+      glyph.className = 'goal-msg-glyph';
+      glyph.innerHTML = icon('goal');
+      const body = document.createElement('div');
+      body.className = 'goal-msg-body';
+      const label = document.createElement('div');
+      label.className = 'goal-msg-label';
+      label.textContent = labels[m.event] || T('Goal');
+      const text = document.createElement('div');
+      text.className = 'goal-msg-text';
+      text.textContent = m.text || '';
+      const meta = document.createElement('div');
+      meta.className = 'goal-msg-meta';
+      const parts = [];
+      if (m.status) parts.push(m.status);
+      if (m.tokensUsed) parts.push(`${fmt(m.tokensUsed)} tok${m.tokenBudget ? ` / ${fmt(m.tokenBudget)}` : ''}`);
+      if (m.timeUsedSeconds) parts.push(Format.duration(m.timeUsedSeconds * 1000));
+      meta.textContent = parts.join(' · ');
+      body.append(label, text, meta);
+      wrap.append(glyph, body);
+      return wrap;
+    }
     if (m.role === 'assistant') {
       const wrap = document.createElement('div');
       wrap.className = `msg assistant${live ? ' in' : ''}`;
@@ -4035,6 +4075,11 @@
     const t = activeTab();
     const g = t ? normalizedGoal(t.goal) : null;
     bar.classList.toggle('hidden', !g);
+    const goalButton = $('goalBtn');
+    if (goalButton) {
+      goalButton.classList.toggle('on', !!g);
+      goalButton.title = g ? `${T('Goal')} · ${g.status}` : T('Goal mode');
+    }
     if (!g) return;
     $('goalObjective').textContent = g.objective || T('(untitled goal)');
     const parts = [g.status];
@@ -4044,6 +4089,49 @@
     $('goalMeta').textContent = parts.join(' · ');
     $('goalPause').classList.toggle('hidden', !(g.active && g.status !== 'paused'));
     $('goalResume').classList.toggle('hidden', g.status !== 'paused');
+  }
+  function goalFacts(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const g = raw.goal && typeof raw.goal === 'object' ? raw.goal : raw;
+    if (!g || typeof g !== 'object' || typeof g.objective !== 'string') return null;
+    return {
+      objective: g.objective,
+      status: String(g.status || (raw.enabled ? 'active' : 'paused')),
+      enabled: raw.enabled !== false,
+      mode: String(raw.mode || ''),
+      tokensUsed: Number(g.tokensUsed) || 0,
+      tokenBudget: Number.isFinite(Number(g.tokenBudget)) ? Number(g.tokenBudget) : undefined,
+      timeUsedSeconds: Number(g.timeUsedSeconds) || 0,
+    };
+  }
+  function goalEventFor(prev, next) {
+    if (!next) return null;
+    if (next.status === 'complete' || next.mode === 'exiting') {
+      if (prev && prev.objective === next.objective && (prev.status === 'complete' || prev.mode === 'exiting')) return null;
+      return 'completed';
+    }
+    if (next.status === 'dropped') {
+      if (prev && prev.objective === next.objective && prev.status === 'dropped') return null;
+      return 'dropped';
+    }
+    if (!prev || prev.status === 'dropped' || prev.status === 'complete') return 'set';
+    if (prev.objective !== next.objective) return prev.status === 'paused' ? 'set' : 'updated';
+    if (prev.status === 'paused' && next.status !== 'paused') return 'resumed';
+    if (next.status === 'paused' && prev.status !== 'paused') return 'paused';
+    return null;
+  }
+  function addGoalEventMsg(t, event, info) {
+    if (!t || !event || !info) return;
+    const msg = {
+      role: 'goal',
+      event,
+      text: info.objective || '',
+      status: info.status || '',
+    };
+    for (const k of ['tokensUsed', 'tokenBudget', 'timeUsedSeconds']) {
+      if (info[k] != null) msg[k] = info[k];
+    }
+    t.addMsg(msg);
   }
 
   function sendGoal(t, payload) {
@@ -4062,9 +4150,11 @@
       body = `<div class="goal-modal-current"><div class="goal-modal-status">${esc(g.status)}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`;
       footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button>${g.status === 'paused' ? '<button class="btn primary" id="goalResumeGo">Resume</button>' : '<button class="btn" id="goalPauseGo">Pause</button>'}<button class="btn danger" id="goalDrop">${T('Drop goal')}</button>`;
     } else {
+      const attCount = (t.attachments || []).filter((a) => a.path).length;
       body = `<div class="field"><label for="goalObjectiveInput">${T('Goal objective')}</label><textarea id="goalObjectiveInput" rows="3" placeholder="${esc(T('What should omp keep working toward?'))}"></textarea></div>
         <div class="field"><label for="goalBudgetInput">${T('Token budget (optional)')}</label><input id="goalBudgetInput" type="number" min="1" step="1" placeholder="e.g. 200000" autocomplete="off"></div>
-        <p class="settings-hint">${T('Goal mode keeps working toward this objective across turns until it completes, is dropped, or hits the budget.')}</p>`;
+        ${attCount ? `<p class="settings-hint">${esc(T('{0} attached file(s) will be added to the objective as paths the model can read.', { 0: attCount }))}</p>` : ''}
+        <p class="settings-hint">${T('Goal mode keeps working toward this objective across turns until it completes, is dropped, or hits the budget. While active, the model can also inspect, pause, resume, drop or complete it with its goal tool.')}</p>`;
       footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button><button class="btn primary" id="goalStart">${T('Start goal')}</button>`;
     }
     openModal({
@@ -4094,10 +4184,16 @@
             ghost(T('Token budget must be a positive integer'));
             return;
           }
-          const payload = { op: 'create', objective };
+          const attachments = t.attachments || [];
+          if (attachments.some((a) => a.status === 'uploading')) { ghost(T('Upload in progress')); return; }
+          if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
+          if (attachments.some((a) => !a.path)) { ghost(T('Upload in progress')); return; }
+          const objectiveText = OmpCommands.goalObjective(objective, attachments);
+          const payload = { op: 'create', objective: objectiveText };
           if (budget) payload.token_budget = budget;
           closeModal();
           sendGoal(t, payload);
+          if (attachments.length) { t.attachments = []; renderAttachments(); }
         };
         $('goalStart').onclick = submit;
         inputObj.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
@@ -4294,16 +4390,25 @@
     const text = input.value.trim();
     const attachments = t.attachments || [];
     if (!text && !attachments.length) return;
-    if (text && !attachments.length && window.OmpCommands) {
+    if (text && window.OmpCommands) {
       const local = OmpCommands.parseLocal(text);
-      if (local) {
+      const goalCreate = local && local.kind === 'goal' && local.action === 'create' && attachments.length > 0;
+      if (local && (goalCreate || !attachments.length)) {
+        if (goalCreate) {
+          if (attachments.some((a) => a.status === 'uploading')) { ghost(T('Upload in progress')); return; }
+          if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
+          if (attachments.some((a) => !a.path)) { ghost(T('Upload in progress')); return; }
+          local.objective = OmpCommands.goalObjective(local.objective, attachments);
+        }
         input.value = '';
         t.draft = '';
         saveDraft(t);
         autosize();
         hidePalette();
-        if (local.kind === 'goal') handleGoalSlash(t, local);
-        else if (local.kind === 'new') createTab({});
+        if (local.kind === 'goal') {
+          handleGoalSlash(t, local);
+          if (goalCreate) { t.attachments = []; renderAttachments(); }
+        } else if (local.kind === 'new') createTab({});
         else if (local.kind === 'clear') requestClearContext();
         return;
       }
@@ -5372,6 +5477,7 @@
           </section>
 
           <section class="settings-pane" role="tabpanel" data-settings-pane="integrations">
+            <p class="settings-note">${T('Read-only overview. Configure and manage MCP servers, plugins and skills with their CLI commands or config files.')}</p>
             <h3 class="settings-title">MCP servers</h3>
             <div class="settings-list" id="mcpList"><span class="muted">${T('Loading…')}</span></div>
             <p class="settings-hint" id="mcpPath"></p>
@@ -6324,6 +6430,7 @@
     if (file) requestPanel('reveal', file);
   });
   $('diffRefresh').addEventListener('click', () => requestPanel('diff'));
+  $('goalBtn').addEventListener('click', openGoalModal);
   $('goalManage').addEventListener('click', openGoalModal);
   $('goalPause').addEventListener('click', () => sendGoal(activeTab(), { op: 'pause' }));
   $('goalResume').addEventListener('click', () => sendGoal(activeTab(), { op: 'resume' }));

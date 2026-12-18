@@ -127,27 +127,31 @@ t('lostAfterScan flags only chats missing from a complete scan', () => {
 // Command catalog parity: web host commands are visible, UI duplicates hidden,
 // skill entries sort after core commands, and TUI-only goal text parses cleanly.
 const Cmd = require('../web/commands.js');
-t('command catalog merges host commands and hides /switch', () => {
+t('command catalog hides UI-covered commands and keeps advanced ones', () => {
   const merged = Cmd.merge([
     { name: 'switch', source: 'builtin', description: 'Switch model' },
-    { name: 'goal', source: 'builtin', description: 'duplicate host goal' },
+    { name: 'model', source: 'builtin', description: 'Show current model selection' },
+    { name: 'effort', source: 'builtin', description: 'Set reasoning effort' },
+    { name: 'fast', source: 'builtin', description: 'Toggle fast service' },
     { name: 'compact', source: 'builtin', description: 'Compact context' },
+    { name: 'update', source: 'extension', description: 'Cập nhật omp-custom' },
+    { name: 'security', source: 'builtin', description: 'Plan and compare scans' },
     { name: 'skill:foo', source: 'skill', description: 'A skill' },
   ]);
   const names = merged.map((c) => c.name);
-  assert.ok(names.includes('goal'));
-  assert.ok(names.includes('new'));
-  assert.ok(names.includes('clear'));
-  assert.ok(!names.includes('switch'));
-  assert.strictEqual(names.filter((n) => n === 'goal').length, 1);
-  assert.ok(names.indexOf('clear') < names.indexOf('compact'));
-  assert.ok(names.indexOf('compact') < names.indexOf('skill:foo'));
+  for (const hidden of ['switch', 'model', 'effort', 'fast', 'compact', 'update', 'goal', 'new', 'clear']) {
+    assert.ok(!names.includes(hidden), hidden + ' should be hidden from the palette');
+  }
+  assert.ok(names.includes('security'));
+  assert.ok(names.indexOf('security') < names.indexOf('skill:foo'));
 });
 t('command search matches descriptions, hints and subcommands', () => {
-  const merged = Cmd.merge([{ name: 'security', source: 'builtin', description: 'Plan and compare scans', subcommands: [{ name: 'compare', description: 'Diff scans' }] }]);
-  assert.deepStrictEqual(Cmd.search(merged, 'goal').map((c) => c.name), ['goal']);
+  const merged = Cmd.merge([
+    { name: 'security', source: 'builtin', description: 'Plan and compare scans', subcommands: [{ name: 'compare', description: 'Diff scans' }] },
+    { name: 'web', source: 'builtin', description: 'Advanced web tools', input: { hint: '[pause|resume]' } },
+  ]);
   assert.ok(Cmd.search(merged, 'compare').some((c) => c.name === 'security'));
-  assert.ok(Cmd.search(merged, 'pause').some((c) => c.name === 'goal'));
+  assert.ok(Cmd.search(merged, 'pause').some((c) => c.name === 'web'));
 });
 t('goal command text maps to RPC actions', () => {
   assert.deepStrictEqual(Cmd.parseGoal('/goal'), { action: 'open' });
@@ -162,6 +166,16 @@ t('local slash parsing handles new, clear and goal only', () => {
   assert.deepStrictEqual(Cmd.parseLocal('/clear'), { kind: 'clear' });
   assert.deepStrictEqual(Cmd.parseLocal('/goal resume'), { kind: 'goal', action: 'resume' });
   assert.strictEqual(Cmd.parseLocal('/new notes'), null);
+});
+t('goal objective carries attached file paths, including every continuation', () => {
+  const out = Cmd.goalObjective('ship it', [
+    { path: '/tmp/a.png', mime: 'image/png' },
+    { path: '/tmp/b.pdf' },
+    { name: 'no-path-yet' },
+  ]);
+  assert.strictEqual(out, 'ship it\n\nAttached files (read these with your tools):\n- /tmp/a.png (image/png)\n- /tmp/b.pdf');
+  assert.strictEqual(Cmd.goalObjective('ship it', []), 'ship it');
+  assert.strictEqual(Cmd.goalObjective('ship it', undefined), 'ship it');
 });
 
 if (failed) {
