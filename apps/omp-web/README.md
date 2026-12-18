@@ -66,11 +66,18 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - provider-grouped model picker with context, price, text/vision and reasoning metadata, opening on the current model and refreshing each provider's catalog on demand
 - project folder browser (server-side directory listing)
 - settings action center plus composer buttons; typing `/` opens a grouped command
-  palette (engine commands + web controls `/goal`, `/new`, `/clear`) with
-  descriptions/argument hints, `/switch` hidden because the header model picker
-  replaces it, Tab/Enter completes, command output names the command and has Copy
-- goal mode: RPC `goal` bridge + `/goal` parser + composer goal bar/modal with
-  pause/resume/drop; `config.yml` enables `goal.continuationModes: [interactive, rpc]`
+  palette for engine capabilities without a dedicated control, with descriptions
+  and argument hints; commands covered by visible controls (`/switch`,
+  `/model`, `/effort`, `/fast`, `/slow`, `/compact`, `/context`, `/usage`, `/retry`,
+  `/export`, `/rename`, `/update`, etc.) hidden from the list but still typeable,
+  Tab/Enter completes, command output names the command and has Copy
+- goal mode: RPC `goal` bridge + header Goal button + `/goal` parser + composer goal
+  bar/modal with pause/resume/drop; `config.yml` enables
+  `goal.continuationModes: [interactive, rpc]`; attachments on `/goal <objective>`
+  or create-from-modal are appended to the objective as file paths (the goal RPC
+  accepts text only); lifecycle cards (`set/paused/resumed/completed/dropped`) are
+  rendered in the transcript live and rebuilt from session mode-change/goal-completed
+  records on reload; engine `goal` tool calls (model-controlled) update the same cards
 - Tasks side panel: live background/parallel subagents from RPC
   `subagent_lifecycle`/`subagent_progress`, restored via `get_subagents` after
   reload, with Cancel per task

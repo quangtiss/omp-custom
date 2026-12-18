@@ -817,6 +817,10 @@ dump payload `before_provider_request` rồi `omp toks` như bảng phía trên.
   (unit-tested). It merges engine `get_available_commands` with host controls
   `/goal`, `/new`, `/clear`, hides UI duplicates such as `/switch` (model picker
   already covers it), groups entries by source, and shows argument hints.
+- `/goal <objective>` accepts composer attachments (images/files): the web
+  composer appends their saved/local paths to the objective text (the engine's
+  goal RPC schema is `op`/`objective`/`token_budget` only), so the model reads
+  them with its own tools on the first and every auto-continuation turn.
   The header Goal pill opens the same modal for people who never type commands;
   selected composer attachments are appended the same way on create.
 - Goal lifecycle is visible in the transcript as special `role: "goal"` cards
