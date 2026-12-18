@@ -17,7 +17,9 @@ modelRoles:
   # làm judge/unexpected-stop/smol không chạy được.
   task: commandcode/deepseek/deepseek-v4.1-flash-fast
   smol: commandcode/deepseek/deepseek-v4.1-flash-fast
-  image: openrouter/google/gemini-3-pro-image
+  # CLIPROXY (Codex) images endpoint: works through the same connected Codex
+  # account as the cliproxy chat models; the OpenRouter key on this machine is 401.
+  image: cliproxy/gpt-image-2
 async:
   # Job widget/caption authors call an auxiliary model for every job; keep
   # background shells free of model calls.
@@ -31,6 +33,10 @@ recap:
   enabled: false
 tools:
   approvalMode: yolo
+# The generate_image tool is off by default; without it the agent cannot create
+# images even when modelRoles.image points at a usable image model.
+generate_image:
+  enabled: true
 git:
   enabled: true
 statusLine:

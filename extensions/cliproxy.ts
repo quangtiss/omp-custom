@@ -33,10 +33,13 @@ const CODEX_MODEL_META: Record<string, KnownModel> = {
 	"codex-auto-review": { levels: ["low", "medium", "high", "xhigh"], contextWindow: 272000, maxTokens: 128000, input: ["text", "image"] },
 };
 
+const IMAGE_MODEL_RE = /^gpt-image-/;
+
 type ApiModelConfig = {
 	id: string;
 	name: string;
-	api: "openai-completions";
+	api: "openai-completions" | "openai-images";
+	kind?: "chat" | "image";
 	input: ("text" | "image" | "audio")[];
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	reasoning: boolean;
@@ -85,6 +88,24 @@ function modelRows(payload: unknown): unknown[] {
 function toModelConfig(row: unknown): ApiModelConfig | undefined {
 	const id = firstString(read(row, "id"));
 	if (!id) return undefined;
+
+	// CLIProxyAPI serves the Codex image models on /v1/images/generations and
+	// /v1/images/edits. They are a different API/kind (not chat completions), so
+	// register them as image models with the openai-images transport (the api's
+	// default kind is `image`; keep it explicit for `modelRoles.image`).
+	if (IMAGE_MODEL_RE.test(id)) {
+		return {
+			id,
+			name: `${PROVIDER_ID}/${id}`,
+			api: "openai-images",
+			kind: "image",
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			reasoning: false,
+			contextWindow: 10000,
+			maxTokens: 10000,
+		};
+	}
 
 	const known = CODEX_MODEL_META[id];
 	const capabilities = read(row, "capabilities");
