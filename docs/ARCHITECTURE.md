@@ -50,12 +50,20 @@ browser DOM (app.js + commands.js)
 `web/commands.js` is the single catalog adapter (UMD, unit-tested):
 
 1. Host-only slash commands missing from the RPC catalog are declared in
-   `HOST_COMMANDS` (`/goal`, `/new`, `/clear`).
+   `HOST_COMMANDS` (`/goal`, `/new`, `/clear`). They stay typeable via
+   `parseLocal` but are not listed while a visible button covers them.
 2. Commands duplicated by a visible control are hidden in `HIDDEN_COMMANDS`
-   (`/switch` → model picker in the header).
+   (`/switch`, `/model`, `/effort`, `/fast`, `/slow`, `/compact`, `/context`,
+   `/usage`, `/retry`, `/export`, `/rename`, `/session`, `/pin`, `/unpin`,
+   `/refresh-models`, `/update`, `/todo`); they still execute when typed.
 3. Engine commands come from `get_available_commands` / `available_commands_update`.
 4. Palette and Settings → Actions both use the same merge/search result, so they
    never drift. Pure parsing (`parseGoal`, `parseLocal`) lives here, not in DOM code.
+5. Goal is a first-class control: header Goal pill → modal (attachments appended to
+   objective as tool-readable paths), composer goal bar, `/goal` parser, and
+   transcript `role: "goal"` lifecycle cards fed by `goal_updated` live and
+   `mode_change`/`goal-completed` history. Engine `goal` tool calls are folded
+   into those cards rather than shown as generic tool rows.
 
 ## Adding a feature
 

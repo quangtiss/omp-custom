@@ -817,6 +817,20 @@ dump payload `before_provider_request` rồi `omp toks` như bảng phía trên.
   (unit-tested). It merges engine `get_available_commands` with host controls
   `/goal`, `/new`, `/clear`, hides UI duplicates such as `/switch` (model picker
   already covers it), groups entries by source, and shows argument hints.
+  The header Goal pill opens the same modal for people who never type commands;
+  selected composer attachments are appended the same way on create.
+- Goal lifecycle is visible in the transcript as special `role: "goal"` cards
+  (set/paused/resumed/updated/completed/dropped; accent colors and icon). Live
+  transitions come from `goal_updated`; after F5 they are rebuilt from engine
+  `mode_change` and `goal-completed` records (`history_messages`), while the
+  generic `goal` tool row is hidden. While active, the engine's own `goal` tool
+  lets the model inspect/pause/resume/drop/complete the goal; those updates land
+  in the same card stream (`goal-completed` arrives as a real message).
+- Command audit: `/` palette and Settings → Actions now hide commands that have
+  direct UI controls (model/effort/switch/fast/slow/compact/context/usage/retry/
+  export/rename/pin/session/update/refresh-models; host `/goal` `/new` `/clear`
+  stay typeable but are not listed) and keep advanced engine-only commands/skills.
+  Hidden commands still work when typed, so no capability is lost.
 - Goal mode: shared config (`config/config.yml` + installed agent config) enables
   `goal.enabled` and `goal.continuationModes: [interactive, rpc]` so active goals
   auto-continue in omp-web's `--mode rpc` sessions. The bridge exposes RPC `goal`
