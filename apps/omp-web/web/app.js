@@ -876,8 +876,13 @@
           if (v.thread) this.thread = v.thread;
           if (v.model) this.model = v.model;
           if (v.modelId) this.modelId = v.modelId;
-          if (Array.isArray(v.efforts)) this.efforts = v.efforts;
-          if (v.effort) this.effort = v.effort;
+          if (Array.isArray(v.efforts)) {
+            this.efforts = v.efforts;
+            const cur = v.effort || '';
+            this.effort = this.efforts.includes(cur) ? cur : (this.efforts.includes('auto') ? 'auto' : (this.efforts[0] || ''));
+          } else {
+            this.effort = v.effort || '';
+          }
           if (typeof v.fast === 'boolean') this.fast = v.fast;
           if (typeof v.fastEnabled === 'boolean') this.fastEnabled = v.fastEnabled;
           if (typeof v.slow === 'boolean') this.slow = v.slow;
@@ -1971,6 +1976,9 @@
     $('modelText').textContent = t.model || T('default model');
     $('modelBtn').title = t.modelId ? `${t.model} (${t.modelId})` : T('Choose model (Alt K)');
     $('modelBtn').style.setProperty('--prov', providerTone((t.modelId || '').split('/')[0] || t.model));
+    const efforts = Array.isArray(t.efforts) ? t.efforts : [];
+    const hasEffort = efforts.some((x) => x && x !== 'off');
+    $('effortBtn').classList.toggle('hidden', !hasEffort);
     $('effortText').textContent = t.effort ? T(t.effort) : T('effort');
     $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
     // An update runs for a minute (custom) with no other sign of life; keep the
@@ -4536,6 +4544,13 @@
   function selectModel(r) {
     const tab = activeTab();
     if (!tab) return;
+    // Reflect the chosen model's real effort support at once; the session state
+    // below confirms it. `thinking: null` means the model has no effort levels.
+    tab.efforts = Array.isArray(r.thinking) ? r.thinking : [];
+    if (!tab.efforts.includes(tab.effort)) {
+      tab.effort = tab.efforts.includes('auto') ? 'auto' : (tab.efforts[0] || '');
+    }
+    renderHeader();
     tab.send({ type: 'model', provider: r.provider, modelId: r.id });
     closePopover();
     ghost(T('Using {0}', {0: r.name || r.id}));
@@ -4621,7 +4636,10 @@
   function openEffortPicker() {
     const t = activeTab();
     if (!t) return;
-    const levels = (t.efforts && t.efforts.length) ? t.efforts : ['off', 'auto', 'low', 'high', 'max'];
+    // Only the levels the current model actually supports: the engine reports
+    // them per model (empty means no reasoning effort control at all).
+    const levels = Array.isArray(t.efforts) ? t.efforts.filter(Boolean) : [];
+    if (!levels.some((x) => x !== 'off')) return;
     const node = document.createElement('div');
     const list = document.createElement('div');
     list.className = 'levels';
@@ -4869,6 +4887,11 @@
     const t = activeTab();
     const commands = t?.commands || [];
     const modelLabel = t?.model || T('No model yet');
+    const effortLevels = Array.isArray(t?.efforts) ? t.efforts : [];
+    const effortField = effortLevels.length
+      ? `<h3 class="settings-title">Reasoning effort</h3>
+            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${effortLevels.map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>`
+      : `<h3 class="settings-title">Reasoning effort</h3><p class="settings-note">${esc(T('This model has no reasoning effort levels.'))}</p>`;
     const body = `
       <div class="settings-shell">
         <nav class="settings-nav" role="tablist" aria-label="Settings sections">
@@ -4887,8 +4910,7 @@
               <div class="grow"><div class="settings-eyebrow">Active model</div><div class="settings-model">${esc(modelLabel)}</div><div class="muted settings-sub">${esc(t?.modelId || 'The session model')}</div></div>
               <button class="btn" id="settingsModel" type="button">Change model…</button>
             </div>
-            <h3 class="settings-title">Reasoning effort</h3>
-            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${(t?.efforts?.length ? t.efforts : ['auto','off','low','medium','high']).map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>
+            ${effortField}
             <h3 class="settings-title">Runtime</h3>
             <div class="settings-toggles">
               <label class="settings-toggle"><span><strong>Fast mode</strong><small>${esc(T('Priority service tier'))}${t?.fastEnabled ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
@@ -5029,7 +5051,8 @@
         ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
         ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
         $('settingsModel').onclick = () => { closeModal(); setTimeout(openModelPicker, 0); };
-        $('setEffort').onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(T('Effort: {0}', { 0: T(e.target.value) })); };
+        const setEffort = $('setEffort');
+        if (setEffort) setEffort.onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(T('Effort: {0}', { 0: T(e.target.value) })); };
         const toggleLabel = { fast: 'Fast mode', slow: 'Slow mode', auto_compaction: 'Auto-compaction', auto_retry: 'Auto-retry' };
         const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
           if (!t) return;

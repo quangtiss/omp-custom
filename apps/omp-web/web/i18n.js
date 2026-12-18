@@ -152,6 +152,7 @@
     'omp output': 'kết quả omp',
     'Copy': 'Sao chép',
     'Copied': 'Đã sao chép',
+    'This model has no reasoning effort levels.': 'Model này không hỗ trợ mức suy nghĩ.',
     'Reveal in Finder': 'Hiện trong Finder',
     'Click to open · Alt-click to copy': 'Bấm để mở · Alt-click để sao chép',
     'Could not reveal the file.': 'Không hiện được file trong Finder.',

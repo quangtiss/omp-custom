@@ -1303,6 +1303,9 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 "tokens": d["contextUsage"]["tokens"].as_i64().unwrap_or(0),
                 "window": d["contextUsage"]["contextWindow"].as_i64().unwrap_or(0),
                 "effort": d["thinkingLevel"].as_str().unwrap_or_default(),
+                // Empty array for models without reasoning effort support; the UI
+                // hides the effort control instead of offering unsupported levels.
+                "efforts": d["thinkingLevels"].as_array().cloned().unwrap_or_default(),
                 "fast": d["fastModeActive"].as_bool().unwrap_or(false),
                 "fastEnabled": d["fastModeEnabled"].as_bool().unwrap_or(false),
                 "slowSupported": d["slowModeSupported"].as_bool().unwrap_or(false),
@@ -1314,9 +1317,6 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 "interruptMode": d["interruptMode"].as_str().unwrap_or_default(),
                 "goal": d.get("goal").cloned().unwrap_or(Value::Null),
             });
-            if let Some(levels) = d["thinkingLevels"].as_array() {
-                out["efforts"] = json!(levels);
-            }
             if let Some(todo) = d.get("todoPhases") {
                 out["todo"] = todo.clone();
             }
