@@ -24,7 +24,7 @@ function resolvePlaywright() {
     const globalRoot = execSync('npm root -g', { encoding: 'utf8' }).trim();
     const nested = attempt(path.join(globalRoot, 'playwright'));
     if (nested) return nested;
-    // A global CLI can carry playwright as its own dependency (omniroute here);
+    // A global CLI can carry playwright as its own dependency;
     // without this the browser checks silently SKIP on a machine that has one.
     for (const dir of fs.readdirSync(globalRoot)) {
       if (dir.startsWith('.')) continue;
@@ -53,6 +53,8 @@ const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-agent-'));
 // A tiny git project: the panel's Files/Diffs tabs need a real working folder.
 const PROJECT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-proj-'));
 fs.writeFileSync(path.join(PROJECT_DIR, 'a.txt'), 'one\n');
+const LOCAL_IMG = path.join(os.tmpdir(), `omp-web-e2e shot ${Date.now()}.svg`);
+fs.writeFileSync(LOCAL_IMG, '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#1b2233"/></svg>');
 {
   const git = (args) => require('child_process').execFileSync('git', ['-C', PROJECT_DIR, ...args], { stdio: 'ignore' });
   git(['init', '-q']);
@@ -1309,10 +1311,14 @@ const check = (name, ok, detail) => {
     await page.waitForTimeout(300);
     await page.fill('#input', '/planturn');
     await page.click('#send');
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(3500);
+    const clockBefore = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.turn-activity')].pop();
+      return c?.querySelector('.ts-time')?.textContent || '';
+    });
     await page.reload();
     await page.waitForSelector('#input', { timeout: 15000 });
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(2000);
     const liveCard = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('.turn-activity')];
       const c = cards[cards.length - 1];
@@ -1321,12 +1327,20 @@ const check = (name, ok, detail) => {
         busy: document.getElementById('composer').classList.contains('busy'),
         rows: c ? c.querySelectorAll('.ta-body > *').length : 0,
         head: c ? (c.querySelector('.ta-head')?.textContent || '').slice(0, 24) : '',
+        clock: c ? (c.querySelector('.ts-time')?.textContent || '') : '',
         bodyH: c ? c.querySelector('.ta-body').offsetHeight : 0,
       };
     });
     check('the live clock stays on the card that holds the rows',
       liveCard.busy && liveCard.rows > 0 && /\d/.test(liveCard.head),
       JSON.stringify(liveCard));
+    const secsOf = (text) => {
+      const m = /(\d+)\s*([smhd])/.exec(text || '');
+      return m ? Number(m[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[m[2]] || 1) : 0;
+    };
+    check('a reload keeps the running clock instead of restarting at zero',
+      secsOf(clockBefore) >= 2 && secsOf(liveCard.clock) >= secsOf(clockBefore) + 1,
+      JSON.stringify({ before: clockBefore, after: liveCard.clock }));
 
     // The reload rebuilds the same cards from the `todo` rows in history.
     // Before the first row arrives the working card has nothing inside; clicking it
@@ -1664,11 +1678,35 @@ const check = (name, ok, detail) => {
     await page.waitForTimeout(200);
     const lightbox = await page.evaluate(() => !document.getElementById('lightbox').classList.contains('hidden'));
     check('an image attachment opens a preview', lightbox, JSON.stringify({ lightbox }));
+    const previewControls = await page.evaluate(() => ({
+      zoomIn: !!document.getElementById('lightboxZoomIn'),
+      revealHidden: document.getElementById('lightboxReveal')?.classList.contains('hidden'),
+    }));
+    await page.click('#lightboxZoomIn');
+    await page.waitForTimeout(150);
+    const zoomedLabel = await page.evaluate(() => document.getElementById('lightboxZoomReset')?.textContent);
+    check('an image preview has zoom and reveal controls',
+      previewControls.zoomIn && !previewControls.revealHidden && zoomedLabel === '125%',
+      JSON.stringify({ previewControls, zoomedLabel }));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
     const lightboxClosed = await page.evaluate(() => document.getElementById('lightbox').classList.contains('hidden'));
     check('the image preview closes on Escape', lightboxClosed);
     await page.evaluate(() => document.querySelectorAll('#attachments .attachment-remove').forEach((b) => b.click()));
+
+    // A local markdown image (Downloads/temp output, path with spaces) must load
+    // through the authenticated local-image route, not render as alt text.
+    await page.fill('#input', `/showimage ${LOCAL_IMG}`);
+    await page.click('#send');
+    await page.waitForTimeout(800);
+    const localImage = await page.evaluate(() => {
+      const imgs = [...document.querySelectorAll('.md img')];
+      const img = imgs[imgs.length - 1];
+      return img ? { src: img.getAttribute('src') || '', w: img.naturalWidth } : null;
+    });
+    check('a local markdown image renders through local-image',
+      !!localImage && localImage.src.startsWith('/local-image?') && localImage.w > 0,
+      JSON.stringify(localImage));
 
     // Command palette: ⌘K / Ctrl+K opens it, typing filters, Enter runs.
     await page.keyboard.press('Control+k');
@@ -1690,6 +1728,7 @@ const check = (name, ok, detail) => {
     await page.click('.side-tab[data-side="session"]');
 
   } finally {
+    fs.rmSync(LOCAL_IMG, { force: true });
     fs.rmSync(AGENT_DIR, { recursive: true, force: true });
     fs.rmSync(PROJECT_DIR, { recursive: true, force: true });
     await browser.close();

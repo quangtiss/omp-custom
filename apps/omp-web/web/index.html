@@ -80,9 +80,15 @@
         <span class="muted" data-i18n="Images, text and any file up to 20 MB">Images, text and any file up to 20 MB</span>
       </div>
     </div>
-    <div class="lightbox hidden" id="lightbox" role="dialog" aria-label="Image">
+    <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Image">
+      <div class="lightbox-bar">
+        <button class="icon-btn" id="lightboxZoomOut" type="button" title="Zoom out" aria-label="Zoom out" data-i18n-title="Zoom out" data-i18n-aria="Zoom out">−</button>
+        <button class="chip lightbox-zoom" id="lightboxZoomReset" type="button" title="Reset zoom" aria-label="Reset zoom" data-i18n-title="Reset zoom" data-i18n-aria="Reset zoom">100%</button>
+        <button class="icon-btn" id="lightboxZoomIn" type="button" title="Zoom in" aria-label="Zoom in" data-i18n-title="Zoom in" data-i18n-aria="Zoom in">+</button>
+        <button class="chip hidden" id="lightboxReveal" type="button" data-i18n="Reveal in Finder">Reveal in Finder</button>
+        <button class="icon-btn lightbox-close" id="lightboxClose" type="button" data-icon="x" aria-label="Close" data-i18n-aria="Close"></button>
+      </div>
       <img id="lightboxImg" alt="">
-      <button class="icon-btn lightbox-close" id="lightboxClose" type="button" data-icon="x" aria-label="Close"></button>
     </div>
     <div class="composer-wrap" id="composerWrap">
       <div class="palette hidden" id="palette" role="listbox" aria-label="Commands"></div>

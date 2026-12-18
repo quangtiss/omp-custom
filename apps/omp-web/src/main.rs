@@ -93,6 +93,13 @@ struct WsQuery {
     token: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct LocalImageQuery {
+    token: Option<String>,
+    path: Option<String>,
+    cwd: Option<String>,
+}
+
 #[tokio::main]
 async fn main() {
     let mut port = 8787u16;
@@ -160,6 +167,7 @@ async fn main() {
         .route("/format.js", get(format_js))
         .route("/fonts/{name}", get(font))
         .route("/tool-image/{name}", get(tool_image))
+        .route("/local-image", get(local_image))
         .route("/ws", get(ws_handler))
         .with_state(app);
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -252,6 +260,61 @@ async fn purify() -> Response {
 
 async fn format_js() -> Response {
     web_asset("application/javascript; charset=utf-8", include_str!("../web/format.js"))
+}
+
+async fn local_image(State(app): State<App>, Query(q): Query<LocalImageQuery>) -> Response {
+    if q.token.as_deref() != Some(app.token.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let raw = q.path.as_deref().unwrap_or_default().trim();
+    if raw.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let expanded = expand_home_path(raw);
+    let candidate = if expanded.is_absolute() {
+        expanded
+    } else {
+        let base = q
+            .cwd
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(app.cwd.as_str()));
+        base.join(expanded)
+    };
+    let Ok(want) = std::fs::canonicalize(&candidate) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(meta) = std::fs::metadata(&want) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !meta.is_file() || meta.len() > 12 * 1024 * 1024 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = std::fs::read(&want) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = want
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let Some(mime) = image_mime(&bytes, &ext) else {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 async fn tool_image(AxPath(name): AxPath<String>) -> Response {
@@ -403,7 +466,7 @@ async fn handle_command(
                 if s.is_alive() {
                     s.attach(tx.clone(), conn);
                     let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd, "sid": s.id, "adopted": true}));
-                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy}));
+                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy, "startedAt": s.started_at_ms()}));
                     *session = Some(s);
                     return;
                 }
@@ -457,19 +520,30 @@ async fn handle_command(
                     // Rebuilding a long transcript parses megabytes; keep that off
                     // the socket loop or every other tab stalls while it opens.
                     let hp = PathBuf::from(path);
-                    let mut history = tokio::task::spawn_blocking(move || history_messages(&hp))
+                    let hp_read = hp.clone();
+                    let mut history = tokio::task::spawn_blocking(move || history_messages(&hp_read))
                         .await
                         .unwrap_or_default();
-                    // omp writes the transcript at the end of a turn. A reload mid-turn
-                    // has the previous turns on disk but not the prompt that is running
-                    // right now; its events happened before the socket closed and are not
-                    // in the backlog either, so restore it from the parked session.
+                    // omp writes the prompt at turn start and completed assistant/tool
+                    // rows as the turn runs, so a reload mid-turn may have the current
+                    // prompt many rows above the tail (or not on disk yet). Its early
+                    // live events are gone with the closed socket and are not in the
+                    // backlog, so restore the prompt from the parked session when needed.
                     if s.busy && !s.turn_prompt.trim().is_empty() {
-                        let text = s.turn_prompt.trim().to_string();
-                        let already = history.iter().rev().take(4)
-                            .any(|m| m["role"] == "user" && m["text"].as_str().map(str::trim) == Some(text.as_str()));
-                        if !already {
-                            history.push(json!({"role": "user", "text": text}));
+                        let full = s.turn_prompt.trim().to_string();
+                        let (body, _) = split_prompt_attachments(&full);
+                        let text = body.trim().to_string();
+                        let fresh = std::fs::metadata(&hp)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .zip(s.turn_prompt_at)
+                            .is_some_and(|(m, t)| m + Duration::from_secs(1) >= t);
+                        if turn_prompt_missing(&history, &text, fresh) {
+                            let mut row = json!({"role": "user", "text": text});
+                            if !s.turn_attachments.is_empty() {
+                                row["attachments"] = Value::Array(s.turn_attachments.clone());
+                            }
+                            history.push(row);
                         }
                     }
                     let _ = tx.send(json!({
@@ -486,7 +560,7 @@ async fn handle_command(
                         "title": if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() },
                         "cwd": s.cwd,
                     }));
-                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy}));
+                    let _ = tx.send(json!({"type": "reattached", "busy": s.busy, "startedAt": s.started_at_ms()}));
                     *session = Some(s);
                     return;
                 }
@@ -600,7 +674,7 @@ async fn handle_command(
             }
             if !files.is_empty() {
                 text.push_str("\n\nAttached files (local paths; inspect them with your tools):");
-                for file in files {
+                for file in &files {
                     if let Some(path) = file["path"].as_str().filter(|p| !p.is_empty()) {
                         let name = file["name"].as_str().unwrap_or_default();
                         text.push_str(&format!("\n- {name}: {path}"));
@@ -616,6 +690,37 @@ async fn handle_command(
             };
             let busy = s.busy;
             s.turn_prompt = text.clone();
+            s.turn_prompt_at = Some(SystemTime::now());
+            let mut turn_attachments = Vec::new();
+            for im in &images {
+                let Some(data) = im["data"].as_str() else { continue };
+                let mime = im["mimeType"].as_str().unwrap_or("image/png");
+                let Some(url) = store_tool_image(data, mime) else { continue };
+                turn_attachments.push(json!({
+                    "id": "",
+                    "name": "image",
+                    "mime": mime,
+                    "size": 0,
+                    "kind": "image",
+                    "status": "ready",
+                    "preview": url,
+                }));
+            }
+            for file in &files {
+                let Some(path) = file["path"].as_str().filter(|p| !p.is_empty()) else { continue };
+                let name = file["name"].as_str().unwrap_or("file").to_string();
+                let mime = image_name_mime(&name);
+                turn_attachments.push(json!({
+                    "id": "",
+                    "name": name,
+                    "mime": mime.unwrap_or("application/octet-stream"),
+                    "size": 0,
+                    "kind": if mime.is_some() { "image" } else { "file" },
+                    "status": "ready",
+                    "path": path,
+                }));
+            }
+            s.turn_attachments = turn_attachments;
             let mut msg = json!({"type": "prompt", "message": text});
             if !images.is_empty() {
                 msg["images"] = Value::Array(images);
@@ -997,9 +1102,14 @@ struct Session {
     // sessionFile path at startup, but writes the file at the end of the first
     // turn). Hold the title here and write it once the file exists.
     pending_title: Option<String>,
-    // The text of the turn in flight. The transcript file is only written when a
-    // turn ends, so a reload mid-turn must rebuild this prompt from memory.
+    // The text of the turn in flight. omp writes the prompt at turn start, but a
+    // reload can arrive before that record or after many incremental rows; the
+    // parked session keeps the text and when it was sent as a tiebreaker.
     turn_prompt: String,
+    turn_prompt_at: Option<SystemTime>,
+    // Attachments of the turn in flight, rebuilt into a reloaded history row when
+    // omp has not written the prompt record yet.
+    turn_attachments: Vec<Value>,
     // Supported reasoning levels from the last get_state: a model with no effort
     // support reports an empty list (efforts_known = true). Unsupported levels are
     // rejected here so a stale page cannot set one; the engine also clamps, but
@@ -1056,6 +1166,15 @@ impl Session {
             Some(c) => matches!(c.try_wait(), Ok(None)),
             None => false,
         }
+    }
+
+    // Wall-clock start of the turn in flight, so a reloaded page resumes the
+    // timer from the real start instead of restarting at zero.
+    fn started_at_ms(&self) -> u64 {
+        self.turn_prompt_at
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
     }
 
     fn park_key(&self) -> String {
@@ -1226,6 +1345,8 @@ fn spawn_session(
         title: String::new(),
         pending_title: None,
         turn_prompt: String::new(),
+        turn_prompt_at: None,
+        turn_attachments: Vec::new(),
         efforts: Vec::new(),
         efforts_known: false,
         busy: false,
@@ -1480,6 +1601,17 @@ fn has_line_break(text: &str) -> bool {
         .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
 }
 
+fn expand_home_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        home()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
 /// Metadata only: the path is a reference for omp's own tools, so this endpoint
 /// must never read or return file contents.
 fn describe_local_path(raw: &str) -> Result<LocalPathInfo, PathError> {
@@ -1492,13 +1624,7 @@ fn describe_local_path(raw: &str) -> Result<LocalPathInfo, PathError> {
     if has_line_break(trimmed) {
         return Err(PathError::new("line_break", "path contains a line break"));
     }
-    let expanded = if trimmed == "~" {
-        home()
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        home().join(rest)
-    } else {
-        PathBuf::from(trimmed)
-    };
+    let expanded = expand_home_path(trimmed);
     let meta = std::fs::metadata(&expanded).map_err(|e| {
         let code = match e.kind() {
             std::io::ErrorKind::NotFound => "not_found",
@@ -1955,30 +2081,44 @@ fn effort_allowed(known: bool, efforts: &[String], level: &str) -> bool {
     known && !level.is_empty() && efforts.iter().any(|supported| supported == level)
 }
 
-fn image_mime(bytes: &[u8], ext: &str) -> Option<&'static str> {
+fn image_name_mime(name: &str) -> Option<&'static str> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    image_ext_mime(&ext)
+}
+
+fn image_ext_mime(ext: &str) -> Option<&'static str> {
     match ext {
-        "png" => return Some("image/png"),
-        "jpg" | "jpeg" => return Some("image/jpeg"),
-        "gif" => return Some("image/gif"),
-        "webp" => return Some("image/webp"),
-        "bmp" => return Some("image/bmp"),
-        "ico" => return Some("image/x-icon"),
-        "avif" => return Some("image/avif"),
-        "svg" => return Some("image/svg+xml"),
-        _ => {}
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
     }
-    // Files without an extension still preview when the magic bytes say image.
+}
+
+fn image_mime(bytes: &[u8], ext: &str) -> Option<&'static str> {
+    // Magic first: a converted upload keeps its original name/extension, and a
+    // PNG renamed to .jpg must still be served with its real Content-Type.
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF8") {
-        Some("image/gif")
-    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
+        return Some("image/png");
     }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+    if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() > 2 && &bytes[0..2] == b"BM" {
+        return Some("image/bmp");
+    }
+    image_ext_mime(ext)
 }
 
 fn panel_file(cwd: &Path, rel: &str) -> Result<Value, String> {
@@ -2019,12 +2159,25 @@ fn panel_file(cwd: &Path, rel: &str) -> Result<Value, String> {
     Ok(json!({"kind": "text", "text": text, "truncated": truncated}))
 }
 
-fn panel_reveal(cwd: &Path, rel: &str) -> Result<(), String> {
-    let base = cwd.canonicalize().map_err(|e| e.to_string())?;
-    let want = base.join(rel).canonicalize().map_err(|_| "file not found".to_string())?;
-    if !want.starts_with(&base) {
-        return Err("path outside the project".into());
+fn reveal_target(cwd: &Path, rel: &str) -> Result<PathBuf, String> {
+    let expanded = expand_home_path(rel);
+    let (base, candidate) = if expanded.is_absolute() {
+        (None, expanded)
+    } else {
+        let base = cwd.canonicalize().map_err(|e| e.to_string())?;
+        (Some(base.clone()), base.join(expanded))
+    };
+    let want = candidate.canonicalize().map_err(|_| "file not found".to_string())?;
+    if let Some(base) = base {
+        if !want.starts_with(&base) {
+            return Err("path outside the project".into());
+        }
     }
+    Ok(want)
+}
+
+fn panel_reveal(cwd: &Path, rel: &str) -> Result<(), String> {
+    let want = reveal_target(cwd, rel)?;
     #[cfg(target_os = "macos")]
     let spawned = Command::new("open").arg("-R").arg(&want).spawn();
     #[cfg(target_os = "windows")]
@@ -2151,21 +2304,49 @@ fn history_messages(path: &Path) -> Vec<Value> {
         let ts = v["timestamp"].as_str().and_then(iso_ms);
         let role = m["role"].as_str().unwrap_or_default();
         if role == "user" {
+            let imgs = images_of(&m["content"], 8);
             let mut text = text_of(&m["content"]);
             // A screenshot pasted without text has no text to show, but dropping
             // the prompt would leave the turn hanging under someone else's reply.
             if text.trim().is_empty() {
-                let has_image = m["content"]
-                    .as_array()
-                    .map(|a| a.iter().any(|p| p["type"] == "image"))
-                    .unwrap_or(false);
-                if !has_image {
+                if imgs.is_empty() {
                     continue;
                 }
                 text = "[image]".into();
             }
+            let (body, files) = split_prompt_attachments(&text);
             mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
-            out.push(json!({"role": "user", "text": text}));
+            let mut attachments: Vec<Value> = imgs
+                .into_iter()
+                .map(|im| {
+                    json!({
+                        "id": "",
+                        "name": "image",
+                        "mime": im["mimeType"],
+                        "size": 0,
+                        "kind": "image",
+                        "status": "ready",
+                        "preview": im["url"],
+                    })
+                })
+                .collect();
+            for (name, path) in files {
+                let mime = image_name_mime(&name);
+                attachments.push(json!({
+                    "id": "",
+                    "name": name,
+                    "mime": mime.unwrap_or("application/octet-stream"),
+                    "size": 0,
+                    "kind": if mime.is_some() { "image" } else { "file" },
+                    "status": "ready",
+                    "path": path,
+                }));
+            }
+            let mut row = json!({"role": "user", "text": body});
+            if !attachments.is_empty() {
+                row["attachments"] = Value::Array(attachments);
+            }
+            out.push(row);
             turn_user = Some(out.len() - 1);
             turn_start = ts.unwrap_or(0);
             turn_last = turn_start;
@@ -2248,7 +2429,7 @@ fn history_messages(path: &Path) -> Vec<Value> {
                     if !text.is_empty() {
                         out[i]["detail"] = json!(truncate(&text, 20_000));
                     }
-                    let images = images_of(&m["content"]);
+                    let images = images_of(&m["content"], 4);
                     if !images.is_empty() {
                         out[i]["images"] = json!(images);
                     }
@@ -2390,6 +2571,23 @@ fn plans_per_turn(out: &mut Vec<Value>) {
     *out = kept;
 }
 
+// A matching user row counts as the live prompt when it is the tail, or when the
+// transcript was touched at/after the prompt was sent (its work rows follow it).
+// Otherwise it is an identical prompt from an earlier turn and must not mask the
+// new prompt that omp has not written yet.
+fn turn_prompt_missing(history: &[Value], text: &str, file_fresh: bool) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let Some(i) = history.iter().rposition(|m| {
+        m["role"] == "user" && m["text"].as_str().map(str::trim) == Some(text)
+    }) else {
+        return true;
+    };
+    i + 1 < history.len() && !file_fresh
+}
+
 fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64) {
     if let Some(i) = idx {
         let ms = last - start;
@@ -2433,6 +2631,38 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+const ATTACH_HEADER: &str = "\n\nAttached files (local paths; inspect them with your tools):";
+
+// Attach-by-path prompts carry a server-appended bullet list. Keep it out of the
+// bubble text and rebuild the attachments so a reload has the same previews/paths.
+fn split_prompt_attachments(text: &str) -> (String, Vec<(String, String)>) {
+    let Some(idx) = text.rfind(ATTACH_HEADER) else {
+        return (text.to_string(), Vec::new());
+    };
+    let rest = &text[idx + ATTACH_HEADER.len()..];
+    let mut files = Vec::new();
+    for raw in rest.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(item) = line.strip_prefix("- ") else {
+            return (text.to_string(), Vec::new());
+        };
+        let Some((name, path)) = item.split_once(": ") else {
+            return (text.to_string(), Vec::new());
+        };
+        if path.trim().is_empty() {
+            return (text.to_string(), Vec::new());
+        }
+        files.push((name.trim().to_string(), path.trim().to_string()));
+    }
+    if files.is_empty() {
+        return (text.to_string(), Vec::new());
+    }
+    (text[..idx].to_string(), files)
+}
+
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -2448,7 +2678,7 @@ fn text_of(content: &Value) -> String {
 
 // Tool results can carry screenshots (computer use, image reads). Store them
 // once under ~/.cache/omp-web/tool-images and send a URL, not base64.
-fn images_of(content: &Value) -> Vec<Value> {
+fn images_of(content: &Value, limit: usize) -> Vec<Value> {
     let Value::Array(parts) = content else {
         return Vec::new();
     };
@@ -2464,7 +2694,7 @@ fn images_of(content: &Value) -> Vec<Value> {
             let url = store_tool_image(data, mime)?;
             Some(json!({"mimeType": mime, "url": url}))
         })
-        .take(4)
+        .take(limit)
         .collect()
 }
 
@@ -3302,6 +3532,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            turn_prompt_at: None,
+            turn_attachments: Vec::new(),
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
@@ -3338,6 +3570,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            turn_prompt_at: None,
+            turn_attachments: Vec::new(),
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
@@ -3395,6 +3629,54 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["role"], "user");
         assert_eq!(msgs[0]["text"], "[image]");
+        assert_eq!(msgs[0]["attachments"][0]["kind"], "image");
+        assert!(msgs[0]["attachments"][0]["preview"].as_str().unwrap().starts_with("/tool-image/"));
+    }
+
+    #[test]
+    fn user_history_rebuilds_path_attachments_without_their_text_suffix() {
+        let path = write_jsonl("pathatt", &[
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"draw this\n\nAttached files (local paths; inspect them with your tools):\n- shot.png: /Users/a/Downloads/shot.png\n- notes.txt: /tmp/notes.txt"}]}}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["text"], "draw this");
+        let att = msgs[0]["attachments"].as_array().unwrap();
+        assert_eq!(att.len(), 2);
+        assert_eq!(att[0]["kind"], "image");
+        assert_eq!(att[0]["path"], "/Users/a/Downloads/shot.png");
+        assert_eq!(att[1]["kind"], "file");
+        assert_eq!(att[1]["path"], "/tmp/notes.txt");
+    }
+
+    #[test]
+    fn local_image_mime_prefers_magic_bytes_and_supports_svg() {
+        assert_eq!(image_mime(&[0xFF, 0xD8, 0xFF, 0x00], "png"), Some("image/jpeg"));
+        assert_eq!(image_mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "svg"), Some("image/svg+xml"));
+        assert_eq!(image_mime(b"plain text", ""), None);
+    }
+
+    #[test]
+    fn reveal_allows_absolute_files_but_keeps_relative_paths_inside_the_project() {
+        let dir = std::env::temp_dir().join(format!(
+            "omp-web-reveal-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inside = dir.join("shot.png");
+        std::fs::write(&inside, b"x").unwrap();
+        let outside = dir.with_extension("outside.png");
+        std::fs::write(&outside, b"x").unwrap();
+        assert!(reveal_target(&dir, "shot.png").is_ok());
+        assert!(reveal_target(&dir, "../outside.png").is_err());
+        assert_eq!(reveal_target(&dir, outside.to_str().unwrap()).unwrap(), outside.canonicalize().unwrap());
+        let _ = std::fs::remove_file(outside);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3432,6 +3714,8 @@ mod tests {
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
+            turn_prompt_at: None,
+            turn_attachments: Vec::new(),
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
@@ -3443,6 +3727,38 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(150));
         assert!(!session.is_alive());
+    }
+
+    #[test]
+    fn a_long_running_turn_keeps_its_prompt_above_the_incremental_rows() {
+        // omp appends completed assistant/tool rows during a turn. After more than
+        // four of them a reload still must not inject a second user bubble at the
+        // tail (which looked like a new working turn).
+        let history: Vec<Value> = vec![
+            json!({"role": "user", "text": "first turn"}),
+            json!({"role": "assistant", "text": "done"}),
+            json!({"role": "user", "text": "running turn"}),
+            json!({"role": "thinking", "text": "..."}),
+            json!({"role": "tool", "name": "bash", "hint": "ls", "done": true}),
+            json!({"role": "assistant", "text": "checking"}),
+            json!({"role": "tool", "name": "read", "hint": "a", "done": true}),
+            json!({"role": "assistant", "text": "still"}),
+        ];
+        assert!(!turn_prompt_missing(&history, "running turn", true));
+        // An identical prompt from the previous turn is stale until omp touches the
+        // file for the new turn; the new prompt must still be injected.
+        let old: Vec<Value> = vec![
+            json!({"role": "user", "text": "same"}),
+            json!({"role": "assistant", "text": "old answer"}),
+        ];
+        assert!(turn_prompt_missing(&old, "same", false));
+        assert!(!turn_prompt_missing(&old, "same", true));
+        // A prompt already written at the tail is present even before more writes.
+        let tail = vec![json!({"role": "user", "text": "same"})];
+        assert!(!turn_prompt_missing(&tail, "same", false));
+        // Nothing on disk yet.
+        assert!(turn_prompt_missing(&old, "fresh prompt", true));
+        assert!(turn_prompt_missing(&[], "fresh prompt", false));
     }
 
     #[test]

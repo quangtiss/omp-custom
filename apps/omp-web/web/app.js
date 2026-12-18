@@ -288,7 +288,7 @@
   const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
   const basename = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '—';
   const PROVIDER_COLORS = {
-    commandcode: '#8b7cff', omniroute: '#4fc3f7', openrouter: '#5fd0a0',
+    commandcode: '#8b7cff', cliproxy: '#4fc3f7', openrouter: '#5fd0a0',
     deepinfra: '#f0b866', openai: '#9aa7bb', anthropic: '#e8a687',
     google: '#6fb2ff', deepseek: '#5b9dff', moonshot: '#b69cff',
     mistral: '#ffad66', 'github-copilot': '#c4cddd', apple: '#a8b0c2',
@@ -932,7 +932,7 @@
           this.ready = true;
           this.offline = false;
           this.busy = !!v.busy;
-          if (this.busy) this.turnStart = this.turnStart || Date.now();
+          if (this.busy) this.turnStart = Number(v.startedAt) || this.turnStart || Date.now();
           // A replayed turn that is already over satisfies a restored queue now;
           // a running one waits for its prompt_result.
           if (this._resumeQueue && !this.busy) {
@@ -987,11 +987,15 @@
             if (current && S.modalKind === 'path') closeModal();
             break;
           }
-          this.attachments.push({
-            id: v.id, name: String(v.name || 'file'), mime: 'application/octet-stream',
-            size: Number(v.size) || 0, kind: 'file', status: 'ready',
-            path: String(v.path || ''), isDir: !!v.isDir,
-          });
+          {
+            const name = String(v.name || 'file');
+            const mime = v.isDir ? '' : imageNameMime(name);
+            this.attachments.push({
+              id: v.id, name, mime: mime || 'application/octet-stream',
+              size: Number(v.size) || 0, kind: mime ? 'image' : 'file', status: 'ready',
+              path: String(v.path || ''), isDir: !!v.isDir,
+            });
+          }
           if (this === activeTab()) renderAttachments();
           // A stale reply (modal already closed or reopened) must not close the
           // dialog the user is working in now.
@@ -1200,8 +1204,11 @@
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;
-          if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
-          if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
+          if (this.turnStart) {
+            const elapsed = Date.now() - this.turnStart;
+            if (this.turnUser) this.turnUser.elapsedMs = elapsed;
+            this._turnElapsed = elapsed;
+          }
           this.ready = true;
           this.done = true;
           if (!seen) {
@@ -1233,8 +1240,11 @@
           this.busy = false;
           this._activityBox = null;
           this._lastActivityEl = null;
-          if (this.turnUser && this.turnStart) this.turnUser.elapsedMs = Date.now() - this.turnStart;
-          if (this.turnUser?.elapsedMs) this._turnElapsed = this.turnUser.elapsedMs;
+          if (this.turnStart) {
+            const elapsed = Date.now() - this.turnStart;
+            if (this.turnUser) this.turnUser.elapsedMs = elapsed;
+            this._turnElapsed = elapsed;
+          }
           this.ready = true;
           this.done = true;
           if (!seen) {
@@ -1845,6 +1855,7 @@
     if (v.kind === 'image' && v.dataUrl) {
       img.src = v.dataUrl;
       img.alt = name;
+      if (name) { img.dataset.path = name; img.dataset.cwd = activeTab()?.cwd || ''; }
       img.classList.remove('hidden');
       return;
     }
@@ -2736,17 +2747,22 @@
       wrap.className = `msg user${live ? ' in' : ''}`;
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
-      bubble.replaceChildren(linkify(m.text || ''));
+      const cwd = activeTab()?.cwd || '';
+      const hasPreview = (m.attachments || []).some((a) => !!attachmentPreview(a, cwd));
+      const shownText = m.text === '[image]' && hasPreview ? '' : (m.text || '');
+      bubble.replaceChildren(linkify(shownText));
       if (m.attachments && m.attachments.length) {
         const strip = document.createElement('div');
         strip.className = 'bubble-attachments';
         for (const a of m.attachments) {
           const item = document.createElement('span');
-          item.className = `bubble-attachment ${a.kind}`;
-          if (a.kind === 'image' && a.preview) {
+          const preview = attachmentPreview(a, cwd);
+          item.className = `bubble-attachment ${preview ? 'image' : a.kind}`;
+          if (preview) {
             const img = document.createElement('img');
-            img.src = a.preview;
+            img.src = preview;
             img.alt = a.name;
+            if (a.path) { img.dataset.path = a.path; img.dataset.cwd = cwd; }
             item.appendChild(img);
           } else {
             item.innerHTML = icon('file');
@@ -2934,26 +2950,6 @@
       }));
   }
 
-  function openLightbox(src, alt) {
-    const ov = document.createElement('div');
-    ov.className = 'lightbox';
-    ov.setAttribute('role', 'dialog');
-    ov.setAttribute('aria-modal', 'true');
-    ov.setAttribute('aria-label', alt || T('Image preview'));
-    const im = document.createElement('img');
-    im.src = src;
-    im.alt = alt || '';
-    const close = () => {
-      ov.remove();
-      document.removeEventListener('keydown', onKey);
-    };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
-    ov.addEventListener('click', close);
-    document.addEventListener('keydown', onKey);
-    ov.append(im);
-    document.body.append(ov);
-  }
-
   function setToolImages(d, m) {
     const imgs = m.images || [];
     let box = d.querySelector('.tool-images');
@@ -2971,9 +2967,69 @@
       el.src = im.url || `data:${im.mimeType};base64,${im.data}`;
       el.alt = m.name || 'tool output';
       el.loading = 'lazy';
-      el.addEventListener('click', () => openLightbox(el.src, el.alt));
+      if (im.url && im.url.startsWith('/tool-image/')) el.dataset.path = `~/.cache/omp-web/tool-images/${im.url.split('/').pop()}`;
       return el;
     }));
+  }
+
+  // Local file paths in markdown images (Downloads, temp outputs) cannot be
+  // loaded by the browser directly: `file://` is stripped by the sanitizer and
+  // absolute paths hit omp-web's origin and 404 (alt text only). Route them
+  // through the authenticated local-image endpoint while keeping remote/data
+  // images untouched.
+  function localImageUrl(path, cwd) {
+    const q = new URLSearchParams({ token, path: String(path) });
+    if (cwd) q.set('cwd', String(cwd));
+    return `/local-image?${q.toString()}`;
+  }
+  function localImageSource(href, cwd) {
+    let s = String(href || '').trim();
+    if (!s) return '';
+    if (/^(?:https?:|data:|blob:|\/\/|\/local-image(?:\?|$)|\/tool-image\/)/i.test(s)) return s;
+    if (/^file:\/\//i.test(s)) {
+      s = s.replace(/^file:\/\/(?:localhost)?/i, '');
+      try { s = decodeURIComponent(s); } catch {}
+    }
+    return localImageUrl(s, cwd);
+  }
+  const mdRenderer = new marked.Renderer();
+  const mdBaseImage = mdRenderer.image.bind(mdRenderer);
+  mdRenderer.image = function (token) {
+    return mdBaseImage({ ...token, href: localImageSource(token.href, activeTab()?.cwd || '') });
+  };
+  // CommonMark rejects spaces in a bare image destination, so an agent writing
+  // `![shot](/Users/me/Downloads/my shot.png)` would render the alt text/raw
+  // syntax instead of an image. Wrap local destinations with spaces in <...>;
+  // skip fenced and inline code so examples stay verbatim.
+  function normalizeLocalMarkdownImages(text) {
+    const lines = String(text || '').split('\n');
+    let fence = '';
+    return lines.map((line) => {
+      const fm = /^\s*(```+|~~~+)/.exec(line);
+      if (fm) {
+        if (!fence) fence = fm[1][0];
+        else if (fm[1][0] === fence) fence = '';
+        return line;
+      }
+      if (fence) return line;
+      return line.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g, (whole, alt, dest, offset, full) => {
+        if ((full.slice(0, offset).match(/`/g) || []).length % 2) return whole;
+        let raw = dest.trim();
+        let title = '';
+        if (!raw.startsWith('<')) {
+          const tm = /\s+("[^"]*"|'[^']*')$/.exec(raw);
+          if (tm) { raw = raw.slice(0, tm.index).trim(); title = tm[0]; }
+        } else {
+          return whole;
+        }
+        if (/^(?:https?:|data:|blob:|\/\/|\/local-image(?:\?|$)|\/tool-image\/)/i.test(raw)) return whole;
+        if (!/\s/.test(raw)) return whole;
+        return `![${alt}](<${raw}>${title})`;
+      });
+    }).join('\n');
+  }
+  function parseMarkdown(text) {
+    return marked.parse(normalizeLocalMarkdownImages(text), { renderer: mdRenderer });
   }
 
   function applyMarkdown(target, html) {
@@ -3016,14 +3072,14 @@
     target._mdScanned = full.length;
     const end = target._mdEnd || 0;
     if (end > target._mdDone) {
-      const html = DOMPurify.sanitize(marked.parse(full.slice(target._mdDone, end)));
+      const html = DOMPurify.sanitize(parseMarkdown(full.slice(target._mdDone, end)));
       const box = document.createElement('div');
       box.innerHTML = html;
       tail.textContent = '';
       while (box.firstChild) target.insertBefore(box.firstChild, tail);
       target._mdDone = end;
     }
-    const tailHtml = DOMPurify.sanitize(marked.parse(full.slice(target._mdDone)));
+    const tailHtml = DOMPurify.sanitize(parseMarkdown(full.slice(target._mdDone)));
     if (tail.dataset.html !== tailHtml) {
       tail.dataset.html = tailHtml;
       tail.innerHTML = tailHtml;
@@ -3049,7 +3105,7 @@
       target.classList.remove('streaming');
       const tail = target.lastElementChild;
       if (tail && tail.classList.contains('md-tail')) tail.remove();
-      const next = DOMPurify.sanitize(marked.parse(m.text || ''));
+      const next = DOMPurify.sanitize(parseMarkdown(m.text || ''));
       const changed = applyMarkdown(target, next);
       decorate(target);
       if (!m._streamed && changed && before && target.offsetHeight !== before) animateHeight(target, before, target.offsetHeight);
@@ -3333,6 +3389,13 @@
       a.target = '_blank';
       a.rel = 'noreferrer noopener';
     });
+    // Raw HTML <img src="/Users/..."> also bypassed markdown's renderer. Point
+    // every still-local src at the authenticated local-image endpoint.
+    root.querySelectorAll('img[src]').forEach((img) => {
+      const raw = img.getAttribute('src') || '';
+      const next = localImageSource(raw, activeTab()?.cwd || '');
+      if (next && next !== raw) img.setAttribute('src', next);
+    });
     root.querySelectorAll('table').forEach((table) => {
       if (table.closest('.md-card')) return;
       const wrap = document.createElement('div');
@@ -3468,13 +3531,33 @@
     drawPalette();
   }
 
-  const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif)$/i;
+  const IMAGE_TYPES = /^image\//i;
   // Small PNG/JPEG/WebP bytes are sent as-is: re-encoding them through a canvas
   // throws away text sharpness, and omp already downsizes large images itself.
   const RAW_IMAGE_TYPES = /^image\/(png|jpe?g|webp)$/i;
   const RAW_IMAGE_MAX = 800_000;
   const MAX_ATTACHMENTS = 8;
   const MAX_UPLOAD = 20 * 1024 * 1024;
+  const IMAGE_NAME_TYPES = /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico|tiff?|heic|heif)$/i;
+  const IMAGE_MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', svg: 'image/svg+xml', ico: 'image/x-icon', tif: 'image/tiff', tiff: 'image/tiff' };
+  function imageNameMime(name) {
+    const m = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    return m ? (IMAGE_MIME_BY_EXT[m[1].toLowerCase()] || '') : '';
+  }
+  function isImageFile(file) {
+    return /^image\//i.test(String(file?.type || '')) || IMAGE_NAME_TYPES.test(String(file?.name || ''));
+  }
+  function attachmentPreview(a, cwd) {
+    if (!a) return '';
+    if (a.preview) return a.preview;
+    if (a.path && (a.kind === 'image' || imageNameMime(a.name))) return localImageUrl(a.path, cwd);
+    return '';
+  }
+  function uploadName(name, mime) {
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg' }[mime];
+    if (!ext) return name;
+    return `${String(name || 'image').replace(/\.[^./]+$/, '')}.${ext}`;
+  }
 
   function readDataUrl(file) {
     return new Promise((resolve, reject) => {
@@ -3531,24 +3614,32 @@
     for (const file of files) {
       if (file.size > MAX_UPLOAD) { ghost(T('{0}: file exceeds 20 MB — use Attach by path', {0: file.name})); continue; }
       const id = `a${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const image = IMAGE_TYPES.test(file.type);
-      const keepOriginal = image && file.size <= RAW_IMAGE_MAX && RAW_IMAGE_TYPES.test(file.type);
+      const image = isImageFile(file);
+      const keepOriginal = image && file.size <= RAW_IMAGE_MAX
+        && (RAW_IMAGE_TYPES.test(String(file.type || '')) || /\.(png|jpe?g|webp)$/i.test(file.name || ''));
       const item = {
-        id, name: file.name || 'file', mime: file.type || 'application/octet-stream',
-        size: file.size, kind: image ? 'image' : 'file', status: image ? 'ready' : 'uploading',
+        id, name: file.name || 'file', mime: file.type || imageNameMime(file.name) || 'application/octet-stream',
+        size: file.size, kind: image ? 'image' : 'file', status: 'uploading',
       };
       t.attachments.push(item);
       renderAttachments();
       try {
-        const dataUrl = image && !keepOriginal ? await prepareImage(file) : await readDataUrl(file);
+        let dataUrl = image && !keepOriginal ? await prepareImage(file) : await readDataUrl(file);
+        if (image && !/^data:image\//i.test(dataUrl)) {
+          const mime = imageNameMime(item.name) || file.type || 'image/png';
+          const comma = dataUrl.indexOf(',');
+          if (comma >= 0) dataUrl = `data:${mime};base64,${dataUrl.slice(comma + 1)}`;
+        }
+        const dataMime = /^data:([^;,]+)/.exec(dataUrl)?.[1] || '';
         if (image) {
           item.preview = dataUrl;
           item.b64 = dataUrl.split(',')[1] || '';
-          item.mime = /^data:([^;,]+)/.exec(dataUrl)?.[1] || file.type || item.mime;
-        } else {
-          if (!t.send({ type: 'upload', id, name: item.name, mime: item.mime, data: dataUrl.split(',')[1] || '' })) {
-            item.status = 'error'; item.error = 'disconnected';
-          }
+          item.mime = /^image\//i.test(dataMime) ? dataMime : (imageNameMime(item.name) || file.type || 'image/png');
+        }
+        // Keep the served copy so the transcript can show it, reveal it in
+        // Finder, and still render it after the inline base64 prompt is gone.
+        if (!t.send({ type: 'upload', id, name: uploadName(item.name, item.mime), mime: item.mime, data: item.b64 || dataUrl.split(',')[1] || '' })) {
+          item.status = 'error'; item.error = 'disconnected';
         }
       } catch {
         item.status = 'error'; item.error = 'read failed';
@@ -3568,10 +3659,12 @@
     for (const a of items) {
       const node = document.createElement('div');
       node.className = `attachment ${a.kind}${a.status === 'error' ? ' error' : ''}${a.status === 'uploading' ? ' uploading' : ''}`;
-      if (a.kind === 'image' && a.preview) {
+      const preview = attachmentPreview(a, t.cwd || '');
+      if (preview) {
         const img = document.createElement('img');
-        img.src = a.preview;
+        img.src = preview;
         img.alt = a.name;
+        if (a.path) { img.dataset.path = a.path; img.dataset.cwd = t.cwd || ''; }
         node.appendChild(img);
       } else {
         const ic = document.createElement('span');
@@ -3708,8 +3801,10 @@
     const images = attachments
       .filter((a) => a.kind === 'image' && a.b64)
       .map((a) => ({ type: 'image', data: a.b64, mimeType: a.mime }));
+    // Path-attached images carry no inline b64; send them as local paths so the
+    // engine can read them with its tools. Uploaded images have both and stay inline.
     const files = attachments
-      .filter((a) => a.kind === 'file' && a.path)
+      .filter((a) => a.path && !a.b64)
       .map((a) => ({ path: a.path, name: a.name, mime: a.mime }));
     return { type: 'prompt', text, images, files };
   }
@@ -3718,7 +3813,7 @@
   // base64 body are only needed to send the message; keeping them per message
   // multiplies the image bytes in RAM for the whole life of the tab.
   function sentAttachments(list) {
-    return (list || []).map((a) => ({ id: a.id, name: a.name, mime: a.mime, size: a.size, kind: a.kind, status: 'ready' }));
+    return (list || []).map((a) => ({ id: a.id, name: a.name, mime: a.mime, size: a.size, kind: a.kind, status: 'ready', path: a.path || '', isDir: !!a.isDir }));
   }
 
   function queuePrompt(t, text, attachments) {
@@ -5570,26 +5665,100 @@
     addFiles(files);
   });
 
-  // Image preview: click a thumbnail anywhere to look at it full size.
+  // Image preview: click a thumbnail anywhere to look at it full size, with
+  // zoom controls and a Reveal in Finder action when the image has a local file.
   const lightbox = $('lightbox');
-  function openLightbox(src, alt) {
-    if (!src) return;
-    $('lightboxImg').src = src;
-    $('lightboxImg').alt = alt || '';
-    lightbox.classList.remove('hidden');
+  const lightboxImg = $('lightboxImg');
+  const LIGHTBOX_MAX = 8;
+  const LIGHTBOX_MIN = 0.25;
+  let lightboxZoom = 1;
+  let lightboxBase = { w: 0, h: 0 };
+  let lightboxReveal = null;
+
+  function revealFromImg(img) {
+    if (!img) return null;
+    if (img.dataset.path) return { path: img.dataset.path, cwd: img.dataset.cwd || '' };
+    const src = img.getAttribute('src') || img.src || '';
+    try {
+      const u = new URL(src, location.origin);
+      if (u.pathname === '/local-image') {
+        return { path: u.searchParams.get('path') || '', cwd: u.searchParams.get('cwd') || '' };
+      }
+      if (u.pathname.startsWith('/tool-image/')) {
+        return { path: `~/.cache/omp-web/tool-images/${u.pathname.split('/').pop()}`, cwd: '' };
+      }
+    } catch {}
+    return null;
   }
+  function applyLightboxZoom() {
+    const label = $('lightboxZoomReset');
+    if (label) label.textContent = `${Math.round(lightboxZoom * 100)}%`;
+    if (!lightboxBase.w) return;
+    lightboxImg.style.maxWidth = 'none';
+    lightboxImg.style.maxHeight = 'none';
+    lightboxImg.style.width = `${Math.round(lightboxBase.w * lightboxZoom)}px`;
+    lightboxImg.style.height = `${Math.round(lightboxBase.h * lightboxZoom)}px`;
+  }
+  function fitLightbox() {
+    const nw = lightboxImg.naturalWidth || 0;
+    const nh = lightboxImg.naturalHeight || 0;
+    if (!nw || !nh) return;
+    const maxW = Math.max(120, innerWidth * 0.92);
+    const maxH = Math.max(120, innerHeight * 0.80 - 52);
+    const fit = Math.min(1, maxW / nw, maxH / nh);
+    lightboxBase = { w: nw * fit, h: nh * fit };
+    applyLightboxZoom();
+  }
+  function setLightboxZoom(z) {
+    lightboxZoom = Math.min(LIGHTBOX_MAX, Math.max(LIGHTBOX_MIN, z));
+    applyLightboxZoom();
+  }
+  function openLightbox(src, alt, reveal) {
+    if (!src) return;
+    lightboxZoom = 1;
+    lightboxBase = { w: 0, h: 0 };
+    lightboxReveal = reveal || null;
+    lightboxImg.style.width = '';
+    lightboxImg.style.height = '';
+    lightboxImg.style.maxWidth = '';
+    lightboxImg.style.maxHeight = '';
+    lightboxImg.src = src;
+    lightboxImg.alt = alt || '';
+    const revealBtn = $('lightboxReveal');
+    if (revealBtn) revealBtn.classList.toggle('hidden', !(lightboxReveal && lightboxReveal.path));
+    if ($('lightboxZoomReset')) $('lightboxZoomReset').textContent = '100%';
+    lightbox.classList.remove('hidden');
+    if (lightboxImg.complete && lightboxImg.naturalWidth) fitLightbox();
+  }
+  lightboxImg.addEventListener('load', fitLightbox);
   function closeLightbox() {
     lightbox.classList.add('hidden');
-    $('lightboxImg').removeAttribute('src');
+    lightboxImg.removeAttribute('src');
+    lightboxImg.style.width = '';
+    lightboxImg.style.height = '';
+    lightboxReveal = null;
   }
   document.addEventListener('click', (e) => {
-    const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img, .md img, .file-image');
-    if (img) { e.preventDefault(); openLightbox(img.src, img.alt); }
+    const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img, .md img, .file-image, .tool-images img');
+    if (!img) return;
+    e.preventDefault();
+    openLightbox(img.currentSrc || img.src, img.alt, revealFromImg(img));
   });
   $('lightboxClose').addEventListener('click', closeLightbox);
+  $('lightboxZoomIn').addEventListener('click', () => setLightboxZoom(lightboxZoom * 1.25));
+  $('lightboxZoomOut').addEventListener('click', () => setLightboxZoom(lightboxZoom / 1.25));
+  $('lightboxZoomReset').addEventListener('click', () => setLightboxZoom(1));
+  $('lightboxReveal').addEventListener('click', () => {
+    const t = activeTab();
+    if (!t || !lightboxReveal || !lightboxReveal.path) return;
+    t.send({ type: 'panel', op: 'reveal', path: lightboxReveal.path, cwd: lightboxReveal.cwd || t.cwd || '' });
+  });
   lightbox.addEventListener('click', (e) => { if (e.target === lightbox) closeLightbox(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) { e.preventDefault(); closeLightbox(); }
+    if (lightbox.classList.contains('hidden')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); setLightboxZoom(lightboxZoom * 1.25); }
+    else if (e.key === '-') { e.preventDefault(); setLightboxZoom(lightboxZoom / 1.25); }
   }, true);
 
   function updatePending() {

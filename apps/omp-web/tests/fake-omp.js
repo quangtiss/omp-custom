@@ -475,6 +475,24 @@ rl.on('line', (line) => {
         setTimeout(() => send({ type: 'session_settled' }), 720);
         break;
       }
+      if (typeof v.message === 'string' && v.message.startsWith('/showimage ')) {
+        // Markdown local-image fixture: the browser must load a file path from
+        // disk through the local-image route (not just show the alt title).
+        const img = v.message.slice('/showimage '.length).trim();
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const text = `Generated image:
+
+![local shot](${img})`;
+        const now = new Date().toISOString();
+        histRows.push({ type: 'message', timestamp: now, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        histRows.push({ type: 'message', timestamp: now, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+        writeHistory();
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: text } });
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 200);
+        setTimeout(() => send({ type: 'session_settled' }), 220);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/steer')) {
         // Mirrors a steered continuation: the engine settles the first turn with
         // `sessionSettled:false`, runs the continuation, then reports idle with
