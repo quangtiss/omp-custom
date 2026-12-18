@@ -1,0 +1,22 @@
+#!/bin/sh
+# Open CLIProxyAPI's local management panel and copy its management key.
+# macOS: restarts the launchd service when it is not answering.
+set -eu
+URL="http://127.0.0.1:8317/management.html"
+if ! curl -fsS -m 1 -o /dev/null "http://127.0.0.1:8317/" 2>/dev/null; then
+  if command -v launchctl >/dev/null 2>&1; then
+    launchctl kickstart -k "gui/$(id -u)/local.cliproxy" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+fi
+if [ -f "$HOME/.cliproxy/management.key" ] && command -v pbcopy >/dev/null 2>&1; then
+  pbcopy < "$HOME/.cliproxy/management.key"
+  echo "Management key copied to clipboard: $HOME/.cliproxy/management.key"
+fi
+if command -v open >/dev/null 2>&1; then
+  open "$URL"
+elif command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$URL"
+else
+  echo "$URL"
+fi

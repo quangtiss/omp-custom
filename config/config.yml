@@ -12,9 +12,6 @@ computer:
   maxHeight: 2400
 modelRoles:
   default: commandcode/deepseek/deepseek-v4.1-flash
-  # `omniroute/qwen-cld/deepseek-v4.1-flash-1017` không còn trong model registry
-  # (2026-12-07) → mọi vai phụ đều "does not resolve to a compatible model",
-  # làm judge/unexpected-stop/smol không chạy được.
   task: commandcode/deepseek/deepseek-v4.1-flash-fast
   smol: commandcode/deepseek/deepseek-v4.1-flash-fast
   # CLIPROXY (Codex) images endpoint: works through the same connected Codex

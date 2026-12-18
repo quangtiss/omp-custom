@@ -93,7 +93,8 @@ omp-custom-update all       # web -> engine -> custom
 
 1. Khôi phục đăng nhập provider (không nằm trong repo). Chọn một cách:
    - Máy cũ: `omp auth export > omp-credentials.json` (giữ file bí mật, đừng commit), máy mới: `omp auth import omp-credentials.json`.
-   - Hoặc đăng nhập lại trong omp; riêng `omniroute` sẽ hỏi API key khi login.
+   - Hoặc đăng nhập lại trong omp; riêng `cliproxy` sẽ hỏi API key khi login.
+   - CLIProxyAPI: cài binary `cli-proxy-api`, tạo `~/.cliproxy/config.yaml` (xem `config.example.yaml` upstream), rồi đăng nhập provider bằng `cli-proxy-api -codex-login` / `-claude-login` / `-kimi-login` …
 2. CLI phụ thuộc được cài tự động khi có sẵn trình quản lý gói: `rtk` qua `brew` (macOS/Linux) hoặc `winget` (Windows), `graphifyy` qua `uv`, `playwright-cli` và `rea` qua `npm`. Nếu máy thiếu `brew`/`winget`/`uv`/`npm`, script in hướng dẫn cài tay. Bỏ qua bước này bằng `OMP_CUSTOM_SKIP_DEPS=1`; riêng `rea` (~202 MB) bỏ qua bằng `OMP_CUSTOM_SKIP_REA=1`. Tùy chọn cài `skillspector` để quét bảo mật.
 3. Trên macOS, nếu có Xcode CLT thì `install.sh` build `vn-type`/`ocr` vào `~/.local/bin`; lần đầu dùng `vn-type` phải cấp quyền Accessibility cho app chạy `omp`.
 4. Tùy chọn: `omp tiny-models download lfm2.5-230m` (~214 MB) để `title.generator: tiny` sinh tiêu đề session bằng model local thay vì im lặng bỏ qua.
@@ -117,7 +118,7 @@ omp-custom-update all       # web -> engine -> custom
 | `skills/design-taste-frontend/` | skill | [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill) | Dựng landing page công ty bằng trình duyệt thật + checker/finish gate | Node 22+, Chrome/Chromium; ffmpeg tùy chọn |
 | `skills/reverse-engineer-anything/` | skill + MCP | [morluto/rea](https://github.com/morluto/rea) | Dịch ngược binary / app / JS bundle: decompile, trace, so sánh version, kèm bằng chứng | CLI `rea` (`rea-agents` 7.0.0, npm, ~202 MB) — script tự cài; Hopper/Ghidra/IDA tùy chọn |
 | `skillspector` | CLI (ngoài repo) | [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) | Quét bảo mật skill/extension trước khi cài hoặc sau khi nâng cấp | `uv tool install git+https://github.com/NVIDIA/SkillSpector.git` |
-| `omniroute.ts` | extension | nội bộ | Provider model qua omniroute local (`127.0.0.1:20128`) | OmniRoute đang chạy |
+| `cliproxy.ts` | extension | nội bộ | Provider model qua CLIProxyAPI local (`127.0.0.1:8317`) | CLIProxyAPI đang chạy + API key trong `~/.cliproxy/config.yaml` |
 | `herdr-omp-agent-state.ts` | extension | herdr sinh tự động | Báo trạng thái agent cho herdr | herdr |
 
 Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản vendor một phần asset cần thiết (không kèm test/example); muốn bản đầy đủ thì cài từ upstream.
@@ -129,7 +130,7 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `config/config.yml` | `<agent-dir>/config.yml` | Theme, status line, model roles, computer use, approval mode, TUI; không có entry extension vì auto-discovery |
 | `config/models.yml` | `<agent-dir>/models.yml` | Override tên model hiển thị thành `provider/id` |
 | `config/mcp.json` | `<agent-dir>/mcp.json` | MCP servers: `rea` (stdio, `REA_MCP_TOOL_CATALOG_PROFILE=hot-cold` để chỉ nạp 5 tool, còn lại qua `discover_tools`; cần CLI `rea` trong PATH) |
-| `extensions/*.ts` | `<agent-dir>/extensions/` | `omniroute`, `rtk`, `herdr` |
+| `extensions/*.ts` | `<agent-dir>/extensions/` | `cliproxy`, `rtk`, `herdr` |
 | `extensions/cli-anything/` | `<agent-dir>/extensions/cli-anything/` | CLI-Anything plugin + assets |
 | `skills/graphify/` | `<agent-dir>/skills/graphify/` | Graphify skill |
 | `skills/desktop-input/` | `<agent-dir>/skills/desktop-input/` | Skill gõ từng phím + OCR toạ độ (macOS) |
