@@ -294,7 +294,11 @@
     mistral: '#ffad66', 'github-copilot': '#c4cddd', apple: '#a8b0c2',
     qwen: '#7fd4c1', ollama: '#c4cddd', factory: '#ff8f70',
   };
-  const COMMAND_GROUPS = { builtin: 'Core', skill: 'Skills', extension: 'Extensions', custom: 'Project', file: 'Files', mcp_prompt: 'MCP prompts' };
+  const COMMAND_GROUPS = { web: 'Web controls', builtin: 'Core', skill: 'Skills', extension: 'Extensions', custom: 'Project', file: 'Files', mcp_prompt: 'MCP prompts' };
+  function catalogCommands(tab) {
+    const engine = tab && Array.isArray(tab.commands) ? tab.commands : [];
+    return window.OmpCommands ? OmpCommands.merge(engine) : engine;
+  }
   const providerTone = (provider) => PROVIDER_COLORS[String(provider || '').toLowerCase()] || '#8d99ad';
   const fmtPrice = (n) => Number.isFinite(Number(n)) ? `$${Number(n).toFixed(2)}` : '';
   const fmtCtx = (n) => {
@@ -497,6 +501,7 @@
       this.pending = [];
       this.todo = [];
       this.commands = [];
+      this.subagents = new Map();
       this.attachments = [];
       this.fast = false;
       this.fastEnabled = false;
@@ -915,7 +920,7 @@
             };
           }
           if (this.path && !S.sessions.some((s) => s.path === this.path)) this.send({ type: 'list' });
-          if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); }
+          if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); renderGoal(); }
           if (metaChanged) { renderChrome(); renderSessions(); }
           break;
         case 'ready':
@@ -1024,8 +1029,68 @@
           }
           break;
         case 'command_output':
-          if (v.text) this.addMsg({ role: 'command', text: String(v.text) });
+          if (v.text) this.addMsg({ role: 'command', text: String(v.text), name: this._lastCommand || '' });
           break;
+        case 'goal_result':
+          if (!v.ok) {
+            ghost(String(v.message || T('Goal action failed')));
+          } else {
+            const data = v.data || {};
+            this.goal = data.state || this.goal;
+            if (this === activeTab()) renderGoal();
+          }
+          break;
+        case 'goal_updated':
+          this.goal = v.state || (v.goal ? { enabled: true, goal: v.goal } : null);
+          if (this === activeTab()) renderGoal();
+          break;
+        case 'subagents':
+          this.subagents = new Map();
+          for (const item of Array.isArray(v.subagents) ? v.subagents : []) {
+            const id = item.id || item.progress?.id;
+            if (id) this.subagents.set(id, { ...item, id });
+          }
+          if (this === activeTab()) renderTasks();
+          break;
+        case 'subagent_lifecycle': {
+          const p = v.payload || {};
+          if (!p.id) break;
+          const old = this.subagents.get(p.id) || {};
+          const terminal = ['completed', 'failed', 'aborted'].includes(p.status);
+          this.subagents.set(p.id, {
+            ...old,
+            ...p,
+            id: p.id,
+            status: terminal ? p.status : (old.status && old.status !== 'started' ? old.status : 'running'),
+            done: terminal,
+            lastUpdate: Date.now(),
+          });
+          if (this === activeTab()) renderTasks();
+          break;
+        }
+        case 'subagent_progress': {
+          const p = v.payload || {};
+          const pr = p.progress || {};
+          const id = pr.id || p.id;
+          if (!id) break;
+          const old = this.subagents.get(id) || {};
+          this.subagents.set(id, {
+            ...old,
+            id,
+            index: pr.index ?? p.index ?? old.index,
+            agent: p.agent || old.agent || 'task',
+            description: pr.description || old.description || '',
+            task: p.task || old.task || '',
+            assignment: p.assignment || old.assignment || '',
+            status: pr.status || old.status || 'running',
+            detached: p.detached ?? old.detached,
+            sessionFile: p.sessionFile || old.sessionFile,
+            progress: pr,
+            lastUpdate: Date.now(),
+          });
+          if (this === activeTab()) renderTasks();
+          break;
+        }
         case 'prompt_local':
           this.busy = false;
           this.ready = true;
@@ -1036,6 +1101,7 @@
           break;
         case 'prompt_failed':
           this.busy = false;
+          this._lastCommand = '';
           this.finishTools();
           this.addMsg({ role: 'notice', text: v.message || T('omp cannot run this command.') });
           renderAll();
@@ -1273,6 +1339,7 @@
           break;
         case 'available_commands_update':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
+          if (this === activeTab()) drawPalette();
           break;
         case 'models': {
           S.modelRows = Array.isArray(v.rows) ? v.rows : [];
@@ -1310,7 +1377,7 @@
           break;
         case 'update_progress':
           // The run reports its position from the server; the rail owns the bar.
-          S.updating = 'all';
+          if (!S.updating) S.updating = 'all';
           S.updateProgress = {
             pct: Math.max(0, Math.min(100, Number(v.pct) || 0)),
             step: String(v.step || ''),
@@ -1325,10 +1392,11 @@
           S.updateProgress = null;
           const layer = String(v.layer || '');
           if (v.ok) {
-            // The update is done: drop the old "available" state before the fresh
-            // check lands, or the rail offers the same update again for a moment
-            // (or forever if the check cannot reach the network).
-            if (S.update) S.update = { ...S.update, available: false };
+            // Only custom/all satisfy the custom-version availability check; a
+            // web-only rebuild must not hide a pending custom update.
+            if (S.update && (layer === 'all' || layer === 'custom')) {
+              S.update = { ...S.update, available: false };
+            }
             if (v.restart) S.pendingReload = true;
           }
           renderUpdateEntry();
@@ -1697,7 +1765,7 @@
   // command) into a picker and inserts the chosen path.
   let fileMenu = { open: false, start: 0, query: '', index: 0 };
 
-  const SIDE_TABS = ['session', 'files', 'diff'];
+  const SIDE_TABS = ['session', 'files', 'diff', 'tasks'];
   const sideBodyId = (name) => `side${name[0].toUpperCase()}${name.slice(1)}`;
 
   function activeSide() {
@@ -1825,6 +1893,7 @@
     const name = activeSide();
     if (name === 'files') requestPanel('files');
     else if (name === 'diff') requestPanel('diff');
+    else if (name === 'tasks') renderTasks();
   }
 
   function hideFilePanel() {
@@ -1948,7 +2017,9 @@
     renderSessions();
     renderTranscript();
     renderComposer();
+    renderGoal();
     renderActivity();
+    renderTasks();
     renderConn();
   }
 
@@ -2904,8 +2975,15 @@
     if (m.role === 'command') {
       const box = document.createElement('div');
       box.className = 'msg command';
-      box.innerHTML = `<div class="command-output"><div class="command-label"><span class="command-dot"></span>${T('omp output')}</div><pre></pre></div>`;
+      box.innerHTML = `<div class="command-output"><div class="command-label"><span class="command-dot"></span><span class="command-name"></span><button type="button" class="chip command-copy"></button></div><pre></pre></div>`;
+      box.querySelector('.command-name').textContent = m.name ? `/${m.name}` : T('omp output');
       box.querySelector('pre').textContent = m.text || '';
+      const copy = box.querySelector('.command-copy');
+      copy.textContent = T('Copy');
+      copy.onclick = () => {
+        navigator.clipboard?.writeText(m.text || '').catch(() => {});
+        ghost(T('Copied'));
+      };
       return box;
     }
     const n = document.createElement('div');
@@ -3866,6 +3944,7 @@
   }
 
   function sendNow(t, item) {
+    t._lastCommand = '';
     // Nothing can be written for a lost chat, and omp has no child for it: the
     // only correct answer is to keep the transcript and refuse the send.
     if (t.lost) { ghost(T('This chat is not on disk — copy it before restarting omp-web')); return false; }
@@ -3936,6 +4015,193 @@
     renderQueue();
   }
 
+  // ── goal mode (RPC goal controller) ──────────────────────────────
+  function normalizedGoal(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const g = raw.goal && typeof raw.goal === 'object' ? raw.goal : raw;
+    if (!g || typeof g !== 'object' || !g.objective) return null;
+    const status = String(g.status || (raw.enabled ? 'active' : 'paused'));
+    if (status === 'dropped') return null;
+    return {
+      ...g,
+      status,
+      active: raw.enabled === true || status === 'active' || status === 'budget-limited',
+    };
+  }
+
+  function renderGoal() {
+    const bar = $('goalBar');
+    if (!bar) return;
+    const t = activeTab();
+    const g = t ? normalizedGoal(t.goal) : null;
+    bar.classList.toggle('hidden', !g);
+    if (!g) return;
+    $('goalObjective').textContent = g.objective || T('(untitled goal)');
+    const parts = [g.status];
+    if (g.tokenBudget) parts.push(`${fmt(g.tokensUsed || 0)} / ${fmt(g.tokenBudget)} tok`);
+    else if (g.tokensUsed) parts.push(`${fmt(g.tokensUsed)} tok`);
+    if (g.timeUsedSeconds) parts.push(Format.duration((g.timeUsedSeconds || 0) * 1000));
+    $('goalMeta').textContent = parts.join(' · ');
+    $('goalPause').classList.toggle('hidden', !(g.active && g.status !== 'paused'));
+    $('goalResume').classList.toggle('hidden', g.status !== 'paused');
+  }
+
+  function sendGoal(t, payload) {
+    if (!t) return;
+    if (!t.ready) { ghost(T('omp is starting…')); return; }
+    if (!t.send({ type: 'goal', ...payload })) ghost(T('Connection lost'));
+  }
+
+  function openGoalModal() {
+    const t = activeTab();
+    if (!t) return;
+    const g = normalizedGoal(t.goal);
+    let body;
+    let footer;
+    if (g) {
+      body = `<div class="goal-modal-current"><div class="goal-modal-status">${esc(g.status)}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`;
+      footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button>${g.status === 'paused' ? '<button class="btn primary" id="goalResumeGo">Resume</button>' : '<button class="btn" id="goalPauseGo">Pause</button>'}<button class="btn danger" id="goalDrop">${T('Drop goal')}</button>`;
+    } else {
+      body = `<div class="field"><label for="goalObjectiveInput">${T('Goal objective')}</label><textarea id="goalObjectiveInput" rows="3" placeholder="${esc(T('What should omp keep working toward?'))}"></textarea></div>
+        <div class="field"><label for="goalBudgetInput">${T('Token budget (optional)')}</label><input id="goalBudgetInput" type="number" min="1" step="1" placeholder="e.g. 200000" autocomplete="off"></div>
+        <p class="settings-hint">${T('Goal mode keeps working toward this objective across turns until it completes, is dropped, or hits the budget.')}</p>`;
+      footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button><button class="btn primary" id="goalStart">${T('Start goal')}</button>`;
+    }
+    openModal({
+      title: T('Goal'),
+      kind: 'goal',
+      small: true,
+      body,
+      footer,
+      onMount: () => {
+        $('goalCancel').onclick = closeModal;
+        if (g) {
+          const resume = $('goalResumeGo');
+          if (resume) resume.onclick = () => { closeModal(); sendGoal(t, { op: 'resume' }); };
+          const pause = $('goalPauseGo');
+          if (pause) pause.onclick = () => { closeModal(); sendGoal(t, { op: 'pause' }); };
+          $('goalDrop').onclick = () => { closeModal(); sendGoal(t, { op: 'drop' }); };
+          return;
+        }
+        const inputObj = $('goalObjectiveInput');
+        inputObj.focus();
+        const submit = () => {
+          const objective = inputObj.value.trim();
+          if (!objective) { inputObj.focus(); return; }
+          const rawBudget = $('goalBudgetInput').value.trim();
+          const budget = rawBudget ? Number(rawBudget) : undefined;
+          if (rawBudget && (!Number.isInteger(budget) || budget <= 0)) {
+            ghost(T('Token budget must be a positive integer'));
+            return;
+          }
+          const payload = { op: 'create', objective };
+          if (budget) payload.token_budget = budget;
+          closeModal();
+          sendGoal(t, payload);
+        };
+        $('goalStart').onclick = submit;
+        inputObj.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
+      },
+    });
+  }
+
+  function handleGoalSlash(t, cmd) {
+    if (!t || !cmd) return;
+    if (cmd.action === 'open') { openGoalModal(); return; }
+    if (cmd.action === 'pause' || cmd.action === 'resume' || cmd.action === 'drop') {
+      sendGoal(t, { op: cmd.action });
+      return;
+    }
+    if (cmd.action === 'budget') {
+      ghost(T('Change the budget by creating a new goal after dropping the current one'));
+      return;
+    }
+    if (cmd.action === 'create') {
+      if (!cmd.objective) { openGoalModal(); return; }
+      sendGoal(t, { op: 'create', objective: cmd.objective });
+    }
+  }
+
+  function requestClearContext() {
+    openModal({
+      title: 'Clear context',
+      kind: 'clear-context',
+      small: true,
+      body: `<p>${T('Clear the current conversation context? The transcript on disk is kept.')}</p><p class="muted">${T('Press Enter to confirm · Esc to cancel')}</p>`,
+      footer: '<button class="btn" id="clearCancel">Cancel</button><button class="btn danger" id="clearOk">Clear context</button>',
+      onMount: () => {
+        $('clearCancel').onclick = closeModal;
+        $('clearOk').onclick = () => { const tab = activeTab(); if (tab) tab.send({ type: 'clear_context' }); closeModal(); };
+        $('clearOk').focus();
+      },
+    });
+  }
+
+  // ── background/parallel subagents ───────────────────────────────
+  function renderTasks() {
+    const root = $('taskList');
+    if (!root) return;
+    const t = activeTab();
+    const list = t ? [...t.subagents.values()] : [];
+    const active = list.filter((s) => !['completed', 'failed', 'aborted'].includes(s.status) && s.done !== true).length;
+    $('taskCount').textContent = list.length ? (active ? `${active}/${list.length}` : String(list.length)) : '';
+    root.textContent = '';
+    if (!list.length) {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      empty.textContent = T('No background tasks.');
+      root.appendChild(empty);
+      return;
+    }
+    list.sort((a, b) => {
+      const ad = ['completed', 'failed', 'aborted'].includes(a.status) || a.done;
+      const bd = ['completed', 'failed', 'aborted'].includes(b.status) || b.done;
+      if (ad !== bd) return ad ? 1 : -1;
+      return (Number(a.index) || 0) - (Number(b.index) || 0) || (Number(b.lastUpdate) || 0) - (Number(a.lastUpdate) || 0);
+    });
+    for (const s of list) {
+      const done = ['completed', 'failed', 'aborted'].includes(s.status) || s.done === true;
+      const row = document.createElement('div');
+      row.className = `task-row ${done ? 'done' : 'live'}`;
+      const main = document.createElement('div');
+      main.className = 'task-main';
+      const title = document.createElement('div');
+      title.className = 'task-title';
+      const pipe = document.createElement('span');
+      pipe.className = done ? (s.status === 'completed' ? 'ok' : 'fail') : 'spin';
+      if (done) pipe.textContent = s.status === 'completed' ? '✓' : '✕';
+      const code = document.createElement('code');
+      code.textContent = s.agent || 'task';
+      const status = document.createElement('span');
+      status.className = 'muted';
+      status.textContent = `${s.status || 'running'}${s.detached ? ' · background' : ''}`;
+      title.append(pipe, code, status);
+      const desc = document.createElement('div');
+      desc.className = 'task-desc';
+      desc.textContent = s.description || s.task || s.assignment || s.sessionFile || s.id;
+      main.append(title, desc);
+      if (s.progress && (s.progress.toolName || s.progress.description)) {
+        const meta = document.createElement('div');
+        meta.className = 'task-meta';
+        meta.textContent = s.progress.description || s.progress.toolName;
+        main.appendChild(meta);
+      }
+      row.appendChild(main);
+      if (!done && t) {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'chip task-cancel';
+        cancel.textContent = T('Cancel task');
+        cancel.onclick = () => {
+          cancel.disabled = true;
+          t.send({ type: 'cancel_subagent', subagentId: s.id });
+        };
+        row.appendChild(cancel);
+      }
+      root.appendChild(row);
+    }
+  }
+
   /* ── slash palette ───────────────────────────────────────────── */
   let paletteIndex = 0;
   let paletteItems = [];
@@ -3952,7 +4218,8 @@
   }
 
   function insertCommand(c) {
-    input.value = `/${c.name}`;
+    const takesArgs = !!(c.input && (c.input.hint || c.input.type)) || !!(c.subcommands && c.subcommands.length);
+    input.value = `/${c.name}${takesArgs ? ' ' : ''}`;
     const t = activeTab();
     if (t) { t.draft = input.value; saveDraft(t); }
     autosize();
@@ -3961,25 +4228,47 @@
     input.setSelectionRange(input.value.length, input.value.length);
   }
 
-  // Typing `/` is the CLI habit: list omp's commands with what they do, filter as
-  // the user types, and let Tab/Enter complete instead of memorising names.
+  function choosePaletteCommand(c) {
+    hidePalette();
+    if (!c.local) { insertCommand(c); return; }
+    const t = activeTab();
+    input.value = '';
+    if (t) { t.draft = ''; saveDraft(t); }
+    autosize();
+    if (c.local === 'goal') openGoalModal();
+    else if (c.local === 'new') createTab({});
+    else if (c.local === 'clear') requestClearContext();
+    input.focus();
+  }
+
+  // Typing `/` is the CLI habit: list omp's commands and web controls with what
+  // they do, grouped by source, filter as the user types, and let Tab/Enter
+  // complete instead of memorising names. The UI duplicates (/switch) stay out.
   function drawPalette() {
     const root = $('palette');
     if (!root) return;
     const t = activeTab();
     const q = paletteQuery();
-    if (!t || q == null || document.activeElement !== input || !t.commands.length) {
+    if (!t || q == null || document.activeElement !== input) {
       hidePalette();
       return;
     }
-    const hits = t.commands
-      .filter((c) => [c.name, ...(c.aliases || []), c.description || ''].join(' ').toLowerCase().includes(q))
-      .slice(0, 40);
+    const all = catalogCommands(t);
+    const hits = (window.OmpCommands ? OmpCommands.search(all, q) : all).slice(0, 60);
     if (!hits.length) { hidePalette(); return; }
     paletteItems = hits;
     paletteIndex = Math.max(0, Math.min(paletteIndex, hits.length - 1));
     root.textContent = '';
+    let group = '';
     hits.forEach((c, i) => {
+      const g = T(COMMAND_GROUPS[c.source] || c.source || 'Commands');
+      if (g !== group) {
+        group = g;
+        const h = document.createElement('div');
+        h.className = 'palette-group';
+        h.textContent = g;
+        root.appendChild(h);
+      }
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `palette-item${i === paletteIndex ? ' active' : ''}`;
@@ -3989,9 +4278,10 @@
       code.textContent = `/${c.name}`;
       const desc = document.createElement('span');
       desc.className = 'palette-desc';
-      desc.textContent = c.description || '';
+      const hint = (c.input && c.input.hint) || (c.subcommands || []).map((s) => s.name).join(' | ');
+      desc.textContent = `${c.description || ''}${hint ? ` · ${hint}` : ''}`;
       b.append(code, desc);
-      b.addEventListener('pointerdown', (e) => { e.preventDefault(); insertCommand(c); });
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); choosePaletteCommand(c); });
       root.appendChild(b);
     });
     root.classList.remove('hidden');
@@ -4004,6 +4294,20 @@
     const text = input.value.trim();
     const attachments = t.attachments || [];
     if (!text && !attachments.length) return;
+    if (text && !attachments.length && window.OmpCommands) {
+      const local = OmpCommands.parseLocal(text);
+      if (local) {
+        input.value = '';
+        t.draft = '';
+        saveDraft(t);
+        autosize();
+        hidePalette();
+        if (local.kind === 'goal') handleGoalSlash(t, local);
+        else if (local.kind === 'new') createTab({});
+        else if (local.kind === 'clear') requestClearContext();
+        return;
+      }
+    }
     if (!t.ready) {
       if (t.offline) { retryStart(t); return; }
       ghost(T('omp is starting…'));
@@ -4901,6 +5205,7 @@
     if (!t.ready) { ghost(T('omp is starting…')); return; }
     const text = `/${name}${args ? ` ${args}` : ''}`;
     if (t.busy) { queuePrompt(t, text, []); return; }
+    t._lastCommand = name;
     if (!t.send({ type: 'prompt', text })) { ghost(T('Connection lost')); return; }
     t.turnStart = Date.now();
     t.turnStep = T('Thinking…');
@@ -4916,6 +5221,19 @@
     ghost(T('Running {0}…', {0: name}));
   }
 
+  function runCatalogCommand(c, args = '') {
+    if (c && c.local) {
+      if (c.local === 'new') { createTab({}); return; }
+      if (c.local === 'clear') { requestClearContext(); return; }
+      if (c.local === 'goal') {
+        const line = args ? `/goal ${args}` : '/goal';
+        handleGoalSlash(activeTab(), OmpCommands.parseGoal(line));
+        return;
+      }
+    }
+    runOmpCommand(c.name, args);
+  }
+
   function configureCommand(c) {
     const hint = c.input?.hint || '';
     openModal({
@@ -4927,7 +5245,7 @@
       onMount: () => {
         const el = $('commandArgs');
         el.focus();
-        const run = () => { runOmpCommand(c.name, el.value.trim()); };
+        const run = () => { runCatalogCommand(c, el.value.trim()); };
         $('commandCancel').onclick = closeModal;
         $('commandRun').onclick = run;
         el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
@@ -4936,9 +5254,9 @@
   }
 
   function settingsCommandRows(t) {
-    const q = ($('settingsCommandSearch')?.value || '').trim().toLowerCase();
-    const list = (t?.commands || []).filter((c) => [c.name, c.description, ...(c.aliases || [])].join(' ').toLowerCase().includes(q));
-    return list;
+    const q = ($('settingsCommandSearch')?.value || '').trim();
+    const all = catalogCommands(t);
+    return window.OmpCommands ? OmpCommands.search(all, q) : all;
   }
 
   function renderSettingsCommands() {
@@ -4947,11 +5265,7 @@
     const t = activeTab();
     const list = settingsCommandRows(t);
     root.textContent = '';
-    if (!t?.commands?.length) {
-      root.innerHTML = `<div class="empty-note">${T('Loading command catalog from omp…')}</div>`;
-      t?.send({ type: 'commands' });
-      return;
-    }
+    if (!t) return;
     if (!list.length) {
       root.innerHTML = `<div class="empty-note">${T('No matching commands.')}</div>`;
       return;
@@ -4970,7 +5284,7 @@
       row.className = 'settings-command';
       const hint = c.input?.hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
       row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>${esc(c.name)}</code>${hint}</div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? T('Configure') : T('Run')}</button>`;
-      row.querySelector('button').addEventListener('click', () => c.input?.hint ? configureCommand(c) : runOmpCommand(c.name));
+      row.querySelector('button').addEventListener('click', () => c.input?.hint ? configureCommand(c) : runCatalogCommand(c));
       root.appendChild(row);
     }
     if (window.I18N) I18N.localize(root);
@@ -5158,21 +5472,7 @@
         agentToggle('setAutoCompaction', 'auto_compaction');
         agentToggle('setAutoRetry', 'auto_retry');
         document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runOmpCommand(b.dataset.cmd)));
-        $('setClearContext').onclick = () => {
-          closeModal();
-          openModal({
-            title: 'Clear context',
-            kind: 'clear-context',
-            small: true,
-            body: `<p>${T('Clear the current conversation context? The transcript on disk is kept.')}</p><p class="muted">${T('Press Enter to confirm · Esc to cancel')}</p>`,
-            footer: '<button class="btn" id="clearCancel">Cancel</button><button class="btn danger" id="clearOk">Clear context</button>',
-            onMount: () => {
-              $('clearCancel').onclick = closeModal;
-              $('clearOk').onclick = () => { const tab = activeTab(); if (tab) tab.send({ type: 'clear_context' }); closeModal(); };
-              $('clearOk').focus();
-            },
-          });
-        };
+        $('setClearContext').onclick = () => { closeModal(); requestClearContext(); };
         $('testSound').onclick = () => playDoneSound(true);
         $('enableNotify').onclick = async () => {
           if (!('Notification' in window)) return;
@@ -5244,22 +5544,23 @@
       onMount: () => {
         $('updateClose').onclick = closeModal;
         $('updateCheck').onclick = () => { checkUpdates(); setTimeout(renderUpdateModal, 600); };
-        const run = document.querySelector('#modalRoot [data-update-run]');
-        if (run) run.onclick = runFullUpdate;
+        document.querySelectorAll('#modalRoot [data-update-run]').forEach((b) => {
+          b.onclick = () => runUpdateLayer(b.dataset.updateRun);
+        });
       },
     });
   }
 
-  function runFullUpdate() {
+  function runUpdateLayer(layer) {
     const t = activeTab() || S.tabs[0];
     if (!t) { ghost(T('Connection lost')); return; }
     closeModal();
-    S.updating = 'all';
-    S.updateProgress = { pct: 0, step: 'web', line: '' };
+    S.updating = layer;
+    S.updateProgress = { pct: 0, step: layer === 'all' ? 'web' : layer, line: '' };
     renderUpdateEntry();
     renderHeader();
     ghost(T('Updating…'));
-    if (t.send({ type: 'update_run', layer: 'all' }) === false) {
+    if (t.send({ type: 'update_run', layer }) === false) {
       S.updating = '';
       S.updateProgress = null;
       renderUpdateEntry();
@@ -5268,7 +5569,8 @@
     }
   }
 
-  // One card: what the update covers, the versions it starts from, one button.
+  // Each layer has its own owner/release train: the rows update independently,
+  // while "Update all" runs web -> engine -> custom for a one-click refresh.
   function renderUpdateBody() {
     const u = S.update;
     const current = (u && u.current) || '—';
@@ -5279,12 +5581,18 @@
       : u.available
         ? T('A new version is available: {0}', { 0: `${current} → ${latest}` })
         : T('You are on the latest version ({0}).', { 0: current });
+    const row = (layer, name, value, hint) => `<div class="update-row">
+      <div class="grow"><strong>${esc(name)}</strong><div class="muted">${esc(value)}${hint ? ` · ${esc(hint)}` : ''}</div></div>
+      <button class="btn" type="button" data-update-run="${layer}" ${S.updating ? 'disabled' : ''}>${T('Update')}</button>
+    </div>`;
     return `<div class="update-all">
-      <strong>${T('Update everything')}</strong>
-      <p class="muted">${T('Updates the omp engine, this repo (config, extensions, skills) and rebuilds the omp-web UI.')}</p>
-      <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
+      <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}${latest && u?.available ? ` → ${esc(latest)}` : ''}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
       <p class="muted">${status}</p>
-      ${!u || u.available ? `<button class="btn primary" type="button" data-update-run="all">${T('Update all')}</button>` : ''}
+      ${row('custom', T('omp-custom config'), current, T('config, extensions, skills'))}
+      ${row('web', T('omp-web UI'), T('this checkout'), T('rebuild and restart'))}
+      ${row('engine', T('omp engine'), engine, T('upstream omp update'))}
+      <button class="btn primary" type="button" data-update-run="all" ${S.updating ? 'disabled' : ''}>${T('Update all')}</button>
+      <p class="muted">${T('Updates the omp engine, this repo (config, extensions, skills) and rebuilds the omp-web UI.')}</p>
     </div>`;
   }
 
@@ -5543,11 +5851,18 @@
         return;
       }
       if (e.key === 'Escape') { e.preventDefault(); hidePalette(); return; }
-      if (e.key === 'Tab') { e.preventDefault(); insertCommand(paletteItems[paletteIndex]); return; }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const cmd = paletteItems[paletteIndex];
+        if (cmd.local) choosePaletteCommand(cmd);
+        else insertCommand(cmd);
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         const cmd = paletteItems[paletteIndex];
-        const needsArgs = !!(cmd.input && (cmd.input.hint || cmd.input.type));
+        if (cmd.local) { choosePaletteCommand(cmd); return; }
+        const needsArgs = !!(cmd.input && (cmd.input.hint || cmd.input.type)) || !!(cmd.subcommands && cmd.subcommands.length);
         const typed = input.value.trim();
         // A bare "/" or a command that takes arguments only completes; running
         // something the user has not seen yet would be a surprise.
@@ -6009,6 +6324,14 @@
     if (file) requestPanel('reveal', file);
   });
   $('diffRefresh').addEventListener('click', () => requestPanel('diff'));
+  $('goalManage').addEventListener('click', openGoalModal);
+  $('goalPause').addEventListener('click', () => sendGoal(activeTab(), { op: 'pause' }));
+  $('goalResume').addEventListener('click', () => sendGoal(activeTab(), { op: 'resume' }));
+  $('tasksRefresh').addEventListener('click', () => {
+    const t = activeTab();
+    if (t) t.send({ type: 'subagents' });
+    renderTasks();
+  });
 
   $('refreshBtn').addEventListener('click', refreshSessions);
   $('moreBtn').addEventListener('click', openMoreMenu);

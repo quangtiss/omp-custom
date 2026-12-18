@@ -88,6 +88,24 @@ const planPhases = () => [{
 }];
 
 let promptText = '';
+// In-memory goal/subagent stand-ins for command + background-task UI checks.
+const goalFile = `${sessionFile}.goal`;
+let goalState = null;
+try { goalState = JSON.parse(fs.readFileSync(goalFile, 'utf8')); } catch {}
+const saveGoal = () => {
+  try {
+    if (goalState) fs.writeFileSync(goalFile, JSON.stringify(goalState));
+    else fs.rmSync(goalFile, { force: true });
+    // Real omp writes the session header when it persists goal mode; without a
+    // file the bridge's resume guard rejects the path after a page reload.
+    writeHistory();
+  } catch {}
+};
+const fakeSubagents = new Map();
+let fakeSubagentSeq = 0;
+const goalPayload = () => ({ goal: goalState ? goalState.goal : null, state: goalState });
+const goalReply = (id, data) => send({ type: 'response', command: 'goal', id, success: true, data });
+const goalUpdated = () => send({ type: 'goal_updated', goal: goalState ? goalState.goal : null, state: goalState });
 
 const state = {
   type: 'response',
@@ -381,8 +399,52 @@ rl.on('line', (line) => {
       // The plain-property assignment below stays legal; the /plan check only
       // overrides the field here, where the engine would report its current plan.
       if (planStep > 0) state.data.todoPhases = planPhases();
+      state.data.goal = goalState;
       send(state);
       break;
+    case 'goal': {
+      const op = String(v.op || '');
+      let error = '';
+      if (op === 'create') {
+        const objective = String(v.objective || '').trim();
+        if (!objective) error = 'objective is required when op=create';
+        else if (goalState && goalState.goal && goalState.goal.status !== 'dropped') error = 'A goal is already active. Drop it before creating another.';
+        else goalState = {
+          enabled: true, mode: 'active',
+          goal: { id: 'g1', objective, status: 'active', tokensUsed: 0, tokenBudget: v.token_budget, timeUsedSeconds: 0 },
+        };
+      } else if (op === 'pause') {
+        if (!goalState) error = 'There is no active goal to pause.';
+        else { goalState.enabled = false; goalState.goal.status = 'paused'; }
+      } else if (op === 'resume') {
+        if (!goalState || goalState.goal.status !== 'paused') error = 'No paused goal to resume.';
+        else { goalState.enabled = true; goalState.mode = 'active'; goalState.goal.status = 'active'; }
+      } else if (op === 'drop') {
+        goalState = null;
+      } else if (op !== 'get') {
+        error = `Unknown goal op: ${op}`;
+      }
+      if (error) send({ type: 'response', command: 'goal', id: v.id, success: false, error });
+      else { saveGoal(); goalReply(v.id, goalPayload()); goalUpdated(); }
+      break;
+    }
+    case 'set_subagent_subscription':
+      send({ type: 'response', command: 'set_subagent_subscription', id: v.id, success: true, data: { level: String(v.level || 'off') } });
+      break;
+    case 'get_subagents':
+      send({ type: 'response', command: 'get_subagents', id: v.id, success: true, data: { subagents: [...fakeSubagents.values()] } });
+      break;
+    case 'cancel_subagent': {
+      const id = String(v.subagentId || '');
+      const old = fakeSubagents.get(id);
+      if (old) {
+        old.status = 'aborted';
+        fakeSubagents.delete(id);
+        send({ type: 'subagent_lifecycle', payload: { id, agent: old.agent, agentSource: 'user', status: 'aborted', index: old.index, parentToolCallId: old.parentToolCallId } });
+      }
+      send({ type: 'response', command: 'cancel_subagent', id: v.id, success: true, data: { cancelled: !!old } });
+      break;
+    }
     case 'get_model_picker':
       send(modelPicker);
       break;
@@ -405,6 +467,30 @@ rl.on('line', (line) => {
       });
       break;
     case 'prompt':
+      if (typeof v.message === 'string' && v.message.startsWith('/parallel')) {
+        // Two background subagents: one finishes quickly, one stays live across
+        // a reload so the Tasks panel and cancel action can be checked.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const mk = (agent, description) => {
+          const id = `sa${++fakeSubagentSeq}`;
+          const item = { id, index: fakeSubagentSeq, agent, agentSource: 'user', description, task: description, status: 'running', progress: { id, index: fakeSubagentSeq, agent, status: 'running', description } };
+          fakeSubagents.set(id, item);
+          send({ type: 'subagent_lifecycle', payload: { id, index: item.index, agent, agentSource: 'user', description, status: 'started', parentToolCallId: `p${item.index}` } });
+          send({ type: 'subagent_progress', payload: { index: item.index, agent, agentSource: 'user', task: description, parentToolCallId: `p${item.index}`, progress: item.progress } });
+          return id;
+        };
+        const a = mk('Explore', 'Map the repository');
+        const b = mk('Fixer', 'Patch the failing test');
+        setTimeout(() => {
+          fakeSubagents.delete(a);
+          send({ type: 'subagent_lifecycle', payload: { id: a, index: 1, agent: 'Explore', agentSource: 'user', description: 'Map the repository', status: 'completed', parentToolCallId: 'p1' } });
+        }, 400);
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Started two tasks.' } }), 100);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 3000);
+        setTimeout(() => send({ type: 'session_settled' }), 3020);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/gap')) {
         // Model latency: the card exists with nothing to show yet. Clicking it must
         // not unfold an empty box, and the first row must open it.

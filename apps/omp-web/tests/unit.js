@@ -124,6 +124,46 @@ t('lostAfterScan flags only chats missing from a complete scan', () => {
   assert.deepStrictEqual(lostAfterScan(null, items, true), []);
 });
 
+// Command catalog parity: web host commands are visible, UI duplicates hidden,
+// skill entries sort after core commands, and TUI-only goal text parses cleanly.
+const Cmd = require('../web/commands.js');
+t('command catalog merges host commands and hides /switch', () => {
+  const merged = Cmd.merge([
+    { name: 'switch', source: 'builtin', description: 'Switch model' },
+    { name: 'goal', source: 'builtin', description: 'duplicate host goal' },
+    { name: 'compact', source: 'builtin', description: 'Compact context' },
+    { name: 'skill:foo', source: 'skill', description: 'A skill' },
+  ]);
+  const names = merged.map((c) => c.name);
+  assert.ok(names.includes('goal'));
+  assert.ok(names.includes('new'));
+  assert.ok(names.includes('clear'));
+  assert.ok(!names.includes('switch'));
+  assert.strictEqual(names.filter((n) => n === 'goal').length, 1);
+  assert.ok(names.indexOf('clear') < names.indexOf('compact'));
+  assert.ok(names.indexOf('compact') < names.indexOf('skill:foo'));
+});
+t('command search matches descriptions, hints and subcommands', () => {
+  const merged = Cmd.merge([{ name: 'security', source: 'builtin', description: 'Plan and compare scans', subcommands: [{ name: 'compare', description: 'Diff scans' }] }]);
+  assert.deepStrictEqual(Cmd.search(merged, 'goal').map((c) => c.name), ['goal']);
+  assert.ok(Cmd.search(merged, 'compare').some((c) => c.name === 'security'));
+  assert.ok(Cmd.search(merged, 'pause').some((c) => c.name === 'goal'));
+});
+t('goal command text maps to RPC actions', () => {
+  assert.deepStrictEqual(Cmd.parseGoal('/goal'), { action: 'open' });
+  assert.deepStrictEqual(Cmd.parseGoal('/goal ship the release'), { action: 'create', objective: 'ship the release' });
+  assert.deepStrictEqual(Cmd.parseGoal('/goal pause'), { action: 'pause' });
+  assert.deepStrictEqual(Cmd.parseGoal('/goal resume'), { action: 'resume' });
+  assert.deepStrictEqual(Cmd.parseGoal('/goal drop'), { action: 'drop' });
+  assert.deepStrictEqual(Cmd.parseGoal('/goals'), null);
+});
+t('local slash parsing handles new, clear and goal only', () => {
+  assert.deepStrictEqual(Cmd.parseLocal('/new'), { kind: 'new' });
+  assert.deepStrictEqual(Cmd.parseLocal('/clear'), { kind: 'clear' });
+  assert.deepStrictEqual(Cmd.parseLocal('/goal resume'), { kind: 'goal', action: 'resume' });
+  assert.strictEqual(Cmd.parseLocal('/new notes'), null);
+});
+
 if (failed) {
   console.error(`\n${failed} failed`);
   process.exit(1);

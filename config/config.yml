@@ -31,6 +31,14 @@ task:
   # Chỉ có tác dụng khi judge role resolve được native judge (TypeSafe Jev / decisions);
   # hiện `providers.judgmentProvider: llm` không có native judge nên sẽ là no-op.
   autoParallel: "on"
+# Goal mode: expose /goal and RPC goal methods, and let active goals continue
+# between turns on omp-web's --mode rpc sessions (not only the TUI).
+goal:
+  enabled: true
+  statusInFooter: true
+  continuationModes:
+    - interactive
+    - rpc
 title:
   generator: tiny
 recap:

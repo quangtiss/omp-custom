@@ -165,6 +165,7 @@ async fn main() {
         .route("/marked.min.js", get(marked))
         .route("/purify.min.js", get(purify))
         .route("/format.js", get(format_js))
+        .route("/commands.js", get(commands_js))
         .route("/fonts/{name}", get(font))
         .route("/tool-image/{name}", get(tool_image))
         .route("/local-image", get(local_image))
@@ -260,6 +261,10 @@ async fn purify() -> Response {
 
 async fn format_js() -> Response {
     web_asset("application/javascript; charset=utf-8", include_str!("../web/format.js"))
+}
+
+async fn commands_js() -> Response {
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/commands.js"))
 }
 
 async fn local_image(State(app): State<App>, Query(q): Query<LocalImageQuery>) -> Response {
@@ -859,6 +864,39 @@ async fn handle_command(
                 s.rpc(json!({"id": "commands", "type": "get_available_commands"}));
             }
         }
+        "subagents" => {
+            if let Some(s) = session.as_mut() {
+                s.rpc(json!({"id": "subagents", "type": "get_subagents"}));
+            }
+        }
+        "goal" => {
+            let Some(s) = session.as_mut() else { return };
+            let op = v["op"].as_str().unwrap_or_default();
+            if !matches!(op, "get" | "create" | "resume" | "pause" | "drop") {
+                let _ = tx.send(json!({
+                    "type": "goal_result",
+                    "ok": false,
+                    "message": format!("unknown goal action: {op}"),
+                }));
+                return;
+            }
+            let mut msg = json!({"id": "goal", "type": "goal", "op": op});
+            if let Some(objective) = v["objective"].as_str().filter(|s| !s.trim().is_empty()) {
+                msg["objective"] = json!(objective.trim());
+            }
+            if let Some(budget) = v["token_budget"].as_u64().filter(|b| *b > 0) {
+                msg["token_budget"] = json!(budget);
+            }
+            s.rpc(msg);
+        }
+        "cancel_subagent" => {
+            let Some(s) = session.as_mut() else { return };
+            let id = v["subagentId"].as_str().unwrap_or_default();
+            if id.is_empty() {
+                return;
+            }
+            s.rpc(json!({"id": "cancel-subagent", "type": "cancel_subagent", "subagentId": id}));
+        }
         "agent_setting" => {
             let Some(s) = session.as_mut() else { return };
             let key = v["key"].as_str().unwrap_or_default();
@@ -1214,6 +1252,7 @@ impl Session {
         // nothing else asks for it on an adopted child, so the header would sit
         // on "default model" with an empty context badge for the whole chat.
         self.request_state();
+        self.rpc(json!({"id": "subagents", "type": "get_subagents"}));
     }
 
     fn claim(&mut self, key: &str) {
@@ -1402,6 +1441,8 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         "ready" | "session_ready" => {
             let _ = tx.send(v.clone());
             session.request_state();
+            session.rpc(json!({"type": "set_subagent_subscription", "level": "progress"}));
+            session.rpc(json!({"id": "subagents", "type": "get_subagents"}));
         }
         "response" if v["command"] == "get_state" => {
             let d = &v["data"];
@@ -1487,6 +1528,26 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
         "response" if v["command"] == "get_available_commands" => {
             let commands = v["data"]["commands"].clone();
             let _ = tx.send(json!({"type": "commands", "commands": commands}));
+        }
+        "response" if v["command"] == "goal" => {
+            if v["success"] == true {
+                let _ = tx.send(json!({"type": "goal_result", "ok": true, "data": v["data"].clone()}));
+                session.request_state();
+            } else {
+                let _ = tx.send(json!({
+                    "type": "goal_result",
+                    "ok": false,
+                    "message": v["error"].as_str().unwrap_or("goal command failed"),
+                }));
+            }
+        }
+        "response" if v["command"] == "get_subagents" => {
+            if v["success"] == true {
+                let _ = tx.send(json!({
+                    "type": "subagents",
+                    "subagents": v["data"]["subagents"].clone(),
+                }));
+            }
         }
         "response" if v["command"] == "clear_context" => {
             if v["success"] == true {

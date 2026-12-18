@@ -95,6 +95,19 @@
       <div class="palette file-menu hidden" id="fileMenu" role="listbox" aria-label="Files"></div>
       <div class="attachments" id="attachments" aria-live="polite"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
+      <div class="goal-bar hidden" id="goalBar" role="status">
+        <span class="goal-dot"></span>
+        <div class="goal-main">
+          <span class="goal-label" data-i18n="Goal">Goal</span>
+          <span class="goal-objective" id="goalObjective"></span>
+          <span class="goal-meta" id="goalMeta"></span>
+        </div>
+        <div class="goal-actions">
+          <button class="chip hidden" id="goalPause" type="button" data-i18n="Pause">Pause</button>
+          <button class="chip hidden" id="goalResume" type="button" data-i18n="Resume">Resume</button>
+          <button class="chip" id="goalManage" type="button" data-i18n="Manage">Manage</button>
+        </div>
+      </div>
       <div class="composer" id="composer">
         <svg class="dragon" preserveAspectRatio="none" aria-hidden="true">
           <defs>
@@ -132,6 +145,7 @@
       <button class="side-tab on" role="tab" data-side="session" data-i18n="Session">Session</button>
       <button class="side-tab" role="tab" data-side="files" data-i18n="Files">Files</button>
       <button class="side-tab" role="tab" data-side="diff" data-i18n="Diffs">Diffs</button>
+      <button class="side-tab" role="tab" data-side="tasks" data-i18n="Tasks">Tasks</button>
     </div>
     <div class="side-body" id="sideSession" role="tabpanel">
 <section>
@@ -163,6 +177,10 @@
       <img class="file-image hidden" id="fileImage" alt="">
       <pre class="file-view hidden" id="fileView"></pre>
     </div>
+    <div class="side-body hidden" id="sideTasks" role="tabpanel">
+      <div class="side-head"><span data-i18n="Tasks">Tasks</span><span id="taskCount" class="side-count"></span><button class="icon-btn" id="tasksRefresh" data-icon="refresh" title="Refresh tasks" data-i18n-title="Refresh tasks"></button></div>
+      <div class="tasks" id="taskList"><span class="muted" data-i18n="No background tasks.">No background tasks.</span></div>
+    </div>
     <div class="side-body hidden" id="sideDiff" role="tabpanel">
       <div class="side-head"><span data-i18n="Changes">Changes</span><button class="icon-btn" id="diffRefresh" data-icon="refresh" title="Refresh diff" data-i18n-title="Refresh diff"></button></div>
       <div class="diff-stat muted" id="diffStat"></div>
@@ -189,6 +207,7 @@
 <script src="/stream-md.js"></script>
 <script src="/i18n.js"></script>
 <script src="/format.js"></script>
+<script src="/commands.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

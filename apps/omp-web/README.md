@@ -65,8 +65,17 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   previous one collapses; every expandable row shows a chevron
 - provider-grouped model picker with context, price, text/vision and reasoning metadata, opening on the current model and refreshing each provider's catalog on demand
 - project folder browser (server-side directory listing)
-- settings action center plus composer buttons; typing `/` opens a filtered command
-  palette with descriptions, Tab/Enter completes, no syntax to memorise
+- settings action center plus composer buttons; typing `/` opens a grouped command
+  palette (engine commands + web controls `/goal`, `/new`, `/clear`) with
+  descriptions/argument hints, `/switch` hidden because the header model picker
+  replaces it, Tab/Enter completes, command output names the command and has Copy
+- goal mode: RPC `goal` bridge + `/goal` parser + composer goal bar/modal with
+  pause/resume/drop; `config.yml` enables `goal.continuationModes: [interactive, rpc]`
+- Tasks side panel: live background/parallel subagents from RPC
+  `subagent_lifecycle`/`subagent_progress`, restored via `get_subagents` after
+  reload, with Cancel per task
+- update modal lists `custom`, `web`, `engine` rows with individual Update buttons
+  plus one-click `Update all`
 - assistant answers get a hover Copy action (whole reply) next to code-block copy
 - dark and light themes, remembered across reloads; light mode keeps WCAG AA contrast
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
@@ -165,4 +174,5 @@ apps/omp-web/tests/run.sh --no-e2e  # skip the browser checks
   a second window on an open session, a child that cannot start, and the phone
   layout. Same fake backend, same skip rule.
 
-Development rules and known limits: `WEB.md`.
+Development rules and known limits: `WEB.md`. Repository ownership map and the
+future engine-port boundary: [`../../docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
