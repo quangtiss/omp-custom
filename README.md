@@ -4,6 +4,7 @@ Cấu hình [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) của tôi: th
 
 > Agent/contributor: đọc [AGENTS.md](AGENTS.md) trước khi sửa repo này.
 > Trạng thái đã chốt (skill nào bỏ, số đo context, sự cố đã xảy ra): [STATE.md](STATE.md).
+> Bản đồ sửa nhanh theo tầng, luồng RPC/Web và biên giới port sang Pi: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Cài một lệnh
 
@@ -142,6 +143,7 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `VERSION` | — | Version chung của repo (config + web UI) |
 | `bin/omp-custom-update` | `~/.local/bin/omp-custom-update` | Lệnh cập nhật (macOS/Linux) |
 | `apps/omp-web/` | — | Web UI: Rust bridge + HTML/CSS/JS, chạy trong browser |
+| `docs/ARCHITECTURE.md` | — | Bản đồ tầng, luồng dữ liệu, cách thêm command/feature và biên giới chuyển sang Pi |
 | `install.sh` / `install.ps1` | — | Cài omp + cấu hình trên macOS/Linux/Windows |
 
 Không có trong repo: session, history, credential, database (`agent.db`, `models.db`, ...) và API key thật.

@@ -810,3 +810,29 @@ nếu thấy nó kéo thêm test không cần thì gỡ trước.
 
 16 skill mới làm skill index tăng ~0.8–1k token/lượt (chưa đo lại). Muốn đo:
 dump payload `before_provider_request` rồi `omp toks` như bảng phía trên.
+
+## 2026-12-18 — command parity, goal mode, background tasks, image pipeline
+
+- Web command catalog now has a pure adapter: `apps/omp-web/web/commands.js`
+  (unit-tested). It merges engine `get_available_commands` with host controls
+  `/goal`, `/new`, `/clear`, hides UI duplicates such as `/switch` (model picker
+  already covers it), groups entries by source, and shows argument hints.
+- Goal mode: shared config (`config/config.yml` + installed agent config) enables
+  `goal.enabled` and `goal.continuationModes: [interactive, rpc]` so active goals
+  auto-continue in omp-web's `--mode rpc` sessions. The bridge exposes RPC `goal`
+  (get/create/resume/pause/drop); UI has a goal bar, modal, and `/goal` parser.
+  Budget can be set at creation; the RPC surface has no in-place budget update.
+- Parallel/background work: the bridge subscribes `set_subagent_subscription`
+  level `progress`, requests `get_subagents` on ready/reattach, forwards
+  `subagent_lifecycle`/`subagent_progress`, and forwards `cancel_subagent`. Web
+  Tasks side panel shows running/done subagents with cancel and survives reload
+  through the engine's agent list.
+- Preview pipeline (earlier same day): local markdown images through protected
+  `/local-image` (including spaced paths and `file://`), uploads cached for
+  bubble/history/reveal, lightbox zoom/reveal, mid-turn timer and attachment
+  rebuild after F5. Full details in commits 1748607 + 9cd8b0d.
+- Updater modal now lists `custom`, `web`, `engine` rows with individual update
+  buttons plus `Update all`; success only clears availability for the layer that
+  actually satisfies the custom-version check.
+- Repo map and future-Pi boundary documented in `docs/ARCHITECTURE.md`.
+- VERSION bumped to 0.7.0 so the update pill notices this release.

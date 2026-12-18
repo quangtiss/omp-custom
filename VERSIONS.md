@@ -16,7 +16,7 @@
 | taste-skill | 2.5.1, commit `952435f` | https://github.com/Leonxlnx/taste-skill | `skills/design-taste-frontend` |
 | apple-design | không pin commit | https://github.com/dickwu/apple-design-skill | `skills/apple-design` (123 trang HIG + scripts); cập nhật: `npx skills update apple-design` rồi copy lại |
 | pstack (16 skill) | commit `21fd23b` (2026-12-16) | https://github.com/cursor/plugins (fork `quangtiss/plugins`) | `skills/{why,blast-radius,benchmark-checklist,interrogate,show-me-your-work,tdd,hillclimb,perf-issue,shipping,trace-forensics}` + 6 `skills/principle-*` (LICENSE MIT kèm mỗi thư mục); bỏ router `poteto-mode`, `benny` automations, `setup-pstack` (Cursor-only); 4 playbook được tách thành skill riêng có frontmatter |
-| omp (engine) | 19.5.1 | https://github.com/can1357/oh-my-pi | `~/.local/bin/omp` qua `omp update` (không vendor trong repo) |
+| omp (engine) | 19.7.0 | https://github.com/can1357/oh-my-pi | `~/.local/bin/omp` qua `omp update` (không vendor trong repo) |
 | rea | rea-agents 7.0.0, commit `c9bc373` | https://github.com/morluto/rea | `skills/reverse-engineer-anything` + `config/mcp.json` (MCP server `rea`, 274 tool) |
 
 Quy trình cập nhật:
