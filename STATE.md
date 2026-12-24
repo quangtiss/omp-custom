@@ -4,6 +4,23 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Fix update Windows 0.8.8 (Expand-Archive/.NET cũ + BOM) (2026-12-24)
+
+- Nguyên nhân lỗi `Cannot find an overload for "ExtractToDirectory" and the
+  argument count: "3"`: `install.ps1` dùng `Expand-Archive -Force`; Windows
+  PowerShell 5.1 gọi overload 3 tham số chỉ có từ .NET 4.7.1, máy .NET cũ hơn
+  fail khi update (gặp trên máy 0.8.8).
+- Bỏ hẳn `Expand-Archive`; giải nén bằng
+  `[System.IO.Compression.ZipFile]::ExtractToDirectory(zip, freshDir)` (overload
+  2 tham số, có từ .NET 4.5) vào thư mục `extract` mới; thêm `OMP_CUSTOM_ZIP_PATH`
+  cho test offline và test CI Windows chạy đúng đường tải/giải nén zip.
+- Stamp `.omp-custom.json` ghi UTF-8 **không BOM** bằng .NET
+  `UTF8Encoding($false)`; extension và server đọc được cả stamp cũ có BOM.
+- `spirit-check.sh` cấm `Expand-Archive` trong `install.ps1`, bắt buộc dùng
+  `ZipFile::ExtractToDirectory`, stamp no-BOM, test BOM cả 2 phía.
+- Web UI bỏ tiền tố "Update failed:" trùng lặp khi detail từ PowerShell đã có.
+- `VERSION` bump `0.8.10`.
+
 ## Rà edge case cài/update 3 OS (2026-12-24)
 
 - `omp-custom-update` kiểm tra kết quả tải `install.sh`/installer omp trước khi

@@ -231,6 +231,7 @@ Mặc định là static scan (`--no-llm`). Finding có thể false positive v�
 - `extensions/herdr-omp-agent-state.ts` chỉ hoạt động khi chạy trong herdr; không dùng herdr thì bỏ qua được.
 - `install.sh` chỉ dùng POSIX sh + lệnh chuẩn (không cần bash/zsh/brew); `models.yml` chỉ override tên hiển thị nên không phụ thuộc OS.
 - `install.sh`/`install.ps1` không yêu cầu cargo: macOS/Linux build source nếu có Rust rồi mới fallback prebuilt; Windows mặc định dùng prebuilt `omp-web-server` từ GitHub Releases.
+- Windows dùng `ZipFile.ExtractToDirectory` 2 tham số thay cho `Expand-Archive -Force` (tránh lỗi overload trên Windows PowerShell 5.1/.NET < 4.7.1) và ghi stamp UTF-8 không BOM; server/extension đọc được cả stamp cũ có BOM.
 - Không hardcode đường dẫn máy dev: Unix dùng `$HOME/.local/bin` + `OMP_CUSTOM_BIN_DIR` / `OMP_WEB_STATE_DIR`; Windows dùng `%LOCALAPPDATA%\omp` + `%LOCALAPPDATA%\omp-web`; state/log của server suy ra theo biến môi trường chuẩn của từng OS (`HOME`/`USERPROFILE`/`LOCALAPPDATA`), không phụ thuộc `cargo`, `brew`, `open`, `xdg-open`, hay `pgrep`.
 
 ## 🧪 Kiểm tra trước khi commit
