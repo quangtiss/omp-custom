@@ -4,6 +4,24 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Update progress sống + chốt tinh thần dự án (2026-12-24)
+
+- Updater + `install.sh`/`install.ps1` phát `OMP_PROGRESS\t<pct>\t<step>\t<detail>`
+  trên stderr khi `OMP_UPDATE_PROGRESS=1`; bridge parse và gửi `update_progress`.
+  Không còn đứng ở 4%: UI hiện % + bước + chi tiết (tải prebuilt, build source,
+  cài config, cập nhật engine, restart).
+- Web modal cập nhật **ở lại** khi bấm Cập nhật, cập nhật %/bước/dòng chi tiết trực
+  tiếp; đóng hộp thoại vẫn chạy nền, bấm lại pill tiến trình ở sidebar mở lại màn
+  hình progress (không quay lại form yêu cầu cập nhật cũ). Nút rail không bị disable
+  khi đang chạy.
+- Thêm `tests/spirit-check.sh` (docs một lệnh, ảnh README, protocol progress, modal
+  live, ASCII PowerShell, không dev path, CI chạy chốt) và chạy trong CI; e2e kiểm
+  tra chi tiết modal live + đóng/mở lại; install-update test kiểm tra stream
+  `OMP_PROGRESS`; server có unit test parse dòng progress.
+- README viết lại thân thiện hơn (emoji, ảnh chụp `docs/screenshots/omp-web-chat.png`
+  và `omp-web-update-progress.png`, mục kiểm tra trước commit).
+- `VERSION` bump `0.8.6`.
+
 ## Cross-platform hardening (2026-12-24)
 
 - Server `home()` trên Windows dùng `USERPROFILE` (rồi `HOMEDRIVE`+`HOMEPATH`),
@@ -11,7 +29,7 @@ Cập nhật: 2026-12-24.
 - `state_dir()` mặc định Windows `%LOCALAPPDATA%\omp-web`, Unix `.local/share/omp-web`;
   wrapper PowerShell export `OMP_WEB_STATE_DIR` cho server và token lưu theo state dir.
 - `omp_bin()` tìm `omp.exe` trên Windows (`PATH`, `%LOCALAPPDATA%\omp`, `~/.local/bin`),
-  Unix giữ các fallback chuẩn; bỏ hardcode checkout `~/Projects/omp-custom` khỏi wrapper.
+  Unix giữ các fallback chuẩn; bỏ hardcode đường dẫn checkout cá nhân khỏi wrapper.
 - `bin/omp-web` (Unix): fallback `ps` nếu thiếu `pgrep`, tự in URL nếu thiếu `xdg-open`,
   hỗ trợ `OMP_CUSTOM_BIN_DIR`/`OMP_WEB_STATE_DIR`; `install.sh` cũng dùng
   `OMP_CUSTOM_BIN_DIR` và không khuyên `brew` trên Linux.
@@ -98,7 +116,7 @@ At mọi thời điểm: `ls ~/.omp/skills-attic/`.
 
 ```sh
 A=~/.omp/skills-attic/<timestamp>
-cp -R "$A/omp-custom/<skill>" ~/Projects/omp-custom/skills/
+cp -R "$A/omp-custom/<skill>" <repo-checkout>/skills/
 cp -R "$A/agent/<skill>"      ~/.omp/agent/skills/
 ./install.sh   # hoặc chạy omp-custom-update (cập nhật all-in-one)
 ```

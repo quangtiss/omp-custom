@@ -18,9 +18,10 @@ omp-web stop [PORT|all]
 omp-web logs [PORT]
 ```
 
-The token is stored once in `~/.local/share/omp-web/token`, so a bookmarked URL
-keeps working across restarts. Start the server from your terminal as usual:
-`omp-web`.
+The token is stored once in the state dir (`OMP_WEB_STATE_DIR`; default
+`~/.local/share/omp-web` on Unix and `%LOCALAPPDATA%\omp-web` on Windows), so a
+bookmarked URL keeps working across restarts. Start the server from your terminal
+as usual: `omp-web`.
 
 Direct server options:
 
@@ -121,9 +122,12 @@ omp-custom-update          # engine + omp-custom + omp-web
 omp-custom-update --check  # report installed/latest; exit 10 when an update exists
 ```
 
-The web update pill/modal uses the same run: one button, one progress entry.
-If a chat is still replying, the updater reports the busy session and leaves
-restart to the next `omp-web restart` instead of killing the turn.
+The web update pill/modal uses the same run: one button. The dialog stays open
+with live percent, current step and detail (`OMP_PROGRESS` lines from the
+updater/installer); closing it keeps the update running, and clicking the rail
+progress pill reopens the live progress view. If a chat is still replying, the
+updater reports the busy session and leaves restart to the next `omp-web restart`
+instead of killing the turn.
 
 ## Limits
 
