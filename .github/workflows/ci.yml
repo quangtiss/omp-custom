@@ -79,11 +79,15 @@ jobs:
           $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
           $env:OMP_INSTALL_DIR = Join-Path $tmp "install"
           $env:OMP_CUSTOM_SKIP_DEPS = "1"
-          $env:OMP_CUSTOM_FORCE_PREBUILT = "1"
           $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
 
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          # Default Windows install must use the prebuilt binary even when cargo
+          # exists (Git Bash's GNU link.exe or missing VS C++ tools must not
+          # trigger a noisy failing source build).
+          $installOutput = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 2>&1 | Out-String
+          Write-Host $installOutput
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          if ($installOutput -match "Building omp-web from source") { throw "Windows install attempted a source build without opt-in" }
           foreach ($f in @("omp-web-server.exe", "omp-web.cmd", "omp-custom-update.cmd")) {
             if (-not (Test-Path (Join-Path $env:OMP_INSTALL_DIR $f))) { throw "missing $f" }
           }

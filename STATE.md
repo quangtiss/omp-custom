@@ -17,8 +17,12 @@ Cập nhật: 2026-12-24.
   `OMP_CUSTOM_BIN_DIR` và không khuyên `brew` trên Linux.
 - `/update` fallback dùng `curl` hoặc `wget`; Windows ưu tiên `%LOCALAPPDATA%\omp\
   omp-custom-update.ps1`; file test fixture bỏ đường dẫn máy dev.
-- `VERSION` bump `0.8.4`; release prebuilt build lại cho mọi nền tảng; Linux x64
+- `VERSION` bump `0.8.5`; release prebuilt build lại cho mọi nền tảng; Linux x64
   (musl static) và Linux arm64 static để không phụ thuộc glibc/loader của distro.
+- Windows installer mặc định đi prebuilt, không thử cargo chỉ vì `Get-Command cargo`
+  thấy toolchain; source build chỉ bật bằng `OMP_CUSTOM_BUILD_SOURCE=1` (cần
+  Visual Studio C++ Build Tools). Tránh lỗi `link.exe` của GNU coreutils trong PATH
+  (Git/MSYS) làm Rust build fail rồi mới fallback.
 - CI `cross-platform smoke` chạy thật trên Linux và Windows: cài không cargo, chạy
   `install.sh`/`install.ps1`, wrapper `omp-web`, updater `--check` và khởi động server
   trả về UI HTML. PowerShell scripts giữ ASCII để Windows PowerShell 5.1 đọc được

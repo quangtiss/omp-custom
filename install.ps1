@@ -72,21 +72,31 @@ function Write-CmdShim([string]$Name, [string]$Ps1Name) {
     Write-Host "installed: $InstallDir\$Name.cmd"
 }
 
+function Build-WebSource([string]$WebDir) {
+    Write-Host "Building omp-web from source..."
+    Push-Location $WebDir
+    try {
+        & cargo build --release --quiet
+        if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $WebDir "target/release/omp-web.exe"))) {
+            return (Join-Path $WebDir "target/release/omp-web.exe")
+        }
+    } finally {
+        Pop-Location
+    }
+    return $null
+}
+
 function Install-Web {
     $webDir = Join-Path $RepoDir "apps/omp-web"
     $candidate = $null
-    if ((-not $env:OMP_CUSTOM_FORCE_PREBUILT) -and (Test-Path (Join-Path $webDir "Cargo.toml")) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
-        Write-Host "Building omp-web from source..."
-        Push-Location $webDir
-        try {
-            & cargo build --release --quiet
-            if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $webDir "target/release/omp-web.exe"))) {
-                $candidate = Join-Path $webDir "target/release/omp-web.exe"
-            }
-        } finally {
-            Pop-Location
+    $forcePrebuilt = [bool]$env:OMP_CUSTOM_FORCE_PREBUILT
+    $wantSource = (-not $forcePrebuilt) -and ($env:OMP_CUSTOM_BUILD_SOURCE -eq "1" -or $env:OMP_CUSTOM_BUILD_SOURCE -eq "true")
+    $hasSource = (Test-Path (Join-Path $webDir "Cargo.toml")) -and [bool](Get-Command cargo -ErrorAction SilentlyContinue)
+    if ($wantSource -and $hasSource) {
+        $candidate = Build-WebSource $webDir
+        if (-not $candidate) {
+            Write-Warning "Source build failed; using the prebuilt omp-web binary instead."
         }
-        if (-not $candidate) { Write-Host "Source build failed; downloading prebuilt omp-web..." }
     }
     if (-not $candidate) {
         $tmp = Join-Path $InstallDir ".omp-web-server.download"
@@ -113,9 +123,16 @@ function Install-Web {
         }
         if (-not $ok) {
             Remove-Item -Force $tmp -ErrorAction SilentlyContinue
-            throw "Could not download prebuilt $WebAsset and no cargo source build is available."
+            if ((-not $forcePrebuilt) -and $hasSource -and (-not $wantSource)) {
+                Write-Host "Prebuilt download failed; trying a source build..."
+                $candidate = Build-WebSource $webDir
+            }
+            if (-not $candidate) {
+                throw "Could not download prebuilt $WebAsset and source build is unavailable. Set OMP_CUSTOM_BUILD_SOURCE=1 after installing Visual Studio C++ Build Tools, or check network access."
+            }
+        } else {
+            $candidate = $tmp
         }
-        $candidate = $tmp
     }
     $dest = Join-Path $InstallDir "omp-web-server.exe"
     $pointer = Join-Path $InstallDir "omp-web-server.path"
