@@ -37,6 +37,11 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
     cho server tự restart.
   - Pill/modal cập nhật trong web có **một nút duy nhất**; `/update` trong omp chạy cùng
     lệnh đó.
+  - Progress contract: `install.sh`/`install.ps1` + updater phát
+    `OMP_PROGRESS\t<pct>\t<step>\t<detail>` trên stderr khi `OMP_UPDATE_PROGRESS=1`;
+    bridge parse và gửi `update_progress`; modal **ở lại**, hiển thị % + bước + chi tiết
+    đang chạy, đóng rồi bấm lại pill phải mở lại progress (không hiện lại form cũ).
+    Sửa update UI bắt buộc thêm/cập nhật e2e live-progress + tests/install-update.sh.
   - Không reintroduce `omp-custom-update web|engine|custom` như đường cập nhật riêng;
     tham số cũ chỉ được map về cùng lệnh all để tương thích.
   - Windows: `bin/omp-custom-update.ps1` giữ cùng hành vi; `install.ps1` cài wrapper `.cmd`.

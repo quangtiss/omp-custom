@@ -14,10 +14,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Shell and JS syntax
         run: |
-          sh -n install.sh bin/omp-custom-update bin/omp-web bin/cliproxy tests/install-update.sh apps/omp-web/tests/run.sh
+          sh -n install.sh bin/omp-custom-update bin/omp-web bin/cliproxy tests/install-update.sh tests/spirit-check.sh apps/omp-web/tests/run.sh
           node --check apps/omp-web/web/app.js
           node --check apps/omp-web/web/i18n.js
           node --check apps/omp-web/tests/e2e.js
+      - name: Project spirit checks
+        run: sh tests/spirit-check.sh
       - name: Unit and Rust tests
         run: |
           cd apps/omp-web
@@ -79,6 +81,7 @@ jobs:
           $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
           $env:OMP_INSTALL_DIR = Join-Path $tmp "install"
           $env:OMP_CUSTOM_SKIP_DEPS = "1"
+          $env:OMP_UPDATE_PROGRESS = "1"
           $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
 
           # Default Windows install must use the prebuilt binary even when cargo
@@ -88,6 +91,8 @@ jobs:
           Write-Host $installOutput
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
           if ($installOutput -match "Building omp-web from source") { throw "Windows install attempted a source build without opt-in" }
+          if ($installOutput -notmatch "OMP_PROGRESS") { throw "Windows install emitted no OMP_PROGRESS" }
+          if ($installOutput -notmatch "OMP_PROGRESS`t50`tweb_download") { throw "Windows install missed web_download progress" }
           foreach ($f in @("omp-web-server.exe", "omp-web.cmd", "omp-custom-update.cmd")) {
             if (-not (Test-Path (Join-Path $env:OMP_INSTALL_DIR $f))) { throw "missing $f" }
           }
@@ -95,6 +100,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "omp-web status failed" }
           & (Join-Path $env:OMP_INSTALL_DIR "omp-custom-update.cmd") --check
           if ($LASTEXITCODE -ne 0) { throw "updater --check failed" }
+
+          # Local install script + fake omp: verify the updater streams progress
+          # on Windows without touching the network.
+          $env:OMP_CUSTOM_INSTALL_PS1_PATH = (Resolve-Path "install.ps1").Path
+          $env:OMP_CUSTOM_DIR = (Get-Location).Path
+          $updateOutput = & (Join-Path $env:OMP_INSTALL_DIR "omp-custom-update.cmd") --quiet --progress --no-restart 2>&1 | Out-String
+          Write-Host $updateOutput
+          if ($LASTEXITCODE -ne 0) { throw "Windows updater failed" }
+          if ($updateOutput -notmatch "OMP_PROGRESS`t") { throw "Windows updater emitted no OMP_PROGRESS" }
+          if ($updateOutput -notmatch "OMP_PROGRESS`t86`tengine") { throw "Windows updater missed engine progress" }
 
           # Start the freshly installed server and verify the UI on Windows.
           $env:OMP_WEB_STATE_DIR = Join-Path $tmp "state"
