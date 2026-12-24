@@ -12,6 +12,7 @@ $Stamp = Join-Path $AgentDir ".omp-custom.json"
 $Check = $false
 $Quiet = $false
 $NoRestart = $false
+$Help = $false
 
 foreach ($arg in $args) {
     switch ($arg) {
@@ -21,7 +22,11 @@ foreach ($arg in $args) {
         "--no-restart" { $NoRestart = $true }
         "-h" { $Help = $true }
         "--help" { $Help = $true }
-        "", "all", "custom", "web", "engine" { }
+        "" { }
+        "all" { }
+        "custom" { }
+        "web" { }
+        "engine" { }
         default {
             [Console]::Error.WriteLine("Tham số không hợp lệ: $arg")
             [Console]::Error.WriteLine("Dùng: omp-custom-update.ps1 [--check|--quiet|--no-restart]")
