@@ -132,7 +132,9 @@ if ($Check) {
     exit $status
 }
 
-$env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+# Keep the caller's PATH (custom tools, fake test binaries, project bins) and
+# prepend the persistent Windows entries instead of replacing it.
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
 try {
     if ($Progress) { $env:OMP_UPDATE_PROGRESS = "1" }
     Write-UpdateProgress 2 "prepare" ""

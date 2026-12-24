@@ -20,7 +20,9 @@ Cập nhật: 2026-12-24.
   `OMP_PROGRESS`; server có unit test parse dòng progress.
 - README viết lại thân thiện hơn (emoji, ảnh chụp `docs/screenshots/omp-web-chat.png`
   và `omp-web-update-progress.png`, mục kiểm tra trước commit).
-- `VERSION` bump `0.8.6`.
+- `VERSION` bump `0.8.7`; Windows updater keeps caller PATH (fake/custom tools)
+  when prepending persistent PATH entries, so it does not lose `omp` and fall
+  into an unintended official installer download.
 
 ## Cross-platform hardening (2026-12-24)
 
