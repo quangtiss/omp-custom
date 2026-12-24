@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Cài omp-custom trên macOS/Linux (kể cả WSL): cài omp nếu chưa có, rồi chép cấu hình.
+# Cài omp-custom trên macOS/Linux (kể cả WSL) trong một lệnh: cài omp nếu chưa
+# có, chép cấu hình/extension/skill và cài binary omp-web (không cần cargo).
 # Dùng được cả khi clone repo lẫn khi chạy qua pipe:
 #   curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh
 set -eu
@@ -26,6 +27,99 @@ fetch() {
     echo "Cần curl hoặc wget để tải xuống." >&2
     return 1
   fi
+}
+
+download_to() {
+  url="$1"
+  dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 1 -o "$dest" "$url" 2>/dev/null
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$dest" "$url" 2>/dev/null
+  else
+    echo "Cần curl hoặc wget để tải xuống." >&2
+    return 1
+  fi
+}
+
+web_platform() {
+  case "$(uname -s 2>/dev/null || echo unknown):$(uname -m 2>/dev/null || echo unknown)" in
+    Darwin:arm64) echo darwin-arm64 ;;
+    Darwin:x86_64) echo darwin-x64 ;;
+    Linux:x86_64|Linux:amd64) echo linux-x64 ;;
+    Linux:aarch64|Linux:arm64) echo linux-arm64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Web UI is part of the install, never a separate cargo step for users. Prefer
+# building the checkout when cargo exists; otherwise fetch the prebuilt server
+# for this OS/arch from the release (falling back to the rolling web-main build).
+install_web() {
+  BIN_DIR="$HOME/.local/bin"
+  mkdir -p "$BIN_DIR"
+  web_src="$REPO_DIR/apps/omp-web"
+  candidate=""
+  if [ -d "$web_src" ] && [ -f "$web_src/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+    echo "Đang build omp-web từ source…"
+    if ( cd "$web_src" && cargo build --release --quiet ); then
+      if [ -x "$web_src/target/release/omp-web" ]; then
+        candidate="$web_src/target/release/omp-web"
+      fi
+    fi
+    if [ -z "$candidate" ]; then
+      echo "Build omp-web thất bại — thử tải bản dựng sẵn cho hệ điều hành này…" >&2
+    fi
+  fi
+
+  if [ -z "$candidate" ]; then
+    platform="$(web_platform || true)"
+    if [ -z "$platform" ]; then
+      echo "Chưa có bản dựng sẵn omp-web cho hệ điều hành này. Cài cargo (https://rustup.rs) rồi chạy lại install.sh." >&2
+      return 1
+    fi
+    asset="omp-web-$platform"
+    tmp="$BIN_DIR/.omp-web-server.download"
+    rm -f "$tmp"
+    ok=0
+    if [ -n "${OMP_WEB_BINARY_URL:-}" ]; then
+      url="$OMP_WEB_BINARY_URL"
+      case "$url" in
+        file://*) url="${url#file://}" ;;
+      esac
+      if [ -f "$url" ] && [ -s "$url" ]; then
+        cp "$url" "$tmp" && ok=1
+      elif download_to "$url" "$tmp" && [ -s "$tmp" ]; then
+        ok=1
+      fi
+      [ "$ok" = 1 ] || echo "Không tải được OMP_WEB_BINARY_URL=$OMP_WEB_BINARY_URL" >&2
+    else
+      version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
+      [ -n "$version" ] || version="0.0.0"
+      for url in \
+        "https://github.com/$REPO_SLUG/releases/download/v$version/$asset" \
+        "https://github.com/$REPO_SLUG/releases/download/web-main/$asset"; do
+        rm -f "$tmp"
+        if download_to "$url" "$tmp" && [ -s "$tmp" ]; then
+          ok=1
+          break
+        fi
+      done
+    fi
+    if [ "$ok" != 1 ]; then
+      rm -f "$tmp"
+      echo "Không tải được omp-web-server cho $platform ($asset) và không build được từ source." >&2
+      echo "Kiểm tra mạng/GitHub Releases hoặc cài Rust (https://rustup.rs) rồi chạy lại." >&2
+      return 1
+    fi
+    candidate="$tmp"
+  fi
+
+  cp "$candidate" "$BIN_DIR/.omp-web-server.tmp"
+  chmod +x "$BIN_DIR/.omp-web-server.tmp"
+  mv -f "$BIN_DIR/.omp-web-server.tmp" "$BIN_DIR/omp-web-server"
+  rm -f "$BIN_DIR/.omp-web-server.download"
+  echo "installed: omp-web-server"
 }
 
 CLEANUP_DIR=""
@@ -145,13 +239,15 @@ done
 
 chmod 600 "$AGENT_DIR/config.yml" "$AGENT_DIR/models.yml" 2>/dev/null || true
 
-# 4. CLI updater + install stamp.
+# 4. CLI updater, omp-web server binary + install stamp.
 BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
+install_web
 if [ -d "$REPO_DIR/bin" ]; then
   for f in "$REPO_DIR"/bin/*; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"
+    case "$name" in *.ps1) continue ;; esac
     # Atomic replace: this script itself may be the running copy (the web UI
     # launches ~/.local/bin/omp-custom-update), and truncating a script a shell
     # is still reading makes it execute garbage. Rename keeps the old inode.
@@ -230,7 +326,7 @@ fi
 
 # 6. desktop-input: build từ repo, không phải dependency ngoài, nên không nằm trong cổng SKIP_DEPS.
 # Chỉ macOS, vì CGEvent và Vision không có trên Linux/Windows.
-if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -d "$REPO_DIR/tools/mac" ]; then
+if [ -z "${OMP_CUSTOM_SKIP_TOOLS:-}" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -d "$REPO_DIR/tools/mac" ]; then
   if command -v swiftc >/dev/null 2>&1; then
     BIN_DIR="$HOME/.local/bin"
     mkdir -p "$BIN_DIR"

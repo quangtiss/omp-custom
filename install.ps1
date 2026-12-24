@@ -1,10 +1,14 @@
-# Install omp-custom on Windows: installs omp when missing, then copies the config.
+# Install omp-custom on Windows in one command: installs omp when missing, copies
+# the config/extensions/skills and installs the prebuilt omp-web server + wrappers.
 # Run from a checkout:  powershell -ExecutionPolicy Bypass -File .\install.ps1
 # Or pipe:              irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 
 $RepoSlug = "quangtiss/omp-custom"
 $Ref = "main"
+$InstallDir = if ($env:OMP_INSTALL_DIR) { $env:OMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omp" }
+$Version = "unknown"
+$WebAsset = "omp-web-windows-x64.exe"
 
 $AgentDir = if ($env:OMP_AGENT_DIR) { $env:OMP_AGENT_DIR }
             elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }
@@ -12,6 +16,9 @@ $AgentDir = if ($env:OMP_AGENT_DIR) { $env:OMP_AGENT_DIR }
 
 $DownloadedDir = $null
 function Get-RepoDir {
+    if ($env:OMP_CUSTOM_DIR -and (Test-Path (Join-Path $env:OMP_CUSTOM_DIR "config/config.yml"))) {
+        return $env:OMP_CUSTOM_DIR
+    }
     if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "config/config.yml"))) {
         return $PSScriptRoot
     }
@@ -44,6 +51,78 @@ function Install-Tree([string]$SourceRoot, [string]$DestRoot, [string]$RelPrefix
         $rel = $_.FullName.Substring($SourceRoot.Length).TrimStart([char[]]@('\', '/'))
         Install-File $_.FullName (Join-Path $DestRoot $rel) (($RelPrefix + '/' + $rel) -replace '\\', '/')
     }
+}
+
+function Add-UserPath([string]$Dir) {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    if (-not (($userPath -split ';') -contains $Dir)) {
+        $newPath = if ($userPath) { "$userPath;$Dir" } else { $Dir }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        Write-Host "Đã thêm vào PATH: $Dir (mở terminal mới để dùng lệnh mới)"
+    }
+    if (-not (($env:Path -split ';') -contains $Dir)) { $env:Path = "$Dir;$env:Path" }
+}
+
+function Write-CmdShim([string]$Name, [string]$Ps1Name) {
+    $cmd = Join-Path $InstallDir "$Name.cmd"
+    $body = "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0$Ps1Name`" %*`r`n"
+    Set-Content -Path $cmd -Value $body -Encoding ASCII
+    Write-Host "installed: $InstallDir\$Name.cmd"
+}
+
+function Install-Web {
+    $webDir = Join-Path $RepoDir "apps/omp-web"
+    $candidate = $null
+    if ((Test-Path (Join-Path $webDir "Cargo.toml")) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Write-Host "Building omp-web from source..."
+        Push-Location $webDir
+        try {
+            & cargo build --release --quiet
+            if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $webDir "target/release/omp-web.exe"))) {
+                $candidate = Join-Path $webDir "target/release/omp-web.exe"
+            }
+        } finally {
+            Pop-Location
+        }
+        if (-not $candidate) { Write-Host "Source build failed; downloading prebuilt omp-web..." }
+    }
+    if (-not $candidate) {
+        $tmp = Join-Path $InstallDir ".omp-web-server.download"
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+        $ok = $false
+        $urls = @()
+        if ($env:OMP_WEB_BINARY_URL) { $urls += $env:OMP_WEB_BINARY_URL }
+        $urls += "https://github.com/$RepoSlug/releases/download/v$Version/$WebAsset"
+        $urls += "https://github.com/$RepoSlug/releases/download/web-main/$WebAsset"
+        foreach ($url in $urls) {
+            try {
+                $localUrl = $url
+                if ($url.StartsWith("file://")) { $localUrl = $url.Substring(7) }
+                if (Test-Path $localUrl) {
+                    Copy-Item -Force $localUrl $tmp
+                } else {
+                    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
+                }
+                if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 0)) { $ok = $true; break }
+            } catch {
+                Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not $ok) {
+            Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+            throw "Could not download prebuilt $WebAsset and no cargo source build is available."
+        }
+        $candidate = $tmp
+    }
+    $dest = Join-Path $InstallDir "omp-web-server.exe"
+    $atomic = Join-Path $InstallDir ".omp-web-server.tmp.exe"
+    Copy-Item -Force $candidate $atomic
+    Move-Item -Force $atomic $dest
+    Remove-Item -Force (Join-Path $InstallDir ".omp-web-server.download") -ErrorAction SilentlyContinue
+    Write-Host "installed: omp-web-server.exe"
 }
 
 try {
@@ -85,11 +164,23 @@ try {
         Install-File $_.FullName (Join-Path $AgentDir $rel) $rel
     }
 
-    $Version = "unknown"
     $VersionFile = Join-Path $RepoDir "VERSION"
     if (Test-Path $VersionFile) {
         $Version = (Get-Content $VersionFile -Raw).Trim()
     }
+    Add-UserPath $InstallDir
+    Install-Web
+    $binDir = Join-Path $RepoDir "bin"
+    foreach ($ps in @("omp-custom-update.ps1", "omp-web.ps1")) {
+        $src = Join-Path $binDir $ps
+        if (Test-Path $src) {
+            $dst = Join-Path $InstallDir $ps
+            Copy-Item -Force $src $dst
+            Write-Host "installed: $InstallDir\$ps"
+        }
+    }
+    Write-CmdShim "omp-custom-update" "omp-custom-update.ps1"
+    Write-CmdShim "omp-web" "omp-web.ps1"
     $Stamp = @{
         version      = $Version
         commit       = ""
@@ -144,7 +235,7 @@ try {
         }
     }
 
-    Write-Host "Done. Run 'omp' to verify."
+    Write-Host "Done. Run 'omp' or 'omp-web' to verify."
 }
 finally {
     if ($DownloadedDir) {

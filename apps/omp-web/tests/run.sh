@@ -9,8 +9,8 @@ node tests/unit.js
 echo "== rust"
 cargo test
 
-echo "== install.sh syntax"
-sh -n ../../install.sh
+echo "== installer/updater syntax"
+sh -n ../../install.sh ../../bin/omp-custom-update ../../bin/omp-web ../../tests/install-update.sh
 
 if [ "${1:-}" = "--no-e2e" ]; then exit 0; fi
 # web/ is embedded at build time: a browser test against a stale binary passes
