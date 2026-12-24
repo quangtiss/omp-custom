@@ -60,7 +60,7 @@ install_web() {
   mkdir -p "$BIN_DIR"
   web_src="$REPO_DIR/apps/omp-web"
   candidate=""
-  if [ -d "$web_src" ] && [ -f "$web_src/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+  if [ -z "${OMP_CUSTOM_FORCE_PREBUILT:-}" ] && [ -d "$web_src" ] && [ -f "$web_src/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     echo "Đang build omp-web từ source…"
     if ( cd "$web_src" && cargo build --release --quiet ); then
       if [ -x "$web_src/target/release/omp-web" ]; then

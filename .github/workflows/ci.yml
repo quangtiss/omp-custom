@@ -1,0 +1,118 @@
+name: cross-platform smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Shell and JS syntax
+        run: |
+          sh -n install.sh bin/omp-custom-update bin/omp-web bin/cliproxy tests/install-update.sh apps/omp-web/tests/run.sh
+          node --check apps/omp-web/web/app.js
+          node --check apps/omp-web/web/i18n.js
+          node --check apps/omp-web/tests/e2e.js
+      - name: Unit and Rust tests
+        run: |
+          cd apps/omp-web
+          node tests/unit.js
+          cargo test --locked --quiet
+          cargo build --release --locked --quiet
+      - name: Installer/updater without cargo in PATH
+        run: ./tests/install-update.sh
+      - name: Start omp-web wrapper and fetch the UI
+        run: |
+          set -eu
+          STATE=$(mktemp -d)
+          PORT=18999
+          OMP_WEB_STATE_DIR="$STATE" OMP_WEB_BIN="$PWD/apps/omp-web/target/release/omp-web" \
+            sh bin/omp-web start --port "$PORT" --cwd "$PWD" --no-open > "$STATE/start.log"
+          cat "$STATE/start.log"
+          OMP_WEB_STATE_DIR="$STATE" sh bin/omp-web status | tee "$STATE/status.log"
+          grep -q "$PORT" "$STATE/status.log"
+          URL=$(grep -o 'OMP_WEB_URL=http://[^ ]*' "$STATE/$PORT.log" | tail -1 | cut -d= -f2-)
+          test -n "$URL"
+          curl -fsS --max-time 5 "$URL" | grep -q '<!doctype html>'
+          OMP_WEB_STATE_DIR="$STATE" sh bin/omp-web stop "$PORT"
+          rm -rf "$STATE"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in @("install.ps1", "bin/omp-custom-update.ps1", "bin/omp-web.ps1")) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              foreach ($err in $errors) { Write-Host "$file`: $($err.Message) at $($err.Extent.StartLineNumber)" }
+            }
+          }
+          if ($failed) { exit 1 }
+      - name: Build Windows server
+        run: |
+          cd apps/omp-web
+          cargo build --release --locked --quiet
+      - name: Run one-command installer and wrappers on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP ("omp-smoke-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $fakeBin = Join-Path $tmp "fakebin"
+          New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
+          Set-Content -Path (Join-Path $fakeBin "omp.cmd") -Value "@echo off`r`nif `"%1`"==`"--version`" echo omp/19.8.2`r`nexit /b 0`r`n" -Encoding ASCII
+          $env:Path = "$fakeBin;$env:Path"
+          $env:OMP_CUSTOM_DIR = (Get-Location).Path
+          $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
+          $env:OMP_INSTALL_DIR = Join-Path $tmp "install"
+          $env:OMP_CUSTOM_SKIP_DEPS = "1"
+          $env:OMP_CUSTOM_FORCE_PREBUILT = "1"
+          $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
+
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          foreach ($f in @("omp-web-server.exe", "omp-web.cmd", "omp-custom-update.cmd")) {
+            if (-not (Test-Path (Join-Path $env:OMP_INSTALL_DIR $f))) { throw "missing $f" }
+          }
+          & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") status
+          if ($LASTEXITCODE -ne 0) { throw "omp-web status failed" }
+          & (Join-Path $env:OMP_INSTALL_DIR "omp-custom-update.cmd") --check
+          if ($LASTEXITCODE -ne 0) { throw "updater --check failed" }
+
+          # Start the freshly installed server and verify the UI on Windows.
+          $env:OMP_WEB_STATE_DIR = Join-Path $tmp "state"
+          $env:OMP_WEB_TOKEN = "windows-smoke-token"
+          $log = Join-Path $tmp "server.log"
+          $errLog = Join-Path $tmp "server.err"
+          $p = Start-Process -FilePath (Join-Path $env:OMP_INSTALL_DIR "omp-web-server.exe") `
+            -ArgumentList @("--port", "18999", "--no-open", "--cwd", $tmp) `
+            -RedirectStandardOutput $log -RedirectStandardError $errLog -WindowStyle Hidden -PassThru
+          try {
+            $url = $null
+            for ($i = 0; $i -lt 100; $i++) {
+              if (Test-Path $log) {
+                $m = Select-String -Path $log -Pattern "OMP_WEB_URL=(http://\S+)" -AllMatches | Select-Object -Last 1
+                if ($m) { $url = $m.Matches[0].Groups[1].Value; break }
+              }
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $url) { throw ("server did not print URL; err: " + (Get-Content $errLog -Raw -ErrorAction SilentlyContinue)) }
+            $body = (Invoke-WebRequest -UseBasicParsing -Uri $url).Content
+            if ($body -notmatch "<!doctype html>") { throw "unexpected index response" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "windows smoke passed"

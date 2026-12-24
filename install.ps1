@@ -75,7 +75,7 @@ function Write-CmdShim([string]$Name, [string]$Ps1Name) {
 function Install-Web {
     $webDir = Join-Path $RepoDir "apps/omp-web"
     $candidate = $null
-    if ((Test-Path (Join-Path $webDir "Cargo.toml")) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    if ((-not $env:OMP_CUSTOM_FORCE_PREBUILT) -and (Test-Path (Join-Path $webDir "Cargo.toml")) -and (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Write-Host "Building omp-web from source..."
         Push-Location $webDir
         try {
