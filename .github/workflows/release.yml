@@ -32,15 +32,17 @@ jobs:
             linker: musl-gcc
             apt: musl-tools
             # Static musl binary runs on both glibc and musl (Alpine) distros.
-            # musl-gcc on Ubuntu otherwise emits a dynamic loader unless -static.
-            rustflags: "-C target-feature=+crt-static -C link-arg=-static"
+            # relocation-model=static avoids static-PIE startup faults seen with
+            # crt-static + musl-gcc (rust-lang/rust#95926).
+            rustflags: "-C target-feature=+crt-static -C relocation-model=static -C link-arg=-static -C link-arg=-no-pie"
           - os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             asset: omp-web-linux-arm64
             linker: aarch64-linux-gnu-gcc
             apt: gcc-aarch64-linux-gnu
-            # Static link avoids depending on the runner's glibc version.
-            rustflags: "-C target-feature=+crt-static"
+            # Static non-PIE link avoids depending on the runner's glibc version
+            # and the static-PIE startup fault.
+            rustflags: "-C target-feature=+crt-static -C relocation-model=static -C link-arg=-static -C link-arg=-no-pie"
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: omp-web-windows-x64.exe
@@ -69,6 +71,74 @@ jobs:
             export "CARGO_TARGET_$(echo "$TARGET" | tr '[:lower:]-' '[:upper:]_')_LINKER=$LINKER"
           fi
           cargo build --release --locked --target "$TARGET"
+      - name: Smoke test built Linux binary
+        if: contains(matrix.target, 'linux')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -eu
+          RUNNER=()
+          if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
+            sudo apt-get update
+            sudo apt-get install -y qemu-user-static
+            RUNNER=(qemu-aarch64-static)
+          fi
+          TMP=$(mktemp -d)
+          mkdir -p "$TMP/agent" "$TMP/state"
+          BIN="apps/omp-web/target/$TARGET/release/omp-web"
+          OMP_WEB_TOKEN=release-smoke OMP_AGENT_DIR="$TMP/agent" OMP_WEB_STATE_DIR="$TMP/state" \
+            "${RUNNER[@]}" "$BIN" --port 18994 --no-open --cwd "$TMP" > "$TMP/server.log" 2> "$TMP/server.err" &
+          PID=$!
+          URL=""
+          i=0
+          while [ $i -lt 80 ]; do
+            LINE=$(grep -o 'OMP_WEB_URL=http://[^ ]*' "$TMP/server.log" | tail -1 || true)
+            if [ -n "$LINE" ]; then URL=${LINE#OMP_WEB_URL=}; break; fi
+            i=$((i + 1)); sleep 0.1
+          done
+          if [ -z "$URL" ]; then
+            echo "built $ASSET did not start" >&2
+            cat "$TMP/server.log" "$TMP/server.err" >&2
+            kill "$PID" 2>/dev/null || true
+            exit 1
+          fi
+          curl -fsS --max-time 5 "$URL" | grep -q '<!doctype html>'
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          rm -rf "$TMP"
+          echo "smoke passed for $ASSET"
+      - name: Smoke test built Windows binary
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP "release-smoke"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $env:OMP_WEB_TOKEN = "release-smoke"
+          $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
+          $env:OMP_WEB_STATE_DIR = Join-Path $tmp "state"
+          $log = Join-Path $tmp "server.log"
+          $bin = (Resolve-Path "apps/omp-web/target/x86_64-pc-windows-msvc/release/omp-web.exe").Path
+          $p = Start-Process -FilePath $bin -ArgumentList @("--port", "18994", "--no-open", "--cwd", $tmp) -RedirectStandardOutput $log -RedirectStandardError (Join-Path $tmp "server.err") -WindowStyle Hidden -PassThru
+          try {
+            $url = $null
+            for ($i = 0; $i -lt 80; $i++) {
+              if (Test-Path $log) {
+                $m = Select-String -Path $log -Pattern "OMP_WEB_URL=(http://\S+)" -AllMatches | Select-Object -Last 1
+                if ($m) { $url = $m.Matches[0].Groups[1].Value; break }
+              }
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $url) { throw "built Windows binary did not start" }
+            if (((Invoke-WebRequest -UseBasicParsing -Uri $url).Content) -notmatch "<!doctype html>") { throw "built Windows binary served unexpected HTML" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "smoke passed for $env:ASSET"
       - name: Package
         shell: bash
         env:
