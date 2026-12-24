@@ -4,6 +4,20 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Rà edge case cài/update 3 OS (2026-12-24)
+
+- `omp-custom-update` kiểm tra kết quả tải `install.sh`/installer omp trước khi
+  chạy (không còn `fetch | sh` rỗng trả 0 giả); tải tarball kiểm tra lỗi trước khi
+  giải nén; báo lỗi rõ khi các bước này fail.
+- Restart omp-web khi update: bỏ `.busy` stale, bỏ qua instance đang có lượt, báo
+  lỗi và trả exit != 0 nếu `omp-web stop/start` fail (không báo “đã restart” giả).
+- Windows: server tìm updater theo `OMP_INSTALL_DIR` (không chỉ `%LOCALAPPDATA%`),
+  PowerShell bật TLS 1.2; CI chạy thêm test wrapper `omp-web.cmd start/status/stop`,
+  test binary prebuilt release Windows/Linux thật, và test máy trắng không `omp`.
+- Test `tests/install-update.sh` thêm case tải `install.sh` lỗi phải exit != 0,
+  `.busy` live được skip, `.busy` chết được dọn + restart, restart fail trả exit != 0.
+- `VERSION` bump `0.8.9`.
+
 ## Tương thích máy trắng & bản omp-custom cũ (2026-12-24)
 
 - Installer Unix/Windows tự cài `omp` khi máy chưa có (kiểm tra lại PATH sau khi
