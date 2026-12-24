@@ -94,12 +94,24 @@ web_binary() {
 update_custom_web() {
   say "Đang cập nhật omp-custom + omp-web (config, extensions, skills, web server)…"
   progress 5 prepare "omp-custom + omp-web"
+  # Fetch first: a failed download piped directly into `sh` would look like an
+  # empty script that exits 0 and silently skip the installer.
+  if ! script="$(fetch "$RAW/install.sh")"; then
+    err "Không tải được install.sh từ $RAW."
+    return 1
+  fi
+  if [ -z "$script" ]; then
+    err "install.sh tải về rỗng."
+    return 1
+  fi
   if [ "$QUIET" = 1 ]; then
-    if ! fetch "$RAW/install.sh" | sh >/dev/null; then
+    if ! printf '%s\n' "$script" | sh >/dev/null; then
+      err "install.sh thất bại."
       return 1
     fi
   else
-    if ! fetch "$RAW/install.sh" | sh; then
+    if ! printf '%s\n' "$script" | sh; then
+      err "install.sh thất bại."
       return 1
     fi
   fi
@@ -132,6 +144,7 @@ restart_web() {
   state_dir="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
   busy_skipped=0
   restart_any=0
+  restart_failed=0
   for f in "$state_dir"/*.state; do
     [ -f "$f" ] || continue
     port=$(basename "$f" .state)
@@ -151,8 +164,15 @@ restart_web() {
     fi
     saved_cwd=$(sed -n 's/^cwd=//p' "$f" | head -n 1)
     [ -n "$saved_cwd" ] || saved_cwd="$PWD"
-    omp-web stop "$port" >/dev/null 2>&1 || true
-    omp-web start --port "$port" --cwd "$saved_cwd" --no-open >/dev/null 2>&1 || true
+    if ! omp-web stop "$port" >/dev/null; then
+      err "Không dừng được omp-web port $port."
+      restart_failed=1
+      continue
+    fi
+    if ! omp-web start --port "$port" --cwd "$saved_cwd" --no-open >/dev/null; then
+      err "Không khởi động lại được omp-web port $port."
+      restart_failed=1
+    fi
   done
   if [ "$busy_skipped" != 0 ]; then
     # `err` because the web UI calls with --quiet and needs the truthful reason.
@@ -162,7 +182,7 @@ restart_web() {
   if [ "$restart_any" = 1 ]; then
     progress 98 restart ""
   fi
-  return 0
+  return "$restart_failed"
 }
 
 check_all() {
@@ -191,8 +211,13 @@ check_all() {
     status=10
   fi
 
-  eng="$(engine_version)"
-  echo "engine: omp ${eng:-chưa cài} (kiểm tra bản mới: omp update --check)"
+  if ! command -v omp >/dev/null 2>&1; then
+    echo "engine: chưa cài omp — chạy omp-custom-update để cài/cập nhật toàn bộ"
+    status=10
+  else
+    eng="$(engine_version)"
+    echo "engine: omp ${eng:-chưa cài} (kiểm tra bản mới: omp update --check)"
+  fi
 
   return "$status"
 }

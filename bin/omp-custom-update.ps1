@@ -1,6 +1,7 @@
 # Update all of omp-custom on Windows in one command: install.ps1 (config,
 # extensions, skills, omp-web) then update the omp engine with `omp update`.
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 $RepoSlug = "quangtiss/omp-custom"
 $Raw = "https://raw.githubusercontent.com/$RepoSlug/main"
 $InstallScriptUrl = if ($env:OMP_CUSTOM_INSTALL_PS1_URL) { $env:OMP_CUSTOM_INSTALL_PS1_URL } else { "$Raw/install.ps1" }

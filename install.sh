@@ -170,7 +170,14 @@ if [ -z "$REPO_DIR" ]; then
   echo "Đang tải omp-custom ($REF)..."
   progress 4 prepare "omp-custom ($REF)"
   CLEANUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/omp-custom.XXXXXX")"
-  fetch "$TARBALL" | tar -xz -C "$CLEANUP_DIR"
+  if ! fetch "$TARBALL" > "$CLEANUP_DIR/repo.tar.gz"; then
+    echo "Không tải được omp-custom ($TARBALL)." >&2
+    exit 1
+  fi
+  if ! tar -xz -f "$CLEANUP_DIR/repo.tar.gz" -C "$CLEANUP_DIR"; then
+    echo "Giải nén omp-custom thất bại." >&2
+    exit 1
+  fi
   # GitHub tarball bọc trong một thư mục; tìm nó thay vì dựa vào --strip-components (busybox tar không có).
   REPO_DIR="$(find "$CLEANUP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
   if [ -z "$REPO_DIR" ]; then
@@ -185,7 +192,18 @@ if ! command -v omp >/dev/null 2>&1; then
   omp_install_url="${OMP_CUSTOM_OMP_INSTALL_URL:-https://omp.sh/install}"
   echo "Chưa có omp, đang cài từ $omp_install_url ..."
   progress 14 engine "installing omp"
-  fetch "$omp_install_url" | sh
+  if ! omp_installer="$(fetch "$omp_install_url")"; then
+    echo "Không tải được trình cài omp ($omp_install_url)." >&2
+    exit 1
+  fi
+  if [ -z "$omp_installer" ]; then
+    echo "Trình cài omp tải về rỗng." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$omp_installer" | sh; then
+    echo "Cài omp thất bại." >&2
+    exit 1
+  fi
   PATH="$BIN_DIR:$HOME/.local/bin:$HOME/bin:$HOME/.omp/bin:/usr/local/bin:$PATH"
   export PATH
 fi

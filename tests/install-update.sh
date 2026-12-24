@@ -6,7 +6,10 @@ set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-custom-install.XXXXXX")"
-cleanup() { rm -rf "$TMP"; }
+cleanup() {
+  if [ -n "${BUSY_PID:-}" ]; then kill "$BUSY_PID" 2>/dev/null || true; fi
+  rm -rf "$TMP"
+}
 on_exit() {
   rc=$?
   if [ "$rc" != 0 ]; then
@@ -150,6 +153,105 @@ test -x "$FRESH_HOME/.local/bin/omp-web"
 test -x "$FRESH_HOME/.local/bin/omp-custom-update"
 grep -q '"version":"'"$(tr -d '[:space:]' < "$ROOT/VERSION")"'"' "$FRESH_AGENT/.omp-custom.json"
 echo "ok fresh machine without omp (and legacy custom update path) bootstraps omp + omp-web + runner"
+
+# Failure path: a failed install.sh download must make the update exit nonzero
+# instead of piping empty input into sh (which would look like success).
+FAIL_BIN="$TMP/fail-bin"
+mkdir -p "$FAIL_BIN"
+cat > "$FAIL_BIN/curl" <<'EOF'
+#!/bin/sh
+exit 22
+EOF
+cat > "$FAIL_BIN/omp" <<EOF
+#!/bin/sh
+printf 'omp %s\n' "\$*" >> "$TMP/fail-omp.log"
+exit 0
+EOF
+chmod +x "$FAIL_BIN/curl" "$FAIL_BIN/omp"
+if env -i HOME="$HOME_DIR" PATH="$FAIL_BIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+  OMP_AGENT_DIR="$AGENT_DIR" OMP_CUSTOM_BIN_DIR="$TMP/fail-store" \
+  OMP_WEB_STATE_DIR="$WEB_STATE" \
+  sh "$ROOT/bin/omp-custom-update" --quiet --progress --no-restart \
+  > "$TMP/fail.out" 2> "$TMP/fail.err"; then
+  echo "update unexpectedly succeeded when install.sh could not be fetched" >&2
+  exit 1
+fi
+grep -q 'Không tải được install.sh' "$TMP/fail.err"
+if grep -q "OMP_PROGRESS	84	custom" "$TMP/fail.err"; then
+  echo "failed install still emitted custom-success progress" >&2
+  exit 1
+fi
+echo "ok failed install.sh download exits nonzero without fake custom success"
+
+# Restart edge cases with a fast fake updater flow: busy pid is skipped, stale
+# busy file is cleared and restarted, and a failed wrapper start is reported.
+FAST_BIN="$TMP/fast-bin"
+FAST_STATE="$TMP/fast-state"
+mkdir -p "$FAST_BIN" "$FAST_STATE"
+cat > "$FAST_BIN/curl" <<'EOF'
+#!/bin/sh
+url=""
+for a in "$@"; do url="$a"; done
+case "$url" in
+  */install.sh) printf '#!/bin/sh\nexit 0\n' ;;
+  */VERSION) printf '0.0.1\n' ;;
+  *) exit 22 ;;
+esac
+EOF
+cat > "$FAST_BIN/omp" <<EOF
+#!/bin/sh
+printf 'omp %s\n' "\$*" >> "$TMP/fast-omp.log"
+exit 0
+EOF
+cat > "$FAST_BIN/omp-web" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TMP/fast-web.log"
+if [ "\${OMP_FAKE_WEB_FAIL_START:-}" = 1 ] && [ "\${1:-}" = start ]; then
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$FAST_BIN/curl" "$FAST_BIN/omp" "$FAST_BIN/omp-web"
+printf 'cwd=%s\n' "$TMP" > "$FAST_STATE/18990.state"
+
+sleep 30 & BUSY_PID=$!
+printf '%s\n' "$BUSY_PID" > "$FAST_STATE/18990.busy"
+env -i HOME="$HOME_DIR" PATH="$FAST_BIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+  OMP_AGENT_DIR="$AGENT_DIR" OMP_CUSTOM_BIN_DIR="$TMP/fast-store" \
+  OMP_WEB_STATE_DIR="$FAST_STATE" \
+  sh "$ROOT/bin/omp-custom-update" --quiet --progress \
+  > "$TMP/busy.out" 2> "$TMP/busy.err"
+if [ -s "$TMP/fast-web.log" ]; then
+  echo "busy instance was restarted while a turn was marked busy" >&2
+  exit 1
+fi
+grep -q 'phiên omp đang chạy' "$TMP/busy.err"
+kill "$BUSY_PID" 2>/dev/null || true
+wait "$BUSY_PID" 2>/dev/null || true
+
+# Same .busy file now points at a dead pid: updater should remove it and restart.
+env -i HOME="$HOME_DIR" PATH="$FAST_BIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+  OMP_AGENT_DIR="$AGENT_DIR" OMP_CUSTOM_BIN_DIR="$TMP/fast-store" \
+  OMP_WEB_STATE_DIR="$FAST_STATE" \
+  sh "$ROOT/bin/omp-custom-update" --quiet --progress \
+  > "$TMP/restart.out" 2> "$TMP/restart.err"
+grep -q '^stop 18990$' "$TMP/fast-web.log"
+grep -q '^start --port 18990 --cwd ' "$TMP/fast-web.log"
+test ! -f "$FAST_STATE/18990.busy"
+grep -q 'restart' "$TMP/restart.err"
+echo "ok busy restart is skipped, stale busy file is cleaned and restarted"
+
+printf 'cwd=%s\n' "$TMP" > "$FAST_STATE/18991.state"
+: > "$TMP/fast-web.log"
+if env -i HOME="$HOME_DIR" PATH="$FAST_BIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+  OMP_AGENT_DIR="$AGENT_DIR" OMP_CUSTOM_BIN_DIR="$TMP/fast-store" \
+  OMP_WEB_STATE_DIR="$FAST_STATE" OMP_FAKE_WEB_FAIL_START=1 \
+  sh "$ROOT/bin/omp-custom-update" --quiet > "$TMP/restartfail.out" 2> "$TMP/restartfail.err"; then
+  echo "update unexpectedly succeeded when omp-web restart failed" >&2
+  exit 1
+fi
+grep -q 'Không khởi động lại được omp-web' "$TMP/restartfail.err"
+echo "ok failed omp-web restart makes the updater exit nonzero"
 
 # Real no-cargo machine check: PATH used by install.sh was empty of cargo.
 env -i PATH="$NO_CARGO_PATH" sh -c '! command -v cargo >/dev/null 2>&1' || {

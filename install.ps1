@@ -3,6 +3,7 @@
 # Run from a checkout:  powershell -ExecutionPolicy Bypass -File .\install.ps1
 # Or pipe:              irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex
 $ErrorActionPreference = "Stop"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
 function Write-UpdateProgress {
     param([int]$Pct, [string]$Key, [string]$Detail = "")

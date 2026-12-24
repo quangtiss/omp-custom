@@ -43,6 +43,30 @@ jobs:
           curl -fsS --max-time 5 "$URL" | grep -q '<!doctype html>'
           OMP_WEB_STATE_DIR="$STATE" sh bin/omp-web stop "$PORT"
           rm -rf "$STATE"
+      - name: Run latest published Linux prebuilt server
+        run: |
+          set -eu
+          TMP=$(mktemp -d)
+          mkdir -p "$TMP/agent" "$TMP/state"
+          curl -fsSL https://github.com/quangtiss/omp-custom/releases/latest/download/omp-web-linux-x64 -o "$TMP/omp-web"
+          chmod +x "$TMP/omp-web"
+          file "$TMP/omp-web"
+          OMP_WEB_TOKEN=linux-release-smoke OMP_AGENT_DIR="$TMP/agent" OMP_WEB_STATE_DIR="$TMP/state" \
+            "$TMP/omp-web" --port 18998 --no-open --cwd "$TMP" > "$TMP/server.log" 2> "$TMP/server.err" &
+          PID=$!
+          URL=""
+          i=0
+          while [ $i -lt 80 ]; do
+            LINE=$(grep -o 'OMP_WEB_URL=http://[^ ]*' "$TMP/server.log" | tail -1 || true)
+            if [ -n "$LINE" ]; then URL=${LINE#OMP_WEB_URL=}; break; fi
+            i=$((i + 1)); sleep 0.1
+          done
+          if [ -z "$URL" ]; then cat "$TMP/server.log" "$TMP/server.err"; kill "$PID" 2>/dev/null || true; exit 1; fi
+          curl -fsS --max-time 5 "$URL" | grep -q '<!doctype html>'
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          rm -rf "$TMP"
+          echo "published linux prebuilt server served the UI"
 
   windows:
     runs-on: windows-latest
@@ -136,6 +160,68 @@ jobs:
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
           Write-Host "windows smoke passed"
+      - name: Start/status/stop through the installed omp-web.cmd wrapper
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP ("omp-wrapper-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $fakeBin = Join-Path $tmp "fakebin"
+          New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
+          Set-Content -Path (Join-Path $fakeBin "omp.cmd") -Value "@echo off`r`nexit /b 0`r`n" -Encoding ASCII
+          $env:Path = "$fakeBin;$env:Path"
+          $env:OMP_CUSTOM_DIR = (Get-Location).Path
+          $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
+          $env:OMP_INSTALL_DIR = Join-Path $tmp "install"
+          $env:OMP_WEB_STATE_DIR = Join-Path $tmp "state"
+          $env:OMP_CUSTOM_SKIP_DEPS = "1"
+          $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
+          $env:OMP_WEB_TOKEN = "windows-wrapper-token"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed for wrapper test" }
+          $startOut = & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") start --port 18996 --cwd $tmp --no-open 2>&1 | Out-String
+          Write-Host $startOut
+          if ($LASTEXITCODE -ne 0) { throw "omp-web.cmd start failed" }
+          if ($startOut -notmatch "http://127\.0\.0\.1:18996/") { throw "wrapper start did not print URL" }
+          $statusOut = & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") status 2>&1 | Out-String
+          Write-Host $statusOut
+          if ($LASTEXITCODE -ne 0 -or $statusOut -notmatch "18996") { throw "wrapper status did not list port 18996" }
+          $url = (($statusOut -split "`n" | Where-Object { $_ -match "18996" } | Select-Object -First 1) -split "\s+")[-1]
+          $body = (Invoke-WebRequest -UseBasicParsing -Uri $url).Content
+          if ($body -notmatch "<!doctype html>") { throw "wrapper-started server did not serve HTML" }
+          & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") stop 18996 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "omp-web.cmd stop failed" }
+          Write-Host "windows omp-web.cmd wrapper passed"
+      - name: Run latest published Windows prebuilt server
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP ("omp-release-win-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $exe = Join-Path $tmp "omp-web-server.exe"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/quangtiss/omp-custom/releases/latest/download/omp-web-windows-x64.exe" -OutFile $exe
+          $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
+          $env:OMP_WEB_STATE_DIR = Join-Path $tmp "state"
+          $env:OMP_WEB_TOKEN = "windows-release-smoke"
+          $log = Join-Path $tmp "server.log"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--port", "18997", "--no-open", "--cwd", $tmp) -RedirectStandardOutput $log -RedirectStandardError (Join-Path $tmp "server.err") -WindowStyle Hidden -PassThru
+          try {
+            $url = $null
+            for ($i = 0; $i -lt 100; $i++) {
+              if (Test-Path $log) {
+                $m = Select-String -Path $log -Pattern "OMP_WEB_URL=(http://\S+)" -AllMatches | Select-Object -Last 1
+                if ($m) { $url = $m.Matches[0].Groups[1].Value; break }
+              }
+              Start-Sleep -Milliseconds 100
+            }
+            if (-not $url) { throw "published Windows server printed no URL" }
+            if (((Invoke-WebRequest -UseBasicParsing -Uri $url).Content) -notmatch "<!doctype html>") { throw "published Windows server returned unexpected HTML" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "published windows prebuilt server passed"
       - name: Fresh Windows machine without omp bootstraps from one command
         shell: pwsh
         timeout-minutes: 5

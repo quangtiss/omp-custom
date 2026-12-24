@@ -3454,7 +3454,7 @@ fn unified_update_command() -> Command {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            "$ErrorActionPreference='Stop'; $u = Join-Path $env:LOCALAPPDATA 'omp\\omp-custom-update.ps1'; if (Test-Path $u) { & $u --quiet --no-restart; exit $LASTEXITCODE }; & omp update; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+            "$ErrorActionPreference='Stop'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}; $base = if ($env:OMP_INSTALL_DIR) { $env:OMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'omp' }; $u = Join-Path $base 'omp-custom-update.ps1'; if (Test-Path $u) { & $u --quiet --no-restart; exit $LASTEXITCODE }; & omp update; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
         ]);
         c
     }
