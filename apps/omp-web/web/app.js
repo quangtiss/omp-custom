@@ -50,6 +50,7 @@
   const ICONS = {
     hex: '<path d="M12 2.6 20.5 7.3v9.4L12 21.4 3.5 16.7V7.3Z"/><path d="M12 7.2v9.2M4 7.5l8 4.6 8-4.6"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    'arrow-left': '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     'panel-left': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     'panel-right': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
@@ -127,6 +128,14 @@
   // the tab, which matches the queue's meaning. Keyed like drafts (session path).
   const QUEUE_KEY = 'omp-web-queue-v1';
   const TABS_KEY = 'omp-web-tabs-v1';
+  // Unsaved chats have no path to key a queue or parked child on. The tab
+  // identity and queue key live in sessionStorage (one copy per browser tab,
+  // survives reload, dies with the tab) alongside the saved path list.
+  const LIVE_KEY = 'omp-web-live-tabs-v1';
+  // The live current turn survives a reload too: the disk transcript only has
+  // completed rows, and the parked child backlog only covers the disconnect.
+  // A per-tab snapshot of the rendered working rows bridges both gaps.
+  const LIVE_TURN_KEY = 'omp-web-live-turn-v1';
   const INITIAL_HISTORY = 220;
 
   const S = {
@@ -156,6 +165,10 @@
     knownPaths: new Set(),
     modal: null,
     modalKind: null,
+    settingsOpen: false,
+    settingsTab: 'agent',
+    settingsOpener: null,
+    skillQuery: '',
     pathPending: null,
     modalOpener: null,
     menuAnchor: null,
@@ -220,31 +233,86 @@
       // boot resume a missing file and silently start a new chat instead.
       const active = activeTab();
       const keep = active && !active.lost ? active.path : null;
-      const paths = S.tabs.filter((t) => t.path && !t.lost && (t.path === keep || t.busy)).map((t) => t.path);
+      const paths = S.tabs
+        .filter((t) => t.path && !t.lost && (t.path === keep || t.busy || t.pending.length))
+        .map((t) => t.path);
       // `known` is every path this page has seen in a scan. A later scan that no
       // longer lists one of them means the file disappeared mid-session; a path
       // that was never listed is just a chat whose file omp has not written yet.
       localStorage.setItem(TABS_KEY, JSON.stringify({ paths, active: keep, known: [...S.knownPaths] }));
     } catch {}
+    try {
+      // A chat that never reached disk has no path, so it cannot ride in the
+      // path list. Keep its tab identity here: it restores the same queue key,
+      // draft, cwd and parked child on reload instead of dropping the queue.
+      const active = activeTab();
+      const live = S.tabs
+        .filter((t) => !t.lost && !t.path && (t === active || t.busy || t.pending.length || t.draft || t.attachments.length || t.serverId))
+        .map((t) => ({
+          key: t.unsavedKey,
+          cwd: t.cwd || '',
+          title: t.title || '',
+          serverId: t.serverId || null,
+          active: t === active,
+          flags: t.flags || [],
+          draft: t.draft || '',
+        }));
+      sessionStorage.setItem(LIVE_KEY, JSON.stringify(live));
+    } catch {}
   }
 
-  // Persist a chat's queued prompts. Images keep their prepared data URL (already
-  // capped near 800 KB), so a refusal just drops the whole entry: a queue that
-  // silently loses its attachment is worse than one that says it could not be kept.
+  // Persist a chat's queued prompts under its stable key (path, or the per-tab
+  // unsaved key). An image's preview is the same bytes as its b64 body, so only
+  // one copy is stored and the preview is rebuilt on load.
+  function storedAttachment(a) {
+    const out = {};
+    for (const k of ['id', 'name', 'mime', 'size', 'kind', 'status', 'path', 'cachePath', 'isDir', 'b64']) {
+      if (a && a[k] !== undefined && a[k] !== '') out[k] = a[k];
+    }
+    return out;
+  }
+
   function saveQueue(t) {
     if (!t) return;
-    // No path yet: several unsaved chats would share one key and steal each
-    // other's prompts. shortcut: an unsaved chat's queue is not restored on reload.
     const key = t.pendingKey();
-    if (!key) return;
-    try {
-      const all = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '{}') || {};
-      if (t.pending && t.pending.length) {
-        const items = t.pending.map((p) => ({ id: p.id, text: p.text, attachments: p.attachments || [] }));
-        all[key] = items;
-      } else delete all[key];
+    const prev = t._queueKey;
+    if (!key && !prev) return;
+    const readAll = () => {
+      try { return JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '{}') || {}; } catch { return {}; }
+    };
+    const write = (items) => {
+      const all = readAll();
+      if (prev && prev !== key) delete all[prev];
+      if (key) {
+        if (items.length) all[key] = items;
+        else delete all[key];
+      }
       sessionStorage.setItem(QUEUE_KEY, JSON.stringify(all));
-    } catch {}
+    };
+    const pending = t.pending || [];
+    const items = pending.map((p) => ({
+      id: p.id,
+      text: p.text,
+      attachments: (p.attachments || []).map(storedAttachment),
+    }));
+    try {
+      write(items);
+      t._queueKey = key;
+      return;
+    } catch {
+      // sessionStorage is ~5 MB. Drop inline image bodies that still have an
+      // uploaded/path copy so the rest of the queue survives; the file is then
+      // sent by path after reload. path-less images cannot be shrunk.
+      const slim = pending.map((p) => ({
+        id: p.id,
+        text: p.text,
+        attachments: (p.attachments || []).map((a) => (a.path ? { ...storedAttachment(a), b64: undefined } : storedAttachment(a))),
+      }));
+      try {
+        write(slim);
+        t._queueKey = key;
+      } catch {}
+    }
   }
 
   function loadQueue(key) {
@@ -254,10 +322,221 @@
       const items = Array.isArray(all[key]) ? all[key] : [];
       return items
         .filter((p) => p && typeof p.text === 'string')
-        .map((p) => ({ id: p.id || `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text: p.text, attachments: Array.isArray(p.attachments) ? p.attachments : [] }));
+        .map((p) => ({
+          id: p.id || `q${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          text: p.text,
+          attachments: (Array.isArray(p.attachments) ? p.attachments : []).filter((a) => a && typeof a === 'object').map((a) => {
+            const out = { ...a };
+            if (out.kind === 'image' && out.b64 && !out.preview) {
+              out.preview = `data:${out.mime || 'image/png'};base64,${out.b64}`;
+            } else if (out.kind === 'image' && !out.b64 && typeof out.preview === 'string' && out.preview.startsWith('data:')) {
+              const comma = out.preview.indexOf(',');
+              if (comma >= 0) out.b64 = out.preview.slice(comma + 1);
+            }
+            return out;
+          }),
+        }));
     } catch {
       return [];
     }
+  }
+
+  function removeQueueKey(key) {
+    if (!key) return;
+    try {
+      const all = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '{}') || {};
+      if (!(key in all)) return;
+      delete all[key];
+      sessionStorage.setItem(QUEUE_KEY, JSON.stringify(all));
+    } catch {}
+  }
+
+  function loadLiveTabs() {
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(LIVE_KEY) || '[]');
+      return Array.isArray(raw)
+        ? raw.filter((d) => d && typeof d.key === 'string' && d.key)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function readLiveTurns() {
+    try {
+      return JSON.parse(sessionStorage.getItem(LIVE_TURN_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeLiveTurns(all) {
+    try {
+      sessionStorage.setItem(LIVE_TURN_KEY, JSON.stringify(all));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function loadLiveTurn(key) {
+    if (!key) return null;
+    const snap = readLiveTurns()[key];
+    return snap && Array.isArray(snap.msgs) && snap.msgs.length ? snap : null;
+  }
+
+  function clearLiveTurn(t) {
+    if (!t) return;
+    const keys = new Set([t.pendingKey(), t._liveTurnKey].filter(Boolean));
+    t._liveTurnKey = null;
+    t._liveSnapshot = null;
+    if (!keys.size) return;
+    const all = readLiveTurns();
+    let changed = false;
+    for (const key of keys) {
+      if (key in all) { delete all[key]; changed = true; }
+    }
+    if (changed) writeLiveTurns(all);
+  }
+
+  function snapshotMsg(m) {
+    const out = { role: m.role };
+    const keep = [
+      'text', 'key', 'live', 'streaming', 'streamingDone', 'done', 'failed', 'name', 'hint',
+      'detail', 'id', 'phases', 'open', 'event', 'status', 'tokensUsed', 'tokenBudget',
+      'timeUsedSeconds', 'elapsedMs', 'attachments', 'images', 'retry', 'cwd',
+    ];
+    for (const k of keep) if (m[k] !== undefined) out[k] = m[k];
+    if (Array.isArray(out.images)) {
+      // Server tool images already carry a URL; dropping their mirrored data keeps
+      // the snapshot small without changing what renders.
+      out.images = out.images.map((im) => (im && im.url
+        ? { mimeType: im.mimeType, url: im.url }
+        : im));
+    }
+    return out;
+  }
+
+  function isLiveTurn(t) {
+    if (!t || t.closed || t.lost) return false;
+    if (t._turnActive || t.busy) return true;
+    return (t.msgs || []).some((m) => (m.role === 'thinking' && m.live)
+      || (m.role === 'assistant' && m.streaming)
+      || (m.role === 'tool' && !m.done));
+  }
+
+  function turnSnapshot(t) {
+    const msgs = t.msgs || [];
+    // Include the whole active turn (including actions before a mid-turn steer
+    // prompt). turnUser is the first prompt of this turn; fall back to the last
+    // user row for restored/goal-driven turns without a stored pointer.
+    let start = t.turnUser ? msgs.indexOf(t.turnUser) : -1;
+    if (start < 0) {
+      start = 0;
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        if (msgs[i].role === 'user') { start = i; break; }
+      }
+    }
+    const slice = msgs.slice(start);
+    if (!slice.length) return null;
+    const at = (m) => (m ? slice.indexOf(m) : -1);
+    return {
+      v: 1,
+      busy: !!(t.busy || t._turnActive),
+      turnStart: Number(t.turnStart) || 0,
+      turnStep: String(t.turnStep || ''),
+      turnPreview: String(t.turnPreview || ''),
+      turnElapsed: Number(t._turnElapsed) || 0,
+      stick: t.stick !== false,
+      scrollTop: Number(t.scrollTop) || 0,
+      msgs: slice.map(snapshotMsg),
+      turnUser: at(t.turnUser),
+      curT: at(t.curT),
+      curA: at(t.curA),
+      curTool: at(t.curTool),
+      curTools: [...t.curTools.entries()].map(([id, m]) => [id, at(m)]).filter(([, i]) => i >= 0),
+      streaming: [...t.streamingMsgs].map(at).filter((i) => i >= 0),
+      turnPlan: at(t.turnPlan),
+      turnPlanSig: String(t.turnPlanSig || ''),
+    };
+  }
+
+  function saveLiveTurn(t) {
+    if (!t) return;
+    const key = t.pendingKey();
+    const prev = t._liveTurnKey;
+    if (!key) {
+      if (prev) {
+        const all = readLiveTurns();
+        if (prev in all) { delete all[prev]; writeLiveTurns(all); }
+        t._liveTurnKey = null;
+      }
+      return;
+    }
+    const snap = isLiveTurn(t) ? turnSnapshot(t) : null;
+    const attempt = (value) => {
+      const all = readLiveTurns();
+      if (prev && prev !== key) delete all[prev];
+      if (value) all[key] = value;
+      else delete all[key];
+      return writeLiveTurns(all);
+    };
+    let ok = attempt(snap);
+    if (!ok && snap) {
+      // sessionStorage is ~5 MB. Keep every row and its status; trim only bulky
+      // tool output and inline image bodies that have a URL copy.
+      const slim = {
+        ...snap,
+        msgs: snap.msgs.map((m) => {
+          if (m.role !== 'tool') return m;
+          const out = { ...m };
+          if (out.detail) out.detail = out.detail.slice(0, 4000);
+          if (Array.isArray(out.images)) out.images = out.images.map((im) => (im && im.url ? { mimeType: im.mimeType, url: im.url } : im));
+          return out;
+        }),
+      };
+      ok = attempt(slim);
+    }
+    if (ok) t._liveTurnKey = snap ? key : null;
+  }
+
+  function saveAllLiveTurns() {
+    for (const t of S.tabs) if (!t.closed) saveLiveTurn(t);
+  }
+
+  function snapshotMsgs(snap) {
+    return (snap.msgs || []).map((m) => {
+      const out = { ...m, _el: null, _live: false };
+      // Keep the reveal cursor where the live page had it: a refresh must not
+      // re-animate text that was already on screen.
+      if (out.role === 'assistant' && out.streaming) out._shown = String(out.text || '').length;
+      return out;
+    });
+  }
+
+  function restoreSnapshotPointers(t, snap, msgs, offset = 0) {
+    const at = (i) => (Number.isInteger(i) && i >= 0 && offset + i < msgs.length ? msgs[offset + i] : null);
+    t.turnUser = at(snap.turnUser);
+    t.curT = at(snap.curT);
+    t.curA = at(snap.curA);
+    t.curTool = at(snap.curTool);
+    t.curTools = new Map();
+    for (const pair of snap.curTools || []) {
+      if (!Array.isArray(pair)) continue;
+      const m = at(pair[1]);
+      if (m) t.curTools.set(pair[0], m);
+    }
+    t.streamingMsgs = new Set((snap.streaming || []).map(at).filter(Boolean));
+    t.turnPlan = at(snap.turnPlan);
+    t.turnPlanSig = String(snap.turnPlanSig || '');
+    t.turnStart = Number(snap.turnStart) || 0;
+    t.turnStep = String(snap.turnStep || '');
+    t.turnPreview = String(snap.turnPreview || '');
+    t._turnElapsed = Number(snap.turnElapsed) || 0;
+    t.stick = snap.stick !== false;
+    t.scrollTop = Number(snap.scrollTop) || 0;
+    t._pinTurn = false;
+    t._turnActive = true;
   }
 
   function loadTabs() {
@@ -476,6 +755,9 @@
   class ChatTab {
     constructor(opts = {}) {
       this.id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      // Stable across reloads for a chat that has not been written to disk yet.
+      this.unsavedKey = opts.queueKey || `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      this.serverId = opts.serverId || null;
       this.cwd = opts.cwd || S.prefs.lastFolder || S.helloCwd || '';
       this.path = opts.path || null;
       this.flags = Array.isArray(opts.flags) ? opts.flags.slice() : [];
@@ -514,6 +796,7 @@
       this.followUpMode = '';
       this.interruptMode = '';
       this.goal = null;
+      this.goalCompose = false;
       this.stick = true;
       this.scrollTop = 0;
       this.programmaticScroll = false;
@@ -538,9 +821,22 @@
       this.turnPreview = '';
       this.turnUser = null;
       this._pinTurn = false;
-      this.draft = S.prefs.drafts[this.draftKey()] || '';
-      this.pending = loadQueue(opts.path || null);
+      this.draft = opts.draft != null ? String(opts.draft) : (S.prefs.drafts[this.draftKey()] || '');
+      this.pending = loadQueue(this.pendingKey());
+      this._queueKey = this.pendingKey();
       this._resumeQueue = this.pending.length > 0;
+      this._turnActive = false;
+      this._liveSnapshot = null;
+      this._liveTurnKey = null;
+      const live = loadLiveTurn(this.pendingKey());
+      if (live) {
+        this.msgs = snapshotMsgs(live);
+        this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
+        restoreSnapshotPointers(this, live, this.msgs, 0);
+        this.busy = !!live.busy;
+        this._liveSnapshot = live;
+        this._liveTurnKey = this.pendingKey();
+      }
       this.streamEl = null;
       this.closed = false;
       this.connect();
@@ -548,9 +844,9 @@
 
     draftKey() { return this.path || this.id; }
 
-    // What the queue is stored under: a saved chat by its path (the only key that
-    // survives a reload), an unsaved one by nothing — there is no file to name it by.
-    pendingKey() { return this.path || null; }
+    // What the queue is stored under: a saved chat by its path, an unsaved chat
+    // by its per-tab key (persisted in LIVE_KEY so reload finds it again).
+    pendingKey() { return this.path || (this.lost ? null : this.unsavedKey); }
 
     // Identity of the live omp child, kept across reloads so a running turn can be
     // adopted instead of restarted. Unsaved chats have no path to key on.
@@ -614,7 +910,14 @@
     }
 
     load(path, cwd, title) {
+      const oldQueueKey = this._queueKey;
+      clearLiveTurn(this);
       this.path = path;
+      this.pending = loadQueue(path);
+      this._queueKey = path;
+      if (oldQueueKey && oldQueueKey !== path) removeQueueKey(oldQueueKey);
+      this._resumeQueue = this.pending.length > 0;
+      this._turnActive = false;
       this.cwd = cwd || this.cwd;
       this.title = title || '';
       this.msgs = [];
@@ -635,10 +938,21 @@
       this.stick = true;
       this.scrollTop = 0;
       this.queue = { steering: [], followUp: [], liveSteered: 0 };
-      this.pending = [];
       this.todo = [];
       this.attachments = [];
+      this._liveSnapshot = null;
+      this._liveTurnKey = null;
+      const live = loadLiveTurn(path);
+      if (live) {
+        this.msgs = snapshotMsgs(live);
+        this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
+        restoreSnapshotPointers(this, live, this.msgs, 0);
+        this.busy = !!live.busy;
+        this._liveSnapshot = live;
+        this._liveTurnKey = path;
+      }
       if (this.connected) this.send({ type: 'resume', path });
+      if (!booting) saveTabs();
       renderAll();
     }
 
@@ -777,21 +1091,15 @@
           break;
         case 'session_started': {
           if (v.sid) this.serverId = v.sid;
-          // A queue restored by a reload belongs to the turn that was running when
-          // the page went away. Replaying that turn puts the page back in `busy`, so
-          // wait for it: draining a restored prompt now would send it twice. Only a
-          // turn that already finished may release the backlog.
-          if (this._resumeQueue && !v.adopted) {
-            this._resumeQueue = false;
-            setTimeout(() => drainPending(this), 0);
-          }
-          // A reconnect that adopted the parked child still has this chat on
-          // screen; its turn is replayed from where the socket dropped, so only
-          // a genuinely fresh session may reset the transcript.
-          const adopted = this.reconnecting && v.adopted;
+          // An adopted parked child keeps the replayed transcript even on a fresh
+          // page load: the server sends the backlog right after this event, and a
+          // reset here would wipe it. Only a genuinely fresh child starts empty.
+          const adopted = !!v.adopted;
           this.reconnecting = false;
           this._retryCount = 0;
           if (!adopted) {
+            clearLiveTurn(this);
+            this._turnActive = false;
             this.msgs = [];
             this.msgStart = null;
             this.path = null;
@@ -802,9 +1110,8 @@
             this.unread = false;
             this.todo = [];
             this.attachments = [];
-            // A queue restored from sessionStorage is waiting for its turn to end;
-            // a session reset must not erase it before it can be sent.
-            if (!this._resumeQueue) this.pending = [];
+            // Never erase pending/queued prompts on a session reset: they are
+            // the reader's unsent messages and are drained once the child is idle.
             this.queue = { steering: [], followUp: [], liveSteered: 0 };
             this.curA = this.curT = this.curTool = null;
             this.curTools = new Map();
@@ -813,6 +1120,10 @@
             this.turnPlanSig = '';
             this.todoSig = '';
             saveTabs();
+          } else {
+            // The parked child continues the turn restored from the snapshot;
+            // the server backlog applies on top of it.
+            this._liveSnapshot = null;
           }
           this.busy = false;
           this.ready = false;
@@ -831,7 +1142,26 @@
           this._retryCount = 0;
           if (keep) { if (v.path) this.path = v.path; break; }
           if (Array.isArray(v.messages)) {
-            this.msgs = v.messages.map((m) => ({ ...m }));
+            const base = v.messages.map((m) => ({ ...m }));
+            const snap = v.adopted ? this._liveSnapshot : null;
+            let merged = false;
+            let offset = 0;
+            if (snap) {
+              const snapMsgs = snapshotMsgs(snap);
+              const first = snapMsgs[0];
+              let cut = base.length;
+              if (first && first.role === 'user') {
+                const head = String(first.text || '').trim();
+                for (let i = base.length - 1; i >= 0; i -= 1) {
+                  if (base[i].role === 'user' && String(base[i].text || '').trim() === head) { cut = i; break; }
+                }
+              }
+              this.msgs = base.slice(0, cut).concat(snapMsgs);
+              offset = cut;
+              merged = true;
+            } else {
+              this.msgs = base;
+            }
             this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
             this.curTools = new Map();
@@ -839,15 +1169,25 @@
             this.turnPlan = null;
             this.turnPlanSig = '';
             this.todoSig = '';
-            this.stick = true;
+            this.stick = merged ? snap.stick !== false : true;
             this._pinTurn = false;
             this.turnUser = null;
-            this._historyOpen = true;
+            this._historyOpen = !merged;
             this._userInteracted = false;
             if (v.path) this.path = v.path;
             if (v.title) this.title = v.title;
             titleFromPrompt(this);
             if (this === activeTab()) renderTranscript();
+            if (merged) {
+              restoreSnapshotPointers(this, snap, this.msgs, offset);
+              this.busy = !!snap.busy;
+              this.done = false;
+              this._liveSnapshot = null;
+            } else {
+              this._liveSnapshot = null;
+              this._turnActive = false;
+              clearLiveTurn(this);
+            }
             // The plan has no stored history row: draw it here, under the newest
             // prompt, so a reload shows the card the live page showed.
             if (this.todo && this.todo.length && this.msgs.length) this.showPlan(this.todo);
@@ -859,10 +1199,11 @@
           let metaChanged = false;
           if (v.path && v.path !== this.path) {
             // The queue is keyed by path: an unsaved chat that just got its file
-            // must be re-saved under it, or a reload would not find the prompts.
-            const hadPending = this.pending.length > 0;
+            // migrates its queue from the per-tab key to the path key and drops
+            // the old one, or a reload would find it at the wrong key.
             this.path = v.path;
-            if (hadPending) saveQueue(this);
+            saveQueue(this);
+            saveLiveTurn(this);
             saveTabs();
             if (this === activeTab()) syncHash();
             metaChanged = true;
@@ -929,6 +1270,7 @@
           this.offline = false;
           this.reconnecting = false;
           this._retryCount = 0;
+          this._resumeQueue = false;
           renderAll();
           setTimeout(() => drainPending(this), 0);
           break;
@@ -938,19 +1280,21 @@
           this.ready = true;
           this.offline = false;
           this.busy = !!v.busy;
-          if (this.busy) this.turnStart = Number(v.startedAt) || this.turnStart || Date.now();
-          // A replayed turn that is already over satisfies a restored queue now;
-          // a running one waits for its prompt_result.
-          if (this._resumeQueue && !this.busy) {
-            this._resumeQueue = false;
-            setTimeout(() => drainPending(this), 0);
+          if (this.busy) {
+            this._turnActive = true;
+            this.turnStart = Number(v.startedAt) || this.turnStart || Date.now();
           }
+          // A replayed turn that is already over satisfies a restored queue now;
+          // a running one waits for its prompt_result/session_settled.
+          this._resumeQueue = false;
+          if (!this.busy) setTimeout(() => drainPending(this), 0);
           renderAll();
           break;
         case 'prompt_sent':
           this.busy = true;
           this.done = false;
           this.ready = true;
+          this._turnActive = true;
           renderChrome();
           renderHeader();
           renderComposer();
@@ -963,6 +1307,7 @@
         case 'agent_start':
           this.busy = true;
           this.done = false;
+          this._turnActive = true;
           renderChrome();
           renderHeader();
           renderSessions();
@@ -972,8 +1317,23 @@
           break;
         case 'uploaded': {
           const a = this.attachments.find((x) => x.id === v.id);
-          if (a) { a.status = 'ready'; a.path = v.path; a.mime = v.mime || a.mime; }
+          if (a) {
+            a.status = 'ready';
+            a.path = v.path;
+            a.cachePath = v.path;
+            a.mime = v.mime || a.mime;
+          } else {
+            // The X was clicked while this upload was in flight: the pending
+            // attachment is already gone, so remove the cache file immediately.
+            this.send({ type: 'delete_upload', path: v.path });
+          }
           if (this === activeTab()) renderAttachments();
+          break;
+        }
+        case 'uploads_cleaned': {
+          const id = this._pendingCloseTab;
+          this._pendingCloseTab = null;
+          if (id) closeTab(id, true);
           break;
         }
         case 'upload_failed': {
@@ -1025,7 +1385,7 @@
         case 'commands':
           this.commands = Array.isArray(v.commands) ? v.commands : [];
           if (this === activeTab()) {
-            if (S.modalKind === 'settings') renderSettingsCommands();
+            if (S.settingsOpen) renderSettingsCommands();
             drawPalette();
           }
           break;
@@ -1042,6 +1402,10 @@
           const next = goalFacts(nextRaw);
           const event = goalEventFor(prev, next);
           this.goal = nextRaw;
+          if (next && this.goalCompose) {
+            this.goalCompose = false;
+            if (this === activeTab()) renderComposer();
+          }
           if (event) addGoalEventMsg(this, event, next || prev);
           if (this === activeTab()) renderGoal();
           break;
@@ -1097,6 +1461,8 @@
           this.busy = false;
           this.ready = true;
           this.done = true;
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.finishTools();
           renderAll();
           setTimeout(() => drainPending(this), 0);
@@ -1104,12 +1470,16 @@
         case 'prompt_failed':
           this.busy = false;
           this._lastCommand = '';
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.finishTools();
           this.addMsg({ role: 'notice', text: v.message || T('omp cannot run this command.') });
           renderAll();
           setTimeout(() => drainPending(this), 0);
           break;
         case 'context_cleared':
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.msgs = [];
           this.streamingMsgs.clear();
           this.pending = [];
@@ -1123,17 +1493,20 @@
           if (v.title) { this.title = v.title; renderChrome(); renderHeader(); renderSessions(); }
           break;
         case 'message_start':
+          this._turnActive = true;
           if (v.message && v.message.role === 'assistant') {
             finishStreaming(this.curA);
             this.curA = this.curT = null;
           }
           break;
         case 'message_end':
+          this._turnActive = true;
           if (v.message && v.message.role === 'assistant') {
             finishStreaming(this.curA);
           }
           break;
         case 'message_update': {
+          this._turnActive = true;
           const e = v.assistantMessageEvent || {};
           const idx = e.contentIndex ?? 0;
           const part = (e.partial && e.partial.content && e.partial.content[idx]) || {};
@@ -1180,6 +1553,7 @@
           break;
         }
         case 'tool_execution_start': {
+          this._turnActive = true;
           this.closeText();
           if (v.toolName === 'goal') { this.turnStep = T('Goal mode…'); break; }
           const a = v.args || {};
@@ -1205,6 +1579,7 @@
           break;
         }
         case 'tool_execution_update': {
+          this._turnActive = true;
           if (v.toolName === 'goal') break;
           const tool = (v.toolCallId && this.curTools.get(v.toolCallId)) || this.curTool;
           if (tool && v.partialResult != null) {
@@ -1218,6 +1593,7 @@
           break;
         }
         case 'tool_execution_end': {
+          this._turnActive = true;
           if (v.toolName === 'goal') {
             this.turnStep = T('Thinking…');
             this.turnPreview = '';
@@ -1279,6 +1655,8 @@
           playDoneSound();
           const seen = turnInView(this);
           this.busy = false;
+          this._turnActive = false;
+          clearLiveTurn(this);
           this._activityBox = null;
           this._lastActivityEl = null;
           if (this.turnStart) {
@@ -1308,6 +1686,8 @@
         // steered continuation still runs, so this is what proves the chat is done.
         case 'session_settled': {
           if (!this.busy) break;
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.closeText();
           this.finishTools();
           // The chime is unconditional: it is the completion signal, not a
@@ -1529,6 +1909,8 @@
           this.offline = true;
           this.ready = false;
           this.busy = false;
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.closeText();
           this.finishTools();
           // A refused resume (corrupt header, missing model) exits in
@@ -1544,6 +1926,8 @@
           break;
         }
         case 'error':
+          this._turnActive = false;
+          clearLiveTurn(this);
           this.addMsg({ role: 'notice', text: v.message || 'omp error' });
           // A spawn failure never sends `ready`; without this the composer stays
           // "omp is starting…" and Enter does nothing for the rest of the tab.
@@ -1607,6 +1991,7 @@
     S.activeId = t.id;
     if (opts.cwd) { S.prefs.lastFolder = opts.cwd; savePrefs(); }
     pruneChats(t.id);
+    if (!booting) saveTabs();
     renderAll();
     syncHash();
     sideRefresh();
@@ -1628,9 +2013,12 @@
       // A lost tab's transcript exists only in this page: closing it destroys the
       // last copy, so it stays until the user closes it explicitly.
       if (t.lost) continue;
+      // Queued prompts belong to this tab until they are sent or removed; closing
+      // it while switching chats would silently drop them from the queue.
+      if (t.pending.length) continue;
       // Text typed, or files attached, in a chat that never reached disk has
       // nowhere to be restored from, so that chat stays until it is sent or cleared.
-      if (!t.path && (t.draft || t.attachments.length || t.pending.length)) continue;
+      if (!t.path && (t.draft || t.attachments.length)) continue;
       closeTab(t.id);
     }
   }
@@ -1657,6 +2045,7 @@
     // A closed chat's queued prompts must not come back if the same file reopens.
     t.pending = [];
     saveQueue(t);
+    clearLiveTurn(t);
     try { t.ws && t.ws.close(); } catch {}
     S.tabs.splice(i, 1);
     if (S.activeId === id) {
@@ -2827,11 +3216,14 @@
     if (m.role === 'user') {
       const wrap = document.createElement('div');
       wrap.className = `msg user${live ? ' in' : ''}`;
+      const col = document.createElement('div');
+      col.className = 'user-col';
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
       const cwd = activeTab()?.cwd || '';
       const hasPreview = (m.attachments || []).some((a) => !!attachmentPreview(a, cwd));
       const shownText = m.text === '[image]' && hasPreview ? '' : (m.text || '');
+      const copyValue = shownText;
       bubble.replaceChildren(linkify(shownText));
       if (m.attachments && m.attachments.length) {
         const strip = document.createElement('div');
@@ -2856,7 +3248,24 @@
         }
         bubble.appendChild(strip);
       }
-      wrap.appendChild(bubble);
+      col.appendChild(bubble);
+      if (copyValue) {
+        const actions = document.createElement('div');
+        actions.className = 'msg-actions user-actions';
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'msg-action';
+        copy.innerHTML = `${icon('copy')}<span>${T('Copy')}</span>`;
+        copy.addEventListener('click', async () => {
+          // User prompts copy as plain text only; attached file chips stay out.
+          await copyText(copyValue);
+          copy.querySelector('span').textContent = T('Copied');
+          setTimeout(() => { copy.querySelector('span').textContent = T('Copy'); }, 1200);
+        });
+        actions.appendChild(copy);
+        col.appendChild(actions);
+      }
+      wrap.appendChild(col);
       return wrap;
     }
     if (m.role === 'goal') {
@@ -3628,12 +4037,19 @@
   function renderComposer() {
     const t = activeTab();
     if (!t) return;
+    const goalMode = !!t.goalCompose;
     if (input.value !== t.draft) input.value = t.draft || '';
-    input.placeholder = t.busy ? T('Do something…') : T('Ask omp anything…');
+    input.placeholder = goalMode ? T('Describe the goal…') : t.busy ? T('Do something…') : T('Ask omp anything…');
     autosize();
-    $('composerFolder').title = t.cwd || T('Project folder');
+    $('plusBtn')?.classList.toggle('hidden', goalMode);
+    $('goalModeChip')?.classList.toggle('hidden', !goalMode);
+    $('goalComposeBar')?.classList.toggle('hidden', !goalMode);
+    $('composer').classList.toggle('goal-mode', goalMode);
+    const send = $('send');
+    send.title = goalMode ? T('Start goal') : T('Send');
+    send.setAttribute('aria-label', goalMode ? T('Start goal') : T('Send'));
     $('stop').classList.toggle('hidden', !t.busy);
-    $('send').disabled = !t.ready;
+    send.disabled = !t.ready;
     $('composer').classList.toggle('busy', t.busy);
     dragonAnimate(t.busy);
     $('composer').setAttribute('aria-busy', t.busy ? 'true' : 'false');
@@ -3716,6 +4132,10 @@
   function removeAttachment(id) {
     const t = activeTab();
     if (!t) return;
+    const gone = t.attachments.find((a) => a.id === id);
+    // Only copies made by the upload endpoint are ours to delete. Attach-by-path
+    // entries point at the user's original file and stay untouched.
+    if (gone && gone.cachePath) t.send({ type: 'delete_upload', path: gone.cachePath });
     t.attachments = t.attachments.filter((a) => a.id !== id);
     renderAttachments();
   }
@@ -3946,6 +4366,7 @@
     t.draft = '';
     saveDraft(t);
     saveQueue(t);
+    saveTabs();
     autosize();
     renderComposer();
     renderQueue();
@@ -3992,6 +4413,8 @@
     ensureNotifyPermission();
     primeAudio();
     if (!t.send(payload)) { ghost(T('Connection lost')); return false; }
+    clearLiveTurn(t);
+    t._turnActive = true;
     t.turnStart = Date.now();
     t.turnStep = T('Thinking…');
     t.turnPreview = '';
@@ -4075,11 +4498,6 @@
     const t = activeTab();
     const g = t ? normalizedGoal(t.goal) : null;
     bar.classList.toggle('hidden', !g);
-    const goalButton = $('goalBtn');
-    if (goalButton) {
-      goalButton.classList.toggle('on', !!g);
-      goalButton.title = g ? `${T('Goal')} · ${g.status}` : T('Goal mode');
-    }
     if (!g) return;
     $('goalObjective').textContent = g.objective || T('(untitled goal)');
     const parts = [g.status];
@@ -4105,7 +4523,12 @@
     };
   }
   function goalEventFor(prev, next) {
-    if (!next) return null;
+    if (!next) {
+      // Dropping clears the goal state entirely; without this the live
+      // transcript missed the "dropped" row that a reload rebuilt from disk.
+      if (!prev || prev.status === 'dropped' || prev.status === 'complete') return null;
+      return 'dropped';
+    }
     if (next.status === 'complete' || next.mode === 'exiting') {
       if (prev && prev.objective === next.objective && (prev.status === 'complete' || prev.mode === 'exiting')) return null;
       return 'completed';
@@ -4135,75 +4558,59 @@
   }
 
   function sendGoal(t, payload) {
+    if (!t) return false;
+    if (!t.ready) { ghost(T('omp is starting…')); return false; }
+    if (!t.send({ type: 'goal', ...payload })) { ghost(T('Connection lost')); return false; }
+    return true;
+  }
+
+  function setGoalCompose(t, on) {
     if (!t) return;
-    if (!t.ready) { ghost(T('omp is starting…')); return; }
-    if (!t.send({ type: 'goal', ...payload })) ghost(T('Connection lost'));
+    if (on) {
+      if (normalizedGoal(t.goal)) { openGoalModal(); return; }
+      if (!t.ready) { ghost(T('omp is starting…')); return; }
+      if (t.busy) { ghost(T('Wait for the current turn to finish')); return; }
+    }
+    t.goalCompose = !!on;
+    if (!on && $('goalBudgetInline')) $('goalBudgetInline').value = '';
+    renderComposer();
+    if (on) input.focus();
+  }
+
+  function goalQuickAction() {
+    const t = activeTab();
+    if (!t) return;
+    if (normalizedGoal(t.goal)) openGoalModal();
+    else setGoalCompose(t, true);
   }
 
   function openGoalModal() {
     const t = activeTab();
     if (!t) return;
     const g = normalizedGoal(t.goal);
-    let body;
-    let footer;
-    if (g) {
-      body = `<div class="goal-modal-current"><div class="goal-modal-status">${esc(g.status)}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`;
-      footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button>${g.status === 'paused' ? '<button class="btn primary" id="goalResumeGo">Resume</button>' : '<button class="btn" id="goalPauseGo">Pause</button>'}<button class="btn danger" id="goalDrop">${T('Drop goal')}</button>`;
-    } else {
-      const attCount = (t.attachments || []).filter((a) => a.path).length;
-      body = `<div class="field"><label for="goalObjectiveInput">${T('Goal objective')}</label><textarea id="goalObjectiveInput" rows="3" placeholder="${esc(T('What should omp keep working toward?'))}"></textarea></div>
-        <div class="field"><label for="goalBudgetInput">${T('Token budget (optional)')}</label><input id="goalBudgetInput" type="number" min="1" step="1" placeholder="e.g. 200000" autocomplete="off"></div>
-        ${attCount ? `<p class="settings-hint">${esc(T('{0} attached file(s) will be added to the objective as paths the model can read.', { 0: attCount }))}</p>` : ''}
-        <p class="settings-hint">${T('Goal mode keeps working toward this objective across turns until it completes, is dropped, or hits the budget. While active, the model can also inspect, pause, resume, drop or complete it with its goal tool.')}</p>`;
-      footer = `<button class="btn" id="goalCancel">${T('Cancel')}</button><button class="btn primary" id="goalStart">${T('Start goal')}</button>`;
-    }
+    if (!g) { setGoalCompose(t, true); return; }
     openModal({
       title: T('Goal'),
       kind: 'goal',
       small: true,
-      body,
-      footer,
+      body: `<div class="goal-modal-current"><div class="goal-modal-status">${esc(g.status)}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`,
+      footer: `<button class="btn" id="goalCancel">${T('Cancel')}</button>${g.status === 'paused' ? '<button class="btn primary" id="goalResumeGo">Resume</button>' : '<button class="btn" id="goalPauseGo">Pause</button>'}<button class="btn danger" id="goalDrop">${T('Drop goal')}</button>`,
       onMount: () => {
         $('goalCancel').onclick = closeModal;
-        if (g) {
-          const resume = $('goalResumeGo');
-          if (resume) resume.onclick = () => { closeModal(); sendGoal(t, { op: 'resume' }); };
-          const pause = $('goalPauseGo');
-          if (pause) pause.onclick = () => { closeModal(); sendGoal(t, { op: 'pause' }); };
-          $('goalDrop').onclick = () => { closeModal(); sendGoal(t, { op: 'drop' }); };
-          return;
-        }
-        const inputObj = $('goalObjectiveInput');
-        inputObj.focus();
-        const submit = () => {
-          const objective = inputObj.value.trim();
-          if (!objective) { inputObj.focus(); return; }
-          const rawBudget = $('goalBudgetInput').value.trim();
-          const budget = rawBudget ? Number(rawBudget) : undefined;
-          if (rawBudget && (!Number.isInteger(budget) || budget <= 0)) {
-            ghost(T('Token budget must be a positive integer'));
-            return;
-          }
-          const attachments = t.attachments || [];
-          if (attachments.some((a) => a.status === 'uploading')) { ghost(T('Upload in progress')); return; }
-          if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
-          if (attachments.some((a) => !a.path)) { ghost(T('Upload in progress')); return; }
-          const objectiveText = OmpCommands.goalObjective(objective, attachments);
-          const payload = { op: 'create', objective: objectiveText };
-          if (budget) payload.token_budget = budget;
-          closeModal();
-          sendGoal(t, payload);
-          if (attachments.length) { t.attachments = []; renderAttachments(); }
-        };
-        $('goalStart').onclick = submit;
-        inputObj.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } });
+        $('goalResumeGo')?.addEventListener('click', () => { closeModal(); sendGoal(t, { op: 'resume' }); });
+        $('goalPauseGo')?.addEventListener('click', () => { closeModal(); sendGoal(t, { op: 'pause' }); });
+        $('goalDrop').onclick = () => { closeModal(); sendGoal(t, { op: 'drop' }); };
       },
     });
   }
 
   function handleGoalSlash(t, cmd) {
     if (!t || !cmd) return;
-    if (cmd.action === 'open') { openGoalModal(); return; }
+    if (cmd.action === 'open') {
+      if (normalizedGoal(t.goal)) openGoalModal();
+      else setGoalCompose(t, true);
+      return;
+    }
     if (cmd.action === 'pause' || cmd.action === 'resume' || cmd.action === 'drop') {
       sendGoal(t, { op: cmd.action });
       return;
@@ -4213,7 +4620,7 @@
       return;
     }
     if (cmd.action === 'create') {
-      if (!cmd.objective) { openGoalModal(); return; }
+      if (!cmd.objective) { setGoalCompose(t, true); return; }
       sendGoal(t, { op: 'create', objective: cmd.objective });
     }
   }
@@ -4390,6 +4797,39 @@
     const text = input.value.trim();
     const attachments = t.attachments || [];
     if (!text && !attachments.length) return;
+    if (t.goalCompose) {
+      if (!text) { input.focus(); return; }
+      if (!t.ready) {
+        if (t.offline) retryStart(t);
+        else ghost(T('omp is starting…'));
+        return;
+      }
+      if (t.busy) { ghost(T('Wait for the current turn to finish')); return; }
+      if (normalizedGoal(t.goal)) { setGoalCompose(t, false); openGoalModal(); return; }
+      if (attachments.some((a) => a.status === 'uploading' || !a.path)) { ghost(T('Upload in progress')); return; }
+      if (attachments.some((a) => a.status === 'error')) { ghost(T('A file failed to upload — remove it and try again')); return; }
+      const rawBudget = ($('goalBudgetInline')?.value || '').trim();
+      const budget = rawBudget ? Number(rawBudget) : undefined;
+      if (rawBudget && (!Number.isInteger(budget) || budget <= 0)) {
+        ghost(T('Token budget must be a positive integer'));
+        return;
+      }
+      const objective = window.OmpCommands ? OmpCommands.goalObjective(text, attachments) : text;
+      const payload = { op: 'create', objective };
+      if (budget) payload.token_budget = budget;
+      if (!sendGoal(t, payload)) return;
+      t.goalCompose = false;
+      t.attachments = [];
+      input.value = '';
+      t.draft = '';
+      saveDraft(t);
+      autosize();
+      hidePalette();
+      if ($('goalBudgetInline')) $('goalBudgetInline').value = '';
+      renderAttachments();
+      renderComposer();
+      return;
+    }
     if (text && window.OmpCommands) {
       const local = OmpCommands.parseLocal(text);
       const goalCreate = local && local.kind === 'goal' && local.action === 'create' && attachments.length > 0;
@@ -4493,6 +4933,7 @@
       openMenu(anchor, [
         { label: 'Copy transcript', icon: 'copy', action: () => copyTranscript(tabForSynthetic(s)) },
         { sep: true },
+        { label: 'Delete', icon: 'trash', danger: true, action: () => confirmTrash(s) },
         { label: 'Close chat', icon: 'x', danger: true, action: () => { const t = tabForSynthetic(s); if (t) closeTab(t.id, true); } },
       ]);
       return;
@@ -4501,7 +4942,11 @@
     // its file: pin/snooze/archive/delete would key on that fake path and do
     // nothing. Only rename makes sense while it is still unsaved.
     if (s.synthetic) {
-      openMenu(anchor, [{ label: 'Rename', icon: 'pencil', action: () => openRename(s) }]);
+      const live = tabForSynthetic(s);
+      openMenu(anchor, [
+        { label: 'Rename', icon: 'pencil', action: () => openRename(s) },
+        ...(live ? [{ label: 'Delete', icon: 'trash', danger: true, action: () => confirmTrash(s) }] : []),
+      ]);
       return;
     }
     const pinned = (S.prefs.pinned || []).includes(s.path);
@@ -4610,8 +5055,23 @@
       onMount: () => {
         $('trashCancel').onclick = closeModal;
         $('trashOk').onclick = () => {
-          const t = activeTab() || S.tabs[0];
-          if (t) t.send({ type: 'trash', path: s.path });
+          const open = s.synthetic ? tabForSynthetic(s) : tabForSession(s);
+          const sender = open || activeTab() || S.tabs.find((x) => x.connected) || S.tabs[0];
+          if (!sender) { closeModal(); return; }
+          const livePath = open && /^\//.test(String(open.path || '')) ? open.path : '';
+          const realPath = s.synthetic || s.lost ? (livePath || (s.lost && /^\//.test(String(s.path || '')) ? s.path : '')) : s.path;
+          if (realPath) {
+            sender.send({ type: 'trash', path: realPath });
+          } else {
+            // Wait for the server to clear the cache before closing the socket;
+            // a send immediately followed by closeTab can race the command.
+            sender._pendingCloseTab = open ? open.id : null;
+            sender.send({ type: 'cleanup_uploads' });
+          }
+          if (s.synthetic || s.lost) {
+            S.sessions = S.sessions.filter((x) => x !== s);
+            renderSessions();
+          }
           closeModal();
         };
         $('trashOk').focus();
@@ -4666,8 +5126,13 @@
     });
     S.menuAnchor = anchor;
     const r = anchor.getBoundingClientRect();
-    menu.style.left = `${Math.min(r.left, innerWidth - menu.offsetWidth - 8)}px`;
-    menu.style.top = `${Math.min(r.bottom + 5, innerHeight - menu.offsetHeight - 8)}px`;
+    menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+    // Open upward when the anchor sits in the composer near the bottom edge.
+    let top = r.bottom + 5;
+    if (top + menu.offsetHeight > innerHeight - 8) {
+      top = Math.max(8, r.top - menu.offsetHeight - 5);
+    }
+    menu.style.top = `${top}px`;
     S.menu = menu;
     document.addEventListener('pointerdown', outsideMenu, true);
   }
@@ -4755,6 +5220,11 @@
       { label: T('Keyboard shortcuts'), match: 'shortcuts keys', run: openShortcuts },
       { label: T('Choose folder'), hint: 'Alt O', match: 'folder project', run: openFolderModal },
       { label: T('Refresh sessions'), hint: 'Alt R', match: 'refresh reload', run: refreshSessions },
+      { label: T('Goal'), match: 'goal objective manage task', section: T('Actions'), run: goalQuickAction },
+      { label: T('Compact context'), match: 'compact summarize context', section: T('Actions'), run: () => runQuickCommand('compact') },
+      { label: T('Retry last turn'), match: 'retry again', section: T('Actions'), run: () => runQuickCommand('retry') },
+      { label: T('Export HTML'), match: 'export download transcript', section: T('Actions'), run: () => runQuickCommand('export') },
+      { label: T('Clear context'), match: 'clear reset context', section: T('Actions'), run: requestClearContext },
       { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files') },
       { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff') },
       { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
@@ -4824,6 +5294,7 @@
 
   function openPalette() {
     closePalette();
+    closeSettings();
     cmdEl = document.createElement('div');
     cmdEl.className = 'cmd-overlay';
     cmdEl.innerHTML = `<div class="cmd-box" role="dialog" aria-label="${esc(T('Commands'))}">
@@ -4941,30 +5412,106 @@
     const data = S.integrations || {};
     if (data.mcp) {
       const rows = Array.isArray(data.mcp.servers) ? data.mcp.servers : [];
+      if ($('mcpCount')) $('mcpCount').textContent = rows.length ? String(rows.length) : '';
+      if ($('mcpPath')) {
+        $('mcpPath').textContent = data.mcp.path || '';
+        $('mcpPath').title = data.mcp.path || '';
+      }
       mcp.innerHTML = rows.length
         ? rows.map((srv) => {
+          const args = Array.isArray(srv.args) ? srv.args : [];
           const how = srv.type === 'stdio'
-            ? [srv.command, ...(Array.isArray(srv.args) ? srv.args : [])].filter(Boolean).join(' ')
+            ? [srv.command, ...args].filter(Boolean).join(' ')
             : (srv.url || '');
-          const meta = [srv.type, how, srv.env ? `${srv.env} env` : ''].filter(Boolean).join(' · ');
-          return `<div class="settings-item${srv.disabled ? ' off' : ''}">
-            <div class="settings-item-main"><strong>${esc(srv.name)}</strong><small>${esc(meta)}</small></div>
-            <span class="settings-tag">${srv.disabled ? esc(T('off')) : esc(T('on'))}</span>
+          const meta = [
+            srv.env ? T('{0} env vars', { 0: srv.env }) : '',
+            srv.disabled ? T('Disabled') : T('Enabled on the next omp start'),
+          ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
+          return `<div class="settings-item mcp-card${srv.disabled ? ' off' : ''}">
+            <div class="mcp-head"><strong>${esc(srv.name)}</strong><span class="settings-tag">${esc(srv.type || 'stdio')}</span><span class="settings-tag">${srv.disabled ? esc(T('off')) : esc(T('on'))}</span></div>
+            <div class="mcp-cmd">${esc(how || T('No endpoint configured'))}</div>
+            ${meta ? `<div class="mcp-meta">${meta}</div>` : ''}
           </div>`;
         }).join('')
-        : `<span class="muted">${esc(T('No MCP servers configured.'))}</span>`;
-      $('mcpPath').textContent = data.mcp.path || '';
+        : `<div class="settings-empty">${esc(T('No MCP servers configured.'))}</div>`;
     }
     if (data.skills) {
       const rows = Array.isArray(data.skills.skills) ? data.skills.skills : [];
+      const query = String(S.skillQuery || '').trim().toLowerCase();
+      const shown = query
+        ? rows.filter((sk) => [sk.name, sk.description, sk.dir, sk.license, sk.compatibility, sk.allowedTools, sk.path]
+          .some((x) => String(x || '').toLowerCase().includes(query)))
+        : rows;
+      if ($('skillCount')) $('skillCount').textContent = rows.length ? `${shown.length}/${rows.length}` : '';
+      if ($('skillPath')) {
+        $('skillPath').textContent = data.skills.path || '';
+        $('skillPath').title = data.skills.path || '';
+      }
+      const lang = S.prefs.language === 'en' ? 'en-US' : 'vi-VN';
       skills.innerHTML = rows.length
-        ? rows.map((sk) => `<div class="settings-item">
-            <div class="settings-item-main"><strong>${esc(sk.name)}</strong><small>${esc(sk.description || '')}</small></div>
-            <span class="settings-tag">${esc(sk.dir)}</span>
-          </div>`).join('')
-        : `<span class="muted">${esc(T('No skills installed.'))}</span>`;
-      $('skillPath').textContent = data.skills.path || '';
+        ? (shown.length
+          ? shown.map((sk) => {
+            const bytes = Number(sk.bytes) || 0;
+            const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+            const when = sk.modified ? new Date(Number(sk.modified) * 1000).toLocaleDateString(lang) : '';
+            const badges = [
+              `<span>${esc(sk.modelInvocable === false ? T('model disabled') : T('model invocable'))}</span>`,
+              `<span>${esc(sk.userInvocable === false ? T('user disabled') : T('command available'))}</span>`,
+              sk.license ? `<span>${esc(T('License'))}: ${esc(sk.license)}</span>` : '',
+              sk.compatibility ? `<span>${esc(sk.compatibility)}</span>` : '',
+              sk.allowedTools ? `<span>${esc(T('Allowed tools'))}: ${esc(sk.allowedTools)}</span>` : '',
+            ].filter(Boolean).join('');
+            return `<div class="settings-item skill-card">
+              <div class="skill-head"><strong>${esc(sk.name)}</strong><span class="settings-tag">${esc(sk.dir || '')}</span></div>
+              <p class="skill-desc" title="${esc(sk.description || '')}">${esc(sk.description || T('No description provided.'))}</p>
+              <div class="skill-meta">${badges}<span>${esc(size)}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>
+              <div class="skill-path"><code>${esc(sk.path || sk.root || '')}</code><button type="button" class="chip path-copy" data-copy-path="${esc(sk.path || sk.root || '')}">${esc(T('Copy path'))}</button></div>
+            </div>`;
+          }).join('')
+          : `<div class="settings-empty">${esc(T('No skills match this search.'))}</div>`)
+        : `<div class="settings-empty">${esc(T('No skills installed.'))}</div>`;
+      skills.querySelectorAll('[data-copy-path]').forEach((b) => b.addEventListener('click', async () => {
+        await copyText(b.dataset.copyPath);
+        ghost(T('Copied'));
+      }));
     }
+  }
+
+  function runQuickCommand(name) {
+    const t = activeTab();
+    if (!t) return;
+    if (!t.ready) { ghost(T('omp is starting…')); return; }
+    if (t.busy) { ghost(T('Wait for the current turn to finish')); return; }
+    runOmpCommand(name);
+  }
+
+  function openCommitCommand() {
+    const t = activeTab();
+    if (!t) return;
+    if (!t.ready) { ghost(T('omp is starting…')); return; }
+    if (t.busy) { ghost(T('Wait for the current turn to finish')); return; }
+    const cmd = (t.commands || []).find((c) => c.name === 'commit')
+      || { name: 'commit', description: T('Commit only the changes this agent made'), input: { hint: '[instructions]' } };
+    configureCommand(cmd);
+  }
+
+  function openPlusMenu() {
+    const t = activeTab();
+    if (!t) return;
+    const activeGoal = !!normalizedGoal(t.goal);
+    openMenu($('plusBtn'), [
+      { label: activeGoal ? T('Manage goal') : T('Goal'), icon: 'goal', action: goalQuickAction },
+      { label: T('Compact context'), icon: 'archive', action: () => runQuickCommand('compact') },
+      { label: T('Retry last turn'), icon: 'refresh', action: () => runQuickCommand('retry') },
+      { label: T('Reload context'), icon: 'refresh', action: () => runQuickCommand('reload') },
+      { label: T('Commit changes…'), icon: 'check', action: openCommitCommand },
+      { label: T('Export HTML'), icon: 'external', action: () => runQuickCommand('export') },
+      { label: T('Clear context'), icon: 'trash', action: requestClearContext },
+      { sep: true },
+      { label: T('Choose folder'), icon: 'folder', action: openFolderModal },
+      { label: T('Initialize AGENTS.md'), icon: 'file', action: () => runQuickCommand('init') },
+      { label: T('All actions…'), icon: 'settings', action: () => openSettings('commands') },
+    ]);
   }
 
   function openMoreMenu() {
@@ -4997,6 +5544,7 @@
   function openModelPicker() {
     const t = activeTab();
     if (!t) return;
+    closeSettings();
     const node = document.createElement('div');
     node.innerHTML = `<div class="popover-head"><div class="popover-kicker">Model</div><div class="popover-search"><input id="modelSearch" type="search" placeholder="Search models, provider/…, or @role" autocomplete="off" aria-label="Search models"></div><div class="popover-meta" id="modelMeta">Loading catalog…</div></div><div class="popover-list" id="modelList"></div><div class="popover-foot"><span><kbd>↑</kbd><kbd>↓</kbd> browse</span><span><kbd>Enter</kbd> select</span><span><kbd>Esc</kbd> close</span></div>`;
     node.classList.add('model-popover');
@@ -5167,6 +5715,7 @@
 
   function openFolderModal() {
     const t = activeTab();
+    closeSettings();
     const start = (t && t.cwd) || S.prefs.lastFolder || S.helloCwd || '';
     S.folderPath = start;
     const body = `<div class="dir-path"><input id="dirInput" type="text" value="${esc(start)}" spellcheck="false"><button class="btn" id="dirGo">${T('Go')}</button></div><div class="dir-list" id="dirList"><div class="empty-note">${T('Loading…')}</div></div>`;
@@ -5293,6 +5842,7 @@
   /* ── settings / update / shortcuts ───────────────────────────── */
 
   function settingsTab(name) {
+    S.settingsTab = name;
     for (const b of document.querySelectorAll('[data-settings-tab]')) {
       b.classList.toggle('active', b.dataset.settingsTab === name);
       b.setAttribute('aria-selected', b.dataset.settingsTab === name ? 'true' : 'false');
@@ -5300,11 +5850,15 @@
     for (const p of document.querySelectorAll('[data-settings-pane]')) {
       p.classList.toggle('active', p.dataset.settingsPane === name);
     }
+    const active = document.querySelector('.settings-nav-item.active');
+    const crumb = $('settingsCrumb');
+    if (crumb && active) crumb.textContent = active.querySelector('.settings-nav-text strong')?.textContent || '';
     document.querySelector('.settings-panes')?.scrollTo({ top: 0 });
   }
 
   function runOmpCommand(name, args = '') {
     closeModal();
+    closeSettings();
     const t = activeTab();
     if (!t) return;
     if (!t.ready) { ghost(T('omp is starting…')); return; }
@@ -5364,16 +5918,71 @@
     return window.OmpCommands ? OmpCommands.search(all, q) : all;
   }
 
+  function interfaceActions() {
+    return [
+      { names: ['goal'], label: T('Goal'), desc: T('Open goal mode in the composer or manage the active goal'), run: goalQuickAction },
+      { names: ['new'], label: T('New chat'), desc: T('Start a fresh chat in the current folder'), run: () => createTab({}) },
+      { names: ['switch', 'model'], label: T('Change model'), desc: T('Open the model picker (same as /switch and /model)'), run: openModelPicker },
+      { names: ['effort'], label: T('Reasoning effort'), desc: T('Choose a supported thinking level for the active model'), run: openEffortPicker, enabled: (tt) => (tt?.efforts || []).some((x) => x && x !== 'off') },
+      { names: ['fast'], label: T('Fast mode'), desc: T('Configure priority service in Agent settings'), run: () => settingsTab('agent'), keep: true },
+      { names: ['slow'], label: T('Slow mode'), desc: T('Configure low-priority lane in Agent settings'), run: () => settingsTab('agent'), keep: true },
+      { names: ['compact'], label: T('Compact context'), desc: T('Compact the conversation now'), run: () => runOmpCommand('compact') },
+      { names: ['retry'], label: T('Retry last turn'), desc: T('Retry the last failed agent turn'), run: () => runOmpCommand('retry') },
+      { names: ['clear'], label: T('Clear context'), desc: T('Clear model context while keeping the transcript on disk'), run: requestClearContext },
+      { names: ['export'], label: T('Export HTML'), desc: T('Export this session to an HTML file'), run: () => runOmpCommand('export') },
+      { names: ['context'], label: T('Context usage'), desc: T('Open the Session panel for context facts'), run: () => setSideTab('session') },
+      { names: ['usage'], label: T('Token usage'), desc: T('Ask omp for the token usage report'), run: () => runOmpCommand('usage') },
+      { names: ['todo'], label: T('Todo plan'), desc: T('Ask omp for the current todo list'), run: () => runOmpCommand('todo') },
+      { names: ['rename'], label: T('Rename chat'), desc: T('Rename the active session'), run: renameActiveTab },
+      { names: ['session'], label: T('Session info'), desc: T('Open the Session panel for facts and plan'), run: () => setSideTab('session') },
+      { names: ['pin', 'unpin'], label: T('Pin / unpin chat'), desc: T('Pin or unpin the active saved chat'), run: toggleActivePin, enabled: (tt) => !!tt?.path },
+      { names: ['refresh-models'], label: T('Refresh model catalog'), desc: T('Open the model picker; each provider has a refresh control'), run: openModelPicker },
+      { names: ['update'], label: T('Update omp'), desc: T('Update omp-custom, omp-web and the omp engine'), run: openUpdateModal },
+    ];
+  }
+
+  function renameActiveTab() {
+    const t = activeTab();
+    if (!t) return;
+    openRename(t.path ? { path: t.path, title: t.title, cwd: t.cwd } : { synthetic: true, path: `tab:${t.id}`, title: t.title, cwd: t.cwd });
+  }
+
+  function toggleActivePin() {
+    const t = activeTab();
+    if (!t?.path) { ghost(T('Pin this chat after its first turn')); return; }
+    togglePin(t.path);
+  }
+
   function renderSettingsCommands() {
     const root = $('settingsCommands');
     if (!root) return;
     const t = activeTab();
-    const list = settingsCommandRows(t);
     root.textContent = '';
     if (!t) return;
-    if (!list.length) {
+    const q = ($('settingsCommandSearch')?.value || '').trim().toLowerCase();
+    const ui = interfaceActions().filter((a) => !q || `${a.names.join(' ')} ${a.label} ${a.desc}`.toLowerCase().includes(q));
+    const list = settingsCommandRows(t);
+    if (!ui.length && !list.length) {
       root.innerHTML = `<div class="empty-note">${T('No matching commands.')}</div>`;
       return;
+    }
+    if (ui.length) {
+      const h = document.createElement('div');
+      h.className = 'settings-command-group';
+      h.textContent = T('Interface controls');
+      root.appendChild(h);
+      for (const a of ui) {
+        const disabled = !!a.enabled && !a.enabled(t);
+        const row = document.createElement('div');
+        row.className = 'settings-command';
+        row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title">${a.names.map((n) => `<code>/${esc(n)}</code>`).join(' ')}<span class="action-kind">${esc(T('UI'))}</span></div><div class="settings-command-desc">${esc(a.label)} — ${esc(a.desc)}</div></div><button type="button" class="btn"${disabled ? ' disabled' : ''}>${esc(T('Open'))}</button>`;
+        row.querySelector('button').addEventListener('click', () => {
+          if (disabled) return;
+          if (!a.keep) closeSettings();
+          a.run(t);
+        });
+        root.appendChild(row);
+      }
     }
     let group = '';
     for (const c of list) {
@@ -5388,214 +5997,314 @@
       const row = document.createElement('div');
       row.className = 'settings-command';
       const hint = c.input?.hint ? `<span class="cmd-hint">${esc(c.input.hint)}</span>` : '';
-      row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>${esc(c.name)}</code>${hint}</div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? T('Configure') : T('Run')}</button>`;
+      row.innerHTML = `<div class="settings-command-main"><div class="settings-command-title"><code>/${esc(c.name)}</code>${hint}<span class="action-kind">${esc(T('command'))}</span></div><div class="settings-command-desc">${esc(c.description || '')}</div></div><button type="button" class="btn">${c.input?.hint ? T('Configure') : T('Run')}</button>`;
       row.querySelector('button').addEventListener('click', () => c.input?.hint ? configureCommand(c) : runCatalogCommand(c));
       root.appendChild(row);
     }
     if (window.I18N) I18N.localize(root);
   }
 
-  function openSettings() {
+  function closeSettings() {
+    if (!S.settingsOpen) return;
+    S.settingsOpen = false;
+    const page = $('settingsPage');
+    if (page) {
+      page.classList.add('hidden');
+      page.textContent = '';
+    }
+    const opener = S.settingsOpener;
+    S.settingsOpener = null;
+    if (opener && opener.isConnected && opener !== document.body && typeof opener.focus === 'function') opener.focus();
+  }
+
+  function renderSettingsPreview() {
+    const shell = $('previewShell');
+    if (!shell) return;
+    const p = S.prefs;
+    shell.classList.toggle('no-rail', !p.showRail);
+    shell.classList.toggle('no-activity', !p.showActivity);
+    const compact = innerWidth <= 520;
+    const rail = Math.max(56, Math.min(128, Math.round((compact ? 60 : 72) + ((Number(p.railWidth) || 272) - 210) * (compact ? 0.24 : 0.34))));
+    const act = Math.max(52, Math.min(116, Math.round((compact ? 54 : 86) + ((Number(p.activityWidth) || 260) - 210) * (compact ? 0.24 : 0.34))));
+    shell.style.setProperty('--pv-rail', `${rail}px`);
+    shell.style.setProperty('--pv-act', `${act}px`);
+    const label = $('previewSizeLabel');
+    if (label) label.textContent = `${Math.round((Number(p.fontScale) || 1) * 100)}% · ${p.theme === 'light' ? T('Light') : T('Dark')}`;
+  }
+
+  function openSettings(tabName = 'agent') {
     const p = S.prefs;
     const t = activeTab();
-    const commands = t?.commands || [];
     const modelLabel = t?.model || T('No model yet');
     const effortLevels = Array.isArray(t?.efforts) ? t.efforts : [];
     const effortField = effortLevels.length
-      ? `<h3 class="settings-title">Reasoning effort</h3>
-            <div class="settings-field"><label for="setEffort">Thinking level</label><select id="setEffort">${effortLevels.map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>Auto lets omp choose per turn.</small></div>`
-      : `<h3 class="settings-title">Reasoning effort</h3><p class="settings-note">${esc(T('This model has no reasoning effort levels.'))}</p>`;
-    const body = `
-      <div class="settings-shell">
-        <nav class="settings-nav" role="tablist" aria-label="Settings sections">
-          <button type="button" class="settings-nav-item active" data-settings-tab="agent" role="tab" aria-selected="true">Agent</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="appearance" role="tab" aria-selected="false">Appearance</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="commands" role="tab" aria-selected="false">Actions</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="models" role="tab" aria-selected="false">Models</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="integrations" role="tab" aria-selected="false">Integrations</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="notifications" role="tab" aria-selected="false">Notifications</button>
-          <button type="button" class="settings-nav-item" data-settings-tab="shortcuts" role="tab" aria-selected="false">Shortcuts</button>
-        </nav>
+      ? `<h3 class="settings-title">${T('Reasoning effort')}</h3>
+            <div class="settings-field"><label for="setEffort">${T('Thinking level')}</label><select id="setEffort">${effortLevels.map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>${T('Auto lets omp choose per turn.')}</small></div>`
+      : `<h3 class="settings-title">${T('Reasoning effort')}</h3><p class="settings-note">${esc(T('This model has no reasoning effort levels.'))}</p>`;
+    const modeOptions = (current, values) => {
+      const list = values.includes(current) ? values : [current || values[0], ...values.filter((v) => v !== (current || values[0]))];
+      return list.map((v) => `<option value="${esc(v)}" ${current === v ? 'selected' : ''}>${esc(T(v))}</option>`).join('');
+    };
+    const steeringCurrent = t?.steeringMode || 'one-at-a-time';
+    const followCurrent = t?.followUpMode || 'one-at-a-time';
+    const interruptCurrent = t?.interruptMode || 'immediate';
+    const sections = [
+      ['agent', 'cpu', T('Agent'), T('Model, reasoning, runtime & queue')],
+      ['appearance', 'spark', T('Appearance'), T('Theme, density & live preview')],
+      ['commands', 'terminal', T('Actions'), T('Commands as buttons')],
+      ['models', 'hex', T('Models'), T('Providers & catalog')],
+      ['integrations', 'link', T('Integrations'), T('MCP servers & skills')],
+      ['notifications', 'message', T('Notifications'), T('Sound & desktop alerts')],
+      ['shortcuts', 'keyboard', T('Shortcuts'), T('Keys & navigation')],
+    ];
+    const nav = sections.map(([id, ic, label, sub]) => `<button type="button" class="settings-nav-item${id === tabName ? ' active' : ''}" data-settings-tab="${id}" role="tab" aria-selected="${id === tabName}"><span class="settings-nav-icon">${icon(ic)}</span><span class="settings-nav-text"><strong>${esc(label)}</strong><small>${esc(sub)}</small></span></button>`).join('');
+    const html = `
+      <header class="settings-top">
+        <button type="button" class="btn settings-back" id="settingsBack" title="${esc(T('Back'))}" aria-label="${esc(T('Back'))}">${icon('arrow-left')}<span class="settings-back-label">${esc(T('Back'))}</span></button>
+        <div class="settings-heading"><h1 id="settingsTitle">${esc(T('Settings'))}</h1><small id="settingsCrumb"></small></div>
+        <div class="settings-top-right"><span class="settings-auto">${esc(T('Changes are saved automatically'))}</span></div>
+      </header>
+      <div class="settings-body">
+        <nav class="settings-nav" role="tablist" aria-label="${esc(T('Settings sections'))}">${nav}</nav>
         <div class="settings-panes">
-          <section class="settings-pane active" role="tabpanel" data-settings-pane="agent">
+          <section class="settings-pane${tabName === 'agent' ? ' active' : ''}" role="tabpanel" data-settings-pane="agent">
+            <div class="settings-pane-head"><h2>${esc(T('Agent'))}</h2><p>${esc(T('Model, reasoning, runtime and queue behavior for this chat.'))}</p></div>
             <div class="settings-hero">
               <div class="settings-hero-mark">${icon('cpu')}</div>
-              <div class="grow"><div class="settings-eyebrow">Active model</div><div class="settings-model">${esc(modelLabel)}</div><div class="muted settings-sub">${esc(t?.modelId || 'The session model')}</div></div>
-              <button class="btn" id="settingsModel" type="button">Change model…</button>
+              <div class="grow"><div class="settings-eyebrow">${esc(T('Active model'))}</div><div class="settings-model">${esc(modelLabel)}</div><div class="muted settings-sub">${esc(t?.modelId || T('The session model'))}</div></div>
+              <button class="btn" id="settingsModel" type="button">${esc(T('Change model…'))}</button>
             </div>
             ${effortField}
-            <h3 class="settings-title">Runtime</h3>
-            <div class="settings-toggles">
-              <label class="settings-toggle"><span><strong>Fast mode</strong><small>${esc(T('Priority service tier'))}${t?.fastEnabled ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
-              <label class="settings-toggle"><span><strong>Slow mode</strong><small>${esc(T('Low-priority lane'))}${t?.slowSupported ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setSlow" type="checkbox" ${t?.slow ? 'checked' : ''} ${t?.slowSupported ? '' : 'disabled'}></label>
-              <label class="settings-toggle"><span><strong>Auto-compaction</strong><small>Compact when context fills up</small></span><input id="setAutoCompaction" type="checkbox" ${t?.autoCompaction ? 'checked' : ''}></label>
-              <label class="settings-toggle"><span><strong>Auto-retry</strong><small>Retry transient provider failures</small></span><input id="setAutoRetry" type="checkbox" ${t?.autoRetry ? 'checked' : ''}></label>
+            <div class="settings-two-col">
+              <div class="settings-card">
+                <h3 class="settings-title">${esc(T('Runtime'))}</h3>
+                <div class="settings-toggles">
+                  <label class="settings-toggle"><span><strong>${esc(T('Fast mode'))}</strong><small>${esc(T('Priority service tier'))}${t?.fastEnabled ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setFast" type="checkbox" ${t?.fast ? 'checked' : ''} ${t?.fastEnabled ? '' : 'disabled'}></label>
+                  <label class="settings-toggle"><span><strong>${esc(T('Slow mode'))}</strong><small>${esc(T('Low-priority lane'))}${t?.slowSupported ? '' : ` · ${esc(T('unavailable for this model'))}`}</small></span><input id="setSlow" type="checkbox" ${t?.slow ? 'checked' : ''} ${t?.slowSupported ? '' : 'disabled'}></label>
+                  <label class="settings-toggle"><span><strong>${esc(T('Auto-compaction'))}</strong><small>${esc(T('Compact when context fills up'))}</small></span><input id="setAutoCompaction" type="checkbox" ${t?.autoCompaction ? 'checked' : ''}></label>
+                  <label class="settings-toggle"><span><strong>${esc(T('Auto-retry'))}</strong><small>${esc(T('Retry transient provider failures'))}</small></span><input id="setAutoRetry" type="checkbox" ${t?.autoRetry ? 'checked' : ''}></label>
+                </div>
+              </div>
+              <div class="settings-card">
+                <h3 class="settings-title">${esc(T('Queue behavior'))}</h3>
+                <div class="settings-select-row"><span><strong>${esc(T('Steering delivery'))}</strong><small>${esc(T('How queued steering is sent while omp is working'))}</small></span><select id="setSteering">${modeOptions(steeringCurrent, ['one-at-a-time', 'all'])}</select></div>
+                <div class="settings-select-row"><span><strong>${esc(T('Follow-up delivery'))}</strong><small>${esc(T('How follow-up messages are drained after a turn'))}</small></span><select id="setFollowUp">${modeOptions(followCurrent, ['one-at-a-time', 'all'])}</select></div>
+                <div class="settings-select-row"><span><strong>${esc(T('Steering interrupts'))}</strong><small>${esc(T('When steering interrupts the current tool'))}</small></span><select id="setInterrupt">${modeOptions(interruptCurrent, ['immediate', 'wait'])}</select></div>
+              </div>
             </div>
-            <h3 class="settings-title">Queue</h3>
-            <p class="settings-note">${T('While omp is replying, new messages are queued and sent only after the current turn ends. Composer chips let you edit or remove them before they are sent.')}</p>
-            <h3 class="settings-title">Quick commands</h3>
-            <div class="settings-actions">
-              <button type="button" class="btn" data-cmd="compact">Compact context</button>
-              <button type="button" class="btn" data-cmd="context">Context usage</button>
-              <button type="button" class="btn" data-cmd="todo">Todo</button>
-              <button type="button" class="btn" data-cmd="usage">Usage</button>
-              <button type="button" class="btn" data-cmd="retry">Retry last turn</button>
-              <button type="button" class="btn" data-cmd="export">Export HTML</button>
-              <button type="button" class="btn danger" id="setClearContext">Clear context</button>
+            <div class="settings-card">
+              <h3 class="settings-title">${esc(T('Quick commands'))}</h3>
+              <div class="settings-actions">
+                <button type="button" class="btn" data-cmd="compact">${esc(T('Compact context'))}</button>
+                <button type="button" class="btn" data-cmd="context">${esc(T('Context usage'))}</button>
+                <button type="button" class="btn" data-cmd="todo">${esc(T('Todo'))}</button>
+                <button type="button" class="btn" data-cmd="usage">${esc(T('Usage'))}</button>
+                <button type="button" class="btn" data-cmd="retry">${esc(T('Retry last turn'))}</button>
+                <button type="button" class="btn" data-cmd="export">${esc(T('Export HTML'))}</button>
+                <button type="button" class="btn danger" id="setClearContext">${esc(T('Clear context'))}</button>
+              </div>
+              <p class="settings-inline-note">${esc(T('While omp is replying, new messages wait in the queue and are sent only after the current turn finishes.'))}</p>
             </div>
-            <p class="settings-hint">${T('Commands with arguments open in the composer for you to finish.')}</p>
           </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="appearance">
-            <h3 class="settings-title">Language</h3>
-            <div class="settings-field"><label for="setLanguage">Interface language</label><select id="setLanguage">${I18N.languages.map((l) => `<option value="${esc(l.code)}" ${p.language === l.code ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
-            <h3 class="settings-title">${T('Theme')}</h3>
-            <div class="settings-field"><label for="setTheme">${T('Theme')}</label><select id="setTheme"><option value="dark" ${p.theme === 'light' ? '' : 'selected'}>${T('Dark')}</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>${T('Light')}</option></select></div>
-            <h3 class="settings-title">Density & layout</h3>
-            <div class="field"><label>Font size</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><output id="setFontVal">${Math.round(p.fontScale * 100)}%</output></div></div>
-            <div class="field"><label>Session rail width</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><output id="setRailVal">${p.railWidth}px</output></div></div>
-            <div class="field"><label>Activity rail width</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><output id="setActVal">${p.activityWidth}px</output></div></div>
-            <div class="settings-toggles">
-              <label class="settings-toggle"><span><strong>Session sidebar</strong><small>Folder groups and chat history</small></span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
-              <label class="settings-toggle"><span><strong>Activity rail</strong><small>Plan, context, tool activity</small></span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+          <section class="settings-pane${tabName === 'appearance' ? ' active' : ''}" role="tabpanel" data-settings-pane="appearance">
+            <div class="settings-pane-head"><h2>${esc(T('Appearance'))}</h2><p>${esc(T('Choose theme, language, typography and workspace layout. Every change updates the live preview immediately.'))}</p></div>
+            <div class="settings-appearance-grid">
+              <div class="settings-appearance-controls">
+                <div class="settings-card">
+                  <h3 class="settings-title">${esc(T('Theme & language'))}</h3>
+                  <div class="settings-field"><label for="setLanguage">${esc(T('Interface language'))}</label><select id="setLanguage">${I18N.languages.map((l) => `<option value="${esc(l.code)}" ${p.language === l.code ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
+                  <div class="settings-field"><label for="setTheme">${esc(T('Theme'))}</label><select id="setTheme"><option value="dark" ${p.theme === 'light' ? '' : 'selected'}>${esc(T('Dark'))}</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>${esc(T('Light'))}</option></select></div>
+                  <p class="settings-inline-note">${esc(T('Motion respects prefers-reduced-motion; no animation is required to understand state.'))}</p>
+                </div>
+                <div class="settings-card">
+                  <h3 class="settings-title">${esc(T('Density & layout'))}</h3>
+                  <div class="field"><label>${esc(T('Font size'))}</label><div class="row"><input class="grow" id="setFont" type="range" min="0.85" max="1.6" step="0.05" value="${p.fontScale}"><output id="setFontVal">${Math.round(p.fontScale * 100)}%</output></div></div>
+                  <div class="field"><label>${esc(T('Session rail width'))}</label><div class="row"><input class="grow" id="setRail" type="range" min="210" max="360" step="2" value="${p.railWidth}"><output id="setRailVal">${p.railWidth}px</output></div></div>
+                  <div class="field"><label>${esc(T('Activity rail width'))}</label><div class="row"><input class="grow" id="setAct" type="range" min="210" max="340" step="2" value="${p.activityWidth}"><output id="setActVal">${p.activityWidth}px</output></div></div>
+                  <div class="settings-toggles">
+                    <label class="settings-toggle"><span><strong>${esc(T('Session sidebar'))}</strong><small>${esc(T('Folder groups and chat history'))}</small></span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
+                    <label class="settings-toggle"><span><strong>${esc(T('Activity rail'))}</strong><small>${esc(T('Plan, context, tool activity'))}</small></span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+                  </div>
+                </div>
+                <button type="button" class="btn" id="setReset">${esc(T('Reset appearance'))}</button>
+              </div>
+              <aside class="settings-preview-card" aria-label="${esc(T('Live preview'))}">
+                <div class="settings-preview-head"><span>${esc(T('Live preview'))}</span><span id="previewSizeLabel"></span></div>
+                <div class="preview-shell" id="previewShell">
+                  <div class="preview-rail"><div class="preview-brand">omp</div><div class="preview-new">+ ${esc(T('New chat'))}</div><div class="preview-session active">${esc(T('Fix sidebar layout'))}</div><div class="preview-session">${esc(T('Update settings page'))}</div><div class="preview-session">${esc(T('Preview images'))}</div></div>
+                  <div class="preview-main">
+                    <div class="preview-top"><strong>proj / Preview</strong><span class="preview-pill">${esc(T('Auto'))}</span></div>
+                    <div class="preview-msg user">${esc(T('Make settings a proper page'))}</div>
+                    <div class="preview-msg assistant"><strong>omp</strong>${esc(T('Theme, density and rails update live.'))}<div class="preview-code"># preview</div></div>
+                    <div class="preview-composer"><span>${esc(T('Ask omp anything…'))}</span><span class="preview-send">↑</span></div>
+                  </div>
+                  <div class="preview-activity"><div class="preview-rail-title">${esc(T('Session'))}</div><div class="preview-plan"><b>${esc(T('Plan'))}</b><br>✓ ${esc(T('Layout'))}<br>● ${esc(T('Preview'))}</div></div>
+                </div>
+              </aside>
             </div>
-            <h3 class="settings-title">Motion</h3>
-            <p class="settings-note">${T('Motion respects <code>prefers-reduced-motion</code>; no animation is required to understand state.')}</p>
           </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="commands">
-            <div class="settings-command-head"><div><h3 class="settings-title">Actions</h3><p class="settings-hint">${T('Every omp capability is a button here — no command syntax to remember.')}</p></div><button type="button" class="btn" id="settingsRefreshCommands">${T('Refresh')}</button></div>
-            <div class="settings-search">${icon('search')}<input id="settingsCommandSearch" type="search" placeholder="Search commands and capabilities" autocomplete="off" aria-label="Search commands"></div>
+          <section class="settings-pane${tabName === 'commands' ? ' active' : ''}" role="tabpanel" data-settings-pane="commands">
+            <div class="settings-pane-head"><h2>${esc(T('Actions'))}</h2><p>${esc(T('Every command is a button here. Interface controls use the native web UI; engine commands run in the active chat with their arguments.'))}</p></div>
+            <div class="settings-command-head"><div class="settings-search">${icon('search')}<input id="settingsCommandSearch" type="search" placeholder="${esc(T('Search commands and capabilities'))}" autocomplete="off" aria-label="${esc(T('Search commands and capabilities'))}"></div><button type="button" class="btn" id="settingsRefreshCommands">${esc(T('Refresh'))}</button></div>
             <div id="settingsCommands" class="settings-commands"></div>
           </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="models">
-            <h3 class="settings-title">Providers</h3>
-            <p class="settings-note">${T('Every provider this omp can reach, with how many models it offers. Switch models with the model pill or Alt K.')}</p>
-            <div class="settings-list" id="providerList"><span class="muted">${T('Loading…')}</span></div>
-            <button class="btn" id="providersReload" type="button">${T('Reload models')}</button>
+          <section class="settings-pane${tabName === 'models' ? ' active' : ''}" role="tabpanel" data-settings-pane="models">
+            <div class="settings-pane-head"><h2>${esc(T('Models'))}</h2><p>${esc(T('Every provider this omp can reach, with how many models it offers. Switch models with the model pill or Alt K.'))}</p></div>
+            <div class="settings-list" id="providerList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <button class="btn" id="providersReload" type="button">${esc(T('Reload models'))}</button>
           </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="integrations">
-            <p class="settings-note">${T('Read-only overview. Configure and manage MCP servers, plugins and skills with their CLI commands or config files.')}</p>
-            <h3 class="settings-title">MCP servers</h3>
-            <div class="settings-list" id="mcpList"><span class="muted">${T('Loading…')}</span></div>
-            <p class="settings-hint" id="mcpPath"></p>
-            <h3 class="settings-title">Skills</h3>
-            <div class="settings-list" id="skillList"><span class="muted">${T('Loading…')}</span></div>
-            <p class="settings-hint" id="skillPath"></p>
+          <section class="settings-pane${tabName === 'integrations' ? ' active' : ''}" role="tabpanel" data-settings-pane="integrations">
+            <div class="settings-pane-head"><h2>${esc(T('Integrations'))}</h2><p>${esc(T('What this machine has installed for omp. MCP servers add tools; skills add domain instructions and workflows.'))}</p></div>
+            <div class="integrations-head"><h3 class="settings-title">${esc(T('MCP servers'))} <span id="mcpCount" class="side-count"></span></h3></div>
+            <div class="settings-list" id="mcpList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <div class="integration-path"><code id="mcpPath"></code><button type="button" class="chip path-copy" id="mcpPathCopy">${esc(T('Copy path'))}</button></div>
+            <div class="integrations-head"><h3 class="settings-title">${esc(T('Skills'))} <span id="skillCount" class="side-count"></span></h3><div class="integration-search">${icon('search')}<input id="skillSearch" type="search" placeholder="${esc(T('Search skills'))}" autocomplete="off" aria-label="${esc(T('Search skills'))}"></div></div>
+            <div class="settings-list" id="skillList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <div class="integration-path"><code id="skillPath"></code><button type="button" class="chip path-copy" id="skillPathCopy">${esc(T('Copy path'))}</button></div>
           </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="notifications">
-            <h3 class="settings-title">Completion feedback</h3>
-            <label class="settings-toggle"><span><strong>Completion sound</strong><small>Chime when a turn finishes</small></span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
-            <div class="field"><label>Volume</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><output id="setVolVal">${Math.round(p.soundVolume * 100)}%</output></div></div>
-            <button class="btn" id="testSound" type="button">Test sound</button>
-            <h3 class="settings-title">Desktop notifications</h3>
-            <div class="settings-field"><span class="muted" id="notifyState">Checking…</span><button class="btn mini" id="enableNotify" type="button">Enable</button></div>
-            <p class="settings-note">${T('A notification and a chime only fire when the turn finishes while the page is hidden or unfocused. Nothing from the transcript is included.')}</p>
-          </section>
-
-          <section class="settings-pane" role="tabpanel" data-settings-pane="shortcuts">
-            <h3 class="settings-title">Global</h3>
-            <div class="shortcut-grid">
-              <div><span>New chat</span><kbd>Alt N</kbd></div><div><span>Close chat</span><kbd>Alt W</kbd></div>
-              <div><span>Choose model</span><kbd>Alt K</kbd></div><div><span>Choose folder</span><kbd>Alt O</kbd></div>
-              <div><span>Refresh sessions</span><kbd>Alt R</kbd></div><div><span>Settings</span><kbd>Alt ,</kbd></div>
-              <div><span>Attach files</span><kbd>Paste · Drop</kbd></div><div><span>Shortcut help</span><kbd>?</kbd></div>
+          <section class="settings-pane${tabName === 'notifications' ? ' active' : ''}" role="tabpanel" data-settings-pane="notifications">
+            <div class="settings-pane-head"><h2>${esc(T('Notifications'))}</h2><p>${esc(T('Sound and desktop notifications when a turn finishes while you are away.'))}</p></div>
+            <div class="settings-card">
+              <h3 class="settings-title">${esc(T('Completion feedback'))}</h3>
+              <label class="settings-toggle"><span><strong>${esc(T('Completion sound'))}</strong><small>${esc(T('Chime when a turn finishes'))}</small></span><input id="setSound" type="checkbox" ${p.sound ? 'checked' : ''}></label>
+              <div class="field"><label>${esc(T('Volume'))}</label><div class="row"><input class="grow" id="setVol" type="range" min="0" max="1" step="0.05" value="${p.soundVolume}"><output id="setVolVal">${Math.round(p.soundVolume * 100)}%</output></div></div>
+              <button class="btn" id="testSound" type="button">${esc(T('Test sound'))}</button>
             </div>
-            <h3 class="settings-title">Dialogs & composer</h3>
-            <div class="shortcut-grid">
-              <div><span>Confirm delete</span><kbd>Enter</kbd></div><div><span>Cancel dialog</span><kbd>Esc</kbd></div>
-              <div><span>Send</span><kbd>Enter</kbd></div><div><span>New line</span><kbd>Shift Enter</kbd></div>
-              <div><span>Queue message</span><kbd>Enter</kbd></div><div><span>Steer current turn</span><kbd>Alt Enter</kbd></div>
-              <div><span>Close overlay</span><kbd>Esc</kbd></div>
+            <div class="settings-card">
+              <h3 class="settings-title">${esc(T('Desktop notifications'))}</h3>
+              <div class="settings-field"><span class="muted" id="notifyState">${esc(T('Checking…'))}</span><button class="btn mini" id="enableNotify" type="button">${esc(T('Enable'))}</button></div>
+              <p class="settings-note">${esc(T('A notification and a chime only fire when the turn finishes while the page is hidden or unfocused. Nothing from the transcript is included.'))}</p>
             </div>
-            <p class="settings-hint">${T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.')}</p>
+          </section>
+          <section class="settings-pane${tabName === 'shortcuts' ? ' active' : ''}" role="tabpanel" data-settings-pane="shortcuts">
+            <div class="settings-pane-head"><h2>${esc(T('Shortcuts'))}</h2><p>${esc(T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.'))}</p></div>
+            <div class="settings-card"><h3 class="settings-title">${esc(T('Global'))}</h3><div class="shortcut-grid">
+              <div><span>${esc(T('New chat'))}</span><kbd>Alt N</kbd></div><div><span>${esc(T('Close chat'))}</span><kbd>Alt W</kbd></div>
+              <div><span>${esc(T('Choose model'))}</span><kbd>Alt K</kbd></div><div><span>${esc(T('Choose folder'))}</span><kbd>Alt O</kbd></div>
+              <div><span>${esc(T('Refresh sessions'))}</span><kbd>Alt R</kbd></div><div><span>${esc(T('Settings'))}</span><kbd>Alt ,</kbd></div>
+              <div><span>${esc(T('Attach files'))}</span><kbd>${esc(T('Paste · Drop'))}</kbd></div><div><span>${esc(T('Shortcut help'))}</span><kbd>?</kbd></div>
+            </div></div>
+            <div class="settings-card"><h3 class="settings-title">${esc(T('Dialogs & composer'))}</h3><div class="shortcut-grid">
+              <div><span>${esc(T('Confirm delete'))}</span><kbd>Enter</kbd></div><div><span>${esc(T('Cancel dialog'))}</span><kbd>Esc</kbd></div>
+              <div><span>${esc(T('Send'))}</span><kbd>Enter</kbd></div><div><span>${esc(T('New line'))}</span><kbd>Shift Enter</kbd></div>
+              <div><span>${esc(T('Queue message'))}</span><kbd>Enter</kbd></div><div><span>${esc(T('Steer current turn'))}</span><kbd>Alt Enter</kbd></div>
+              <div><span>${esc(T('Close overlay'))}</span><kbd>Esc</kbd></div>
+            </div></div>
           </section>
         </div>
       </div>`;
-    openModal({
-      title: 'Settings',
-      kind: 'settings',
-      body,
-      footer: `<span class="settings-foot-note">${T('Changes are saved automatically')}</span><button class="btn" id="setReset">Reset appearance</button><button class="btn primary" id="setDone">Done</button>`,
-      onMount: () => {
-        document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => settingsTab(b.dataset.settingsTab)));
-        if (t) {
-          t.send({ type: 'settings', op: 'mcp' });
-          t.send({ type: 'settings', op: 'skills' });
-          t.send({ type: 'models', query: '' });
-        }
-        renderIntegrations();
-        renderProviders();
-        $('providersReload')?.addEventListener('click', () => {
-          const tab = activeTab();
-          if (tab) tab.send({ type: 'models', query: '' });
-        });
-        const update = () => {
-          const font = $('setFont'); if (!font) return;
-          p.fontScale = Number(font.value);
-          p.railWidth = Number($('setRail').value);
-          p.activityWidth = Number($('setAct').value);
-          p.showRail = $('setShowRail').checked;
-          p.showActivity = $('setShowAct').checked;
-          if ($('setSound')) p.sound = $('setSound').checked;
-          if ($('setVol')) p.soundVolume = Number($('setVol').value);
-          $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
-          $('setRailVal').textContent = `${p.railWidth}px`;
-          $('setActVal').textContent = `${p.activityWidth}px`;
-          if ($('setVolVal')) $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
-          applyPrefs(); savePrefs();
-        };
-        $('setLanguage').onchange = (e) => {
-          p.language = e.target.value;
-          savePrefs();
-          I18N.setLanguage(p.language, true);
-          closeModal();
-          renderAll();
-          renderStarters(true);
-          setTimeout(openSettings, 0);
-        };
-        $('setTheme').onchange = (e) => {
-          p.theme = e.target.value === 'light' ? 'light' : 'dark';
-          applyPrefs();
-          savePrefs();
-        };
-        ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
-        ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
-        $('settingsModel').onclick = () => { closeModal(); setTimeout(openModelPicker, 0); };
-        const setEffort = $('setEffort');
-        if (setEffort) setEffort.onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(T('Effort: {0}', { 0: T(e.target.value) })); };
-        const toggleLabel = { fast: 'Fast mode', slow: 'Slow mode', auto_compaction: 'Auto-compaction', auto_retry: 'Auto-retry' };
-        const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
-          if (!t) return;
-          t.send({ type: 'agent_setting', key, value: e.target.checked });
-          ghost(`${T(toggleLabel[key] || key)}: ${T(e.target.checked ? 'on' : 'off')}`);
-        });
-        agentToggle('setFast', 'fast');
-        agentToggle('setSlow', 'slow');
-        agentToggle('setAutoCompaction', 'auto_compaction');
-        agentToggle('setAutoRetry', 'auto_retry');
-        document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runOmpCommand(b.dataset.cmd)));
-        $('setClearContext').onclick = () => { closeModal(); requestClearContext(); };
-        $('testSound').onclick = () => playDoneSound(true);
-        $('enableNotify').onclick = async () => {
-          if (!('Notification' in window)) return;
-          await Notification.requestPermission().catch(() => {});
-          renderNotifyState();
-        };
-        renderNotifyState();
-        $('setReset').onclick = () => {
-          p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
-          savePrefs(); applyPrefs(); settingsTab('appearance'); openSettings();
-        };
-        $('setDone').onclick = closeModal;
-        $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost(T('Loading command catalog from omp…')); });
-        $('settingsCommandSearch')?.addEventListener('input', renderSettingsCommands);
-        renderSettingsCommands();
-      },
+    if (S.modal) closeModal();
+    else if (UI_PROMPTS.size) cancelUiPrompts();
+    closePopover();
+    closeMenu();
+    if (typeof closeMobileRail === 'function') closeMobileRail();
+    const wasOpen = S.settingsOpen;
+    S.settingsOpen = true;
+    S.settingsTab = tabName;
+    if (!wasOpen) {
+      S.settingsOpener = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    }
+    const page = $('settingsPage');
+    page.innerHTML = html;
+    page.classList.remove('hidden');
+    settingsTab(tabName);
+    $('settingsBack').onclick = closeSettings;
+    document.querySelectorAll('[data-settings-tab]').forEach((b) => b.addEventListener('click', () => settingsTab(b.dataset.settingsTab)));
+    if (t) {
+      t.send({ type: 'settings', op: 'mcp' });
+      t.send({ type: 'settings', op: 'skills' });
+      t.send({ type: 'models', query: '' });
+    }
+    renderIntegrations();
+    renderProviders();
+    if ($('skillSearch')) {
+      $('skillSearch').value = S.skillQuery || '';
+      $('skillSearch').addEventListener('input', () => { S.skillQuery = $('skillSearch').value; renderIntegrations(); });
+    }
+    const copyPath = (el, getter) => el?.addEventListener('click', async () => {
+      const value = getter();
+      if (!value) return;
+      await copyText(value);
+      ghost(T('Copied'));
     });
+    copyPath($('mcpPathCopy'), () => S.integrations?.mcp?.path || '');
+    copyPath($('skillPathCopy'), () => S.integrations?.skills?.path || '');
+    $('providersReload')?.addEventListener('click', () => { const tab = activeTab(); if (tab) tab.send({ type: 'models', query: '' }); });
+    const update = () => {
+      const font = $('setFont'); if (!font) return;
+      p.fontScale = Number(font.value);
+      p.railWidth = Number($('setRail').value);
+      p.activityWidth = Number($('setAct').value);
+      p.showRail = $('setShowRail').checked;
+      p.showActivity = $('setShowAct').checked;
+      if ($('setSound')) p.sound = $('setSound').checked;
+      if ($('setVol')) p.soundVolume = Number($('setVol').value);
+      $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
+      $('setRailVal').textContent = `${p.railWidth}px`;
+      $('setActVal').textContent = `${p.activityWidth}px`;
+      if ($('setVolVal')) $('setVolVal').textContent = `${Math.round(p.soundVolume * 100)}%`;
+      applyPrefs();
+      savePrefs();
+      renderSettingsPreview();
+    };
+    $('setLanguage').onchange = (e) => {
+      p.language = e.target.value;
+      savePrefs();
+      I18N.setLanguage(p.language, true);
+      closeSettings();
+      renderAll();
+      renderStarters(true);
+      setTimeout(() => openSettings('appearance'), 0);
+    };
+    $('setTheme').onchange = (e) => {
+      p.theme = e.target.value === 'light' ? 'light' : 'dark';
+      applyPrefs();
+      savePrefs();
+      renderSettingsPreview();
+    };
+    ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
+    ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
+    renderSettingsPreview();
+    $('settingsModel').onclick = () => { closeSettings(); setTimeout(openModelPicker, 0); };
+    const setEffort = $('setEffort');
+    if (setEffort) setEffort.onchange = (e) => { if (t) t.send({ type: 'effort', level: e.target.value }); ghost(T('Effort: {0}', { 0: T(e.target.value) })); };
+    const toggleLabel = { fast: 'Fast mode', slow: 'Slow mode', auto_compaction: 'Auto-compaction', auto_retry: 'Auto-retry' };
+    const agentToggle = (id, key) => $(id)?.addEventListener('change', (e) => {
+      if (!t) return;
+      t.send({ type: 'agent_setting', key, value: e.target.checked });
+      ghost(`${T(toggleLabel[key] || key)}: ${T(e.target.checked ? 'on' : 'off')}`);
+    });
+    agentToggle('setFast', 'fast');
+    agentToggle('setSlow', 'slow');
+    agentToggle('setAutoCompaction', 'auto_compaction');
+    agentToggle('setAutoRetry', 'auto_retry');
+    const bindMode = (id, key, label) => $(id)?.addEventListener('change', (e) => {
+      if (!t) return;
+      t.send({ type: 'agent_setting', key, value: e.target.value });
+      ghost(`${T(label)}: ${T(e.target.value)}`);
+    });
+    bindMode('setSteering', 'steering_mode', 'Steering delivery');
+    bindMode('setFollowUp', 'follow_up_mode', 'Follow-up delivery');
+    bindMode('setInterrupt', 'interrupt_mode', 'Steering interrupts');
+    document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => runOmpCommand(b.dataset.cmd)));
+    $('setClearContext').onclick = () => { closeSettings(); requestClearContext(); };
+    $('testSound').onclick = () => playDoneSound(true);
+    $('enableNotify').onclick = async () => {
+      if (!('Notification' in window)) return;
+      await Notification.requestPermission().catch(() => {});
+      renderNotifyState();
+    };
+    renderNotifyState();
+    $('setReset').onclick = () => {
+      p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
+      savePrefs(); applyPrefs(); openSettings('appearance');
+    };
+    $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost(T('Loading command catalog from omp…')); });
+    $('settingsCommandSearch')?.addEventListener('input', renderSettingsCommands);
+    renderSettingsCommands();
+    const active = document.querySelector('.settings-nav-item.active');
+    if (active) $('settingsCrumb').textContent = active.querySelector('strong')?.textContent || '';
+    $('settingsBack').focus();
   }
 
   function checkUpdates() {
@@ -5776,6 +6485,7 @@
     closePopover();
     closeMenu();
     closeModal();
+    closeSettings();
   }
 
 
@@ -5935,6 +6645,15 @@
       }
     }
     const open = paletteItems.length > 0 && !$('palette').classList.contains('hidden');
+    if (e.key === 'Escape' && !open && !fileMenu.open) {
+      const t = activeTab();
+      if (t?.goalCompose) {
+        e.preventDefault();
+        e.stopPropagation();
+        setGoalCompose(t, false);
+        return;
+      }
+    }
     // Shell-style history: an empty composer with ArrowUp walks back through this
     // chat's own prompts, so tweaking and resending one does not need a copy.
     if (!open && e.key === 'ArrowUp' && !e.shiftKey && e.altKey === false && input.value === '') {
@@ -6014,6 +6733,7 @@
       if (S.modal) { closeModal(); return; }
       if (S.popover) { closePopover(); return; }
       if (S.menu) { closeMenu(); return; }
+      if (S.settingsOpen) { closeSettings(); return; }
       return;
     }
     if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey) {
@@ -6430,8 +7150,9 @@
     if (file) requestPanel('reveal', file);
   });
   $('diffRefresh').addEventListener('click', () => requestPanel('diff'));
-  $('goalBtn').addEventListener('click', openGoalModal);
   $('goalManage').addEventListener('click', openGoalModal);
+  $('plusBtn').addEventListener('click', openPlusMenu);
+  $('goalModeCancel').addEventListener('click', () => { setGoalCompose(activeTab(), false); input.focus(); });
   $('goalPause').addEventListener('click', () => sendGoal(activeTab(), { op: 'pause' }));
   $('goalResume').addEventListener('click', () => sendGoal(activeTab(), { op: 'resume' }));
   $('tasksRefresh').addEventListener('click', () => {
@@ -6443,7 +7164,6 @@
   $('refreshBtn').addEventListener('click', refreshSessions);
   $('moreBtn').addEventListener('click', openMoreMenu);
   $('folderBtn').addEventListener('click', openFolderModal);
-  $('composerFolder').addEventListener('click', openFolderModal);
   $('modelBtn').addEventListener('click', openModelPicker);
   $('effortBtn').addEventListener('click', openEffortPicker);
   $('updateBadge').addEventListener('click', openUpdateModal);
@@ -6480,19 +7200,40 @@
     if (document.hidden) return;
     const t = activeTab();
     if (t && t.busy) updatePending();
+    if (t && isLiveTurn(t)) saveLiveTurn(t);
   }, 1000);
+  // Page unload is the last synchronous chance to preserve the current live
+  // turn. sessionStorage survives a reload, unlike the in-memory rows.
+  window.addEventListener('pagehide', saveAllLiveTurns);
+  window.addEventListener('beforeunload', saveAllLiveTurns);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) saveAllLiveTurns();
+  });
   const savedTabs = loadTabs();
+  const liveTabs = loadLiveTabs();
   for (const p of savedTabs.known) S.knownPaths.add(p);
   booting = true;
   const linked = chatFromHash();
-  if (savedTabs.paths.length || linked) {
+  if (savedTabs.paths.length || linked || liveTabs.length) {
     // The visible chat goes last so it starts out active: the others are chats
     // that were still replying, kept alive in the background. A chat named in the
     // URL is the one the link asked for.
-    const keep = linked || savedTabs.active;
-    const paths = savedTabs.paths.filter((p) => p !== keep);
-    if (keep) paths.push(keep);
+    const keepPath = linked || savedTabs.active;
+    const paths = savedTabs.paths.filter((p) => p !== keepPath);
+    const liveKeep = !keepPath ? liveTabs.find((d) => d.active) : null;
+    const liveOthers = liveTabs.filter((d) => d !== liveKeep);
+    const createLive = (d) => createTab({
+      cwd: d.cwd,
+      title: d.title,
+      queueKey: d.key,
+      serverId: d.serverId || null,
+      flags: d.flags || [],
+      draft: d.draft || '',
+    });
     for (const path of paths) createTab({ path });
+    for (const d of liveOthers) createLive(d);
+    if (keepPath) createTab({ path: keepPath });
+    else if (liveKeep) createLive(liveKeep);
   } else {
     createTab({ cwd: S.prefs.lastFolder || '' });
   }

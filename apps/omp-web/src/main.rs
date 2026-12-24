@@ -469,9 +469,12 @@ async fn handle_command(
                 // A parked child can die while nobody watches. Adopting its husk
                 // would hand the page a socket that never produces another event.
                 if s.is_alive() {
-                    s.attach(tx.clone(), conn);
+                    // Announce the adoption before replaying the backlog so the
+                    // page knows whether a turn is still running before it sees
+                    // any buffered `ready`/`prompt_result` event.
                     let _ = tx.send(json!({"type": "session_started", "cwd": s.cwd, "sid": s.id, "adopted": true}));
                     let _ = tx.send(json!({"type": "reattached", "busy": s.busy, "startedAt": s.started_at_ms()}));
+                    s.attach(tx.clone(), conn);
                     *session = Some(s);
                     return;
                 }
@@ -558,7 +561,6 @@ async fn handle_command(
                         "path": path,
                         "title": if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() },
                     }));
-                    s.attach(tx.clone(), conn);
                     let _ = tx.send(json!({
                         "type": "session",
                         "path": s.path,
@@ -566,6 +568,10 @@ async fn handle_command(
                         "cwd": s.cwd,
                     }));
                     let _ = tx.send(json!({"type": "reattached", "busy": s.busy, "startedAt": s.started_at_ms()}));
+                    // Replay the buffered turn only after the page has the
+                    // running/busy state, so a restored queue is not drained
+                    // by a buffered `ready` before the turn's end arrives.
+                    s.attach(tx.clone(), conn);
                     *session = Some(s);
                     return;
                 }
@@ -932,7 +938,8 @@ async fn handle_command(
                 let _ = tx.send(json!({"type": "upload_failed", "id": id, "message": "file is larger than 20 MB"}));
                 return;
             }
-            match save_upload(&id, &name, &mime, data) {
+            let owner = upload_owner(session.as_ref(), conn);
+            match save_upload(&id, &name, &mime, data, &owner) {
                 Ok(path) => {
                     let _ = tx.send(json!({
                         "type": "uploaded", "id": id, "path": path,
@@ -943,6 +950,15 @@ async fn handle_command(
                     let _ = tx.send(json!({"type": "upload_failed", "id": id, "message": e}));
                 }
             }
+        }
+        "delete_upload" => {
+            let path = v["path"].as_str().unwrap_or_default();
+            let _ = delete_upload_path(path);
+        }
+        "cleanup_uploads" => {
+            let owner = upload_owner(session.as_ref(), conn);
+            cleanup_upload_owner(&owner);
+            let _ = tx.send(json!({"type": "uploads_cleaned"}));
         }
         "attach_path" => {
             let id = v["id"].as_str().unwrap_or_default().to_string();
@@ -1013,9 +1029,39 @@ async fn handle_command(
             }
         }
         "trash" => {
-            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
-            match trash_session(Path::new(path)) {
-                Ok(()) => {
+            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)).map(str::to_string) else {
+                let owner = upload_owner(session.as_ref(), conn);
+                cleanup_upload_owner(&owner);
+                let _ = tx.send(json!({"type": "trashed", "path": v["path"].clone()}));
+                return;
+            };
+            match trash_session(Path::new(&path)) {
+                Ok(target) => {
+                    cleanup_session_uploads(&target, &path);
+                    if let Some(s) = session.as_ref() {
+                        // Only clean the connection's owner when that session is
+                        // the one being deleted (its path is not yet known or
+                        // matches); a saved row deleted from another chat's tab
+                        // must not clear the tab's own uploads.
+                        let same = s.path.as_deref() == Some(path.as_str()) || s.path.is_none();
+                        if same && s.upload_owner != path {
+                            cleanup_upload_owner(&s.upload_owner);
+                        }
+                    }
+                    let _ = tx.send(json!({"type": "trashed", "path": path}));
+                    send_sessions(tx, &app.meta);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A synthetic/live chat can be deleted before omp has written
+                    // its transcript; still clear the upload cache owned by its
+                    // session path (not by whichever tab sent the command).
+                    cleanup_upload_owner(&path);
+                    if let Some(s) = session.as_ref() {
+                        let same = s.path.as_deref() == Some(path.as_str()) || s.path.is_none();
+                        if same && s.upload_owner != path {
+                            cleanup_upload_owner(&s.upload_owner);
+                        }
+                    }
                     let _ = tx.send(json!({"type": "trashed", "path": path}));
                     send_sessions(tx, &app.meta);
                 }
@@ -1135,6 +1181,10 @@ struct Session {
     last_attached: Arc<Mutex<Instant>>,
     cwd: String,
     path: Option<String>,
+    // Cache uploads are grouped by this key. A fresh chat does not know its
+    // sessionFile until omp answers get_state; until then the connection id is
+    // used, with the old owner recorded as an alias once the path arrives.
+    upload_owner: String,
     title: String,
     // A rename can arrive before omp writes the transcript file (it reports the
     // sessionFile path at startup, but writes the file at the end of the first
@@ -1381,6 +1431,7 @@ fn spawn_session(
         exit_reason: reason,
         cwd: if cwd.is_empty() { "/".into() } else { cwd.to_string() },
         path: resume.map(str::to_string),
+        upload_owner: resume.map(str::to_string).unwrap_or_else(|| conn_owner(conn)),
         title: String::new(),
         pending_title: None,
         turn_prompt: String::new(),
@@ -1457,6 +1508,13 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 .unwrap_or_default();
             session.efforts_known = d["thinkingLevels"].is_array();
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
+                if session.upload_owner != p {
+                    // Files already written keep their original path (the page
+                    // holds that path for prompts and the X button); record the
+                    // old owner as an alias so deleting the chat clears both.
+                    record_upload_alias(&session.upload_owner, p);
+                    session.upload_owner = p.to_string();
+                }
                 session.path = Some(p.to_string());
                 session.claim(&session_owner_key(Path::new(p)));
                 let t = session_label(Path::new(p));
@@ -1723,7 +1781,120 @@ fn describe_local_path(raw: &str) -> Result<LocalPathInfo, PathError> {
 
 static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(1);
 
-fn save_upload(_id: &str, name: &str, _mime: &str, data: &str) -> Result<String, String> {
+fn uploads_root() -> PathBuf {
+    home().join(".cache/omp-web/uploads")
+}
+
+fn upload_owner_hash(owner: &str) -> String {
+    let mut h = DefaultHasher::new();
+    owner.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn upload_owner_dir(owner: &str) -> PathBuf {
+    uploads_root().join(format!("s-{}", upload_owner_hash(owner)))
+}
+
+fn conn_owner(conn: u64) -> String {
+    format!("conn-{}-{conn}", std::process::id())
+}
+
+fn upload_owner(session: Option<&Session>, conn: u64) -> String {
+    session
+        .map(|s| s.upload_owner.clone())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| conn_owner(conn))
+}
+
+fn upload_alias_file(owner: &str) -> PathBuf {
+    uploads_root().join(".aliases").join(upload_owner_hash(owner))
+}
+
+fn record_upload_alias(old: &str, new: &str) {
+    if old.is_empty() || old == new {
+        return;
+    }
+    let file = upload_alias_file(new);
+    let mut list = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if !list.iter().any(|x| x == old) {
+        list.push(old.to_string());
+    }
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&file, format!("{}\n", list.join("\n")));
+}
+
+fn cleanup_upload_owner(owner: &str) {
+    let alias = upload_alias_file(owner);
+    if let Ok(text) = std::fs::read_to_string(&alias) {
+        for old in text.lines().map(str::trim).filter(|x| !x.is_empty()) {
+            if old != owner {
+                let _ = std::fs::remove_dir_all(upload_owner_dir(old));
+            }
+        }
+        let _ = std::fs::remove_file(&alias);
+    }
+    let _ = std::fs::remove_dir_all(upload_owner_dir(owner));
+}
+
+fn scan_remove_referenced_uploads(dir: &Path, root: &Path, text: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if meta.is_dir() {
+            if entry.file_name() == ".aliases" {
+                continue;
+            }
+            scan_remove_referenced_uploads(&path, root, text);
+            let _ = std::fs::remove_dir(&path);
+        } else if let Some(shown) = path.to_str() {
+            if text.contains(shown) && path != root {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+// Deleting a chat removes all cache uploads: current layout groups files by
+// owner directory; legacy flat files are removed when the transcript mentions
+// their exact path (images sent inline are still owned by the owner directory).
+fn cleanup_session_uploads(session_file: &Path, owner: &str) {
+    cleanup_upload_owner(owner);
+    let root = uploads_root();
+    let Ok(text) = std::fs::read_to_string(session_file) else { return };
+    scan_remove_referenced_uploads(&root, &root, &text);
+}
+
+fn delete_upload_path(raw: &str) -> bool {
+    let root = uploads_root();
+    let p = Path::new(raw);
+    if raw.is_empty() || !p.starts_with(&root) || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    let (Ok(canon), Ok(root_canon)) = (p.canonicalize(), root.canonicalize()) else {
+        return false;
+    };
+    if !canon.starts_with(&root_canon) || !canon.is_file() {
+        return false;
+    }
+    if std::fs::remove_file(&canon).is_err() {
+        return false;
+    }
+    if let Some(parent) = canon.parent() {
+        if parent != root_canon.as_path() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+    true
+}
+
+fn save_upload(_id: &str, name: &str, _mime: &str, data: &str, owner: &str) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| "invalid base64 upload".to_string())?;
@@ -1738,7 +1909,7 @@ fn save_upload(_id: &str, name: &str, _mime: &str, data: &str) -> Result<String,
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
     let safe = if safe.trim_matches('.').is_empty() { "file".to_string() } else { safe };
-    let dir = home().join(".cache/omp-web/uploads");
+    let dir = upload_owner_dir(owner);
     std::fs::create_dir_all(&dir).map_err(|e| format!("upload dir: {e}"))?;
     let n = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
     let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -2282,16 +2453,80 @@ fn agent_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn front_field(text: &str, key: &str) -> Option<String> {
-    let body = text.strip_prefix("---")?;
-    let end = body.find("\n---")?;
-    let needle = format!("{key}:");
+fn front_fields(text: &str) -> Vec<(String, String)> {
+    let Some(body) = text.strip_prefix("---") else {
+        return Vec::new();
+    };
+    let body = body.strip_prefix('\n').unwrap_or(body);
+    let Some(end) = body.find("\n---") else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut mode: Option<char> = None;
     for line in body[..end].lines() {
-        if let Some(v) = line.strip_prefix(&needle) {
-            return Some(v.trim().trim_matches('"').trim_matches('\'').to_string());
+        if line.starts_with(' ') || line.starts_with('\t') {
+            let Some((_, value)) = out.last_mut() else { continue };
+            let piece = line.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if mode == Some('\n') {
+                if !value.is_empty() {
+                    value.push('\n');
+                }
+                value.push_str(piece);
+            } else {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(piece);
+            }
+            continue;
+        }
+        mode = None;
+        let Some((key, raw)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut value = raw.trim().to_string();
+        if matches!(value.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+            mode = Some(if value.starts_with('>') { ' ' } else { '\n' });
+            value.clear();
+        } else if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            value = value[1..value.len() - 1].to_string();
+        }
+        out.push((key.to_string(), value));
+    }
+    out
+}
+
+fn front_field_in(fields: &[(String, String)], key: &str) -> Option<String> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.trim().to_string())
+}
+
+fn skill_description(text: &str, fields: &[(String, String)]) -> String {
+    if let Some(desc) = front_field_in(fields, "description").filter(|s| !s.is_empty()) {
+        return desc;
+    }
+    let body = match text.strip_prefix("---") {
+        Some(rest) => rest.find("\n---").map(|i| &rest[i + 4..]).unwrap_or(text),
+        None => text,
+    };
+    for line in body.lines().map(str::trim) {
+        if !line.is_empty() && !line.starts_with('#') {
+            return line.chars().take(240).collect();
         }
     }
-    None
+    String::new()
 }
 
 fn settings_reply(op: &str) -> Value {
@@ -2327,14 +2562,36 @@ fn settings_reply(op: &str) -> Value {
             let mut skills = Vec::new();
             if let Ok(rd) = std::fs::read_dir(&path) {
                 for entry in rd.flatten() {
-                    let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) else {
+                    let doc = entry.path().join("SKILL.md");
+                    let Ok(text) = std::fs::read_to_string(&doc) else {
                         continue;
                     };
+                    let Ok(meta) = std::fs::metadata(&doc) else {
+                        continue;
+                    };
+                    let fields = front_fields(&text);
                     let dirname = entry.file_name().to_string_lossy().to_string();
+                    let flag = |key: &str| match front_field_in(&fields, key)?.to_ascii_lowercase().as_str() {
+                        "true" | "yes" | "1" => Some(true),
+                        "false" | "no" | "0" => Some(false),
+                        _ => None,
+                    };
                     skills.push(json!({
-                        "name": front_field(&text, "name").unwrap_or_else(|| dirname.clone()),
-                        "description": front_field(&text, "description").unwrap_or_default(),
+                        "name": front_field_in(&fields, "name").unwrap_or_else(|| dirname.clone()),
+                        "description": skill_description(&text, &fields),
                         "dir": dirname,
+                        "path": doc.to_string_lossy(),
+                        "root": entry.path().to_string_lossy(),
+                        "license": front_field_in(&fields, "license").unwrap_or_default(),
+                        "compatibility": front_field_in(&fields, "compatibility").unwrap_or_default(),
+                        "allowedTools": front_field_in(&fields, "allowed-tools").unwrap_or_default(),
+                        "modelInvocable": !flag("disable-model-invocation").unwrap_or(false),
+                        "userInvocable": flag("user-invocable").unwrap_or(true),
+                        "bytes": meta.len(),
+                        "modified": meta.modified().ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0),
                     }));
                 }
             }
@@ -2990,7 +3247,7 @@ fn rename_session(path: &Path, title: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn trash_session(path: &Path) -> std::io::Result<()> {
+fn trash_session(path: &Path) -> std::io::Result<PathBuf> {
     let trash = home().join(".Trash");
     let _ = std::fs::create_dir_all(&trash);
     let name = path
@@ -3003,7 +3260,8 @@ fn trash_session(path: &Path) -> std::io::Result<()> {
         target = trash.join(format!("{n}-{name}"));
         n += 1;
     }
-    std::fs::rename(path, target)
+    std::fs::rename(path, &target)?;
+    Ok(target)
 }
 
 // A session file is resumable only when its head carries a `session` record;
@@ -3559,7 +3817,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("skills/demo/SKILL.md"),
-            "---\nname: demo-skill\ndescription: A demo.\n---\n# demo\n",
+            "---\nname: demo-skill\ndescription: >\n  A demo.\n  Folded line.\nlicense: MIT\n---\n# demo\n",
         )
         .unwrap();
         std::env::set_var("OMP_AGENT_DIR", &dir);
@@ -3569,7 +3827,11 @@ mod tests {
         assert_eq!(mcp["servers"][0]["name"], "demo");
         assert_eq!(mcp["servers"][0]["command"], "demo-mcp");
         assert_eq!(skills["skills"][0]["name"], "demo-skill");
-        assert_eq!(skills["skills"][0]["description"], "A demo.");
+        assert_eq!(skills["skills"][0]["description"], "A demo. Folded line.");
+        assert_eq!(skills["skills"][0]["license"], "MIT");
+        assert!(skills["skills"][0]["path"].as_str().unwrap().ends_with("SKILL.md"));
+        assert_eq!(skills["skills"][0]["modelInvocable"], true);
+        assert_eq!(skills["skills"][0]["userInvocable"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3688,6 +3950,7 @@ mod tests {
             exit_reason: Arc::new(Mutex::new(String::new())),
             cwd: "/".into(),
             path: None,
+            upload_owner: "conn-1".into(),
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
@@ -3726,6 +3989,7 @@ mod tests {
             exit_reason: Arc::new(Mutex::new(String::new())),
             cwd: "/".into(),
             path: None,
+            upload_owner: "conn-1".into(),
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),
@@ -3912,6 +4176,7 @@ mod tests {
             exit_reason: Arc::new(Mutex::new(String::new())),
             cwd: "/".into(),
             path: None,
+            upload_owner: "conn-1".into(),
             title: String::new(),
             pending_title: None,
             turn_prompt: String::new(),

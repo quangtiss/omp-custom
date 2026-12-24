@@ -37,8 +37,8 @@
 
   // Commands with a direct visible control are kept typeable for power users
   // (or still handled by parseLocal) but stay out of the palette/Settings list:
-  // people use the model picker, effort pill, goal button, header ctx and the
-  // Settings fast/slow/clear/quick-action controls instead.
+  // people use the model picker, effort pill, composer quick-actions/goal mode,
+  // header ctx and the Settings fast/slow/clear/quick-action controls instead.
   const HIDDEN_COMMANDS = new Set([
     'switch', 'model', 'effort', 'fast', 'slow',
     'rename', 'session', 'pin', 'unpin',

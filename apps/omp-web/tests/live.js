@@ -392,8 +392,8 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
       const afterAlt = document.getElementById('input').value;
       press({ key: ',', code: 'Comma', altKey: true });
       await new Promise((r) => setTimeout(r, 300));
-      const modal = !!document.querySelector('.modal');
-      document.querySelector('.modal .btn')?.click();
+      const modal = !document.getElementById('settingsPage').classList.contains('hidden');
+      document.getElementById('settingsBack')?.click();
       return { afterAlt, modal };
     });
     check('Option+letter fires the shortcut even when e.key is composed',
@@ -402,7 +402,7 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
     const metaChord = await p9.evaluate(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
       await new Promise((r) => setTimeout(r, 300));
-      const closed = !document.querySelector('.modal');
+      const closed = document.getElementById('settingsPage').classList.contains('hidden');
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Dead', code: 'KeyO', metaKey: true, bubbles: true, cancelable: true }));
       await new Promise((r) => setTimeout(r, 400));
       const folder = !!document.querySelector('.modal');

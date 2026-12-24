@@ -90,6 +90,7 @@ const planPhases = () => [{
 }];
 
 let promptText = '';
+let turnSeq = 0;
 // In-memory goal/subagent stand-ins for command + background-task UI checks.
 const goalFile = `${sessionFile}.goal`;
 let goalState = null;
@@ -130,14 +131,18 @@ const state = {
     slowModeEnabled: false,
     autoCompactionEnabled: true,
     autoRetryEnabled: true,
-    steeringMode: 'queue',
-    followUpMode: 'queue',
-    interruptMode: 'queue',
+    steeringMode: 'one-at-a-time',
+    followUpMode: 'one-at-a-time',
+    interruptMode: 'immediate',
     todoPhases: [],
     queuedMessages: { steering: [], followUp: [], liveSteered: 0 },
     sessionFile,
   },
 };
+
+// E2E can simulate a chat whose engine has not reported a session path yet:
+// the marker makes get_state omit sessionFile, so the bridge keeps s.path None.
+if (fs.existsSync(pathlib.join(sessionDir, '.no-session-file'))) delete state.data.sessionFile;
 
 if (resumeAt >= 0 && planStep === 0) {
   state.data.todoPhases = [{
@@ -200,7 +205,9 @@ const awaitMsg = () => {
   setTimeout(() => send({ type: 'prompt_result' }), 60);
 };
 
-const answerPrompt = async () => {
+const answerPrompt = async (turnText, seq) => {
+  const promptText = String(turnText || '');
+  const stale = () => seq !== turnSeq || aborted;
   const started = Date.now();
   send({
     type: 'message_update',
@@ -210,6 +217,7 @@ const answerPrompt = async () => {
     },
   });
   await sleep(350);
+  if (stale()) return;
   send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_end' } });
 
   state.data.todoPhases = [{
@@ -222,6 +230,7 @@ const answerPrompt = async () => {
   }];
   send(state);
   await sleep(250);
+  if (stale()) return;
 
   state.data.todoPhases = [{
     name: 'Plan revision',
@@ -229,16 +238,19 @@ const answerPrompt = async () => {
   }];
   send(state);
   await sleep(200);
+  if (stale()) return;
 
   send({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'bash', args: { command: 'echo parallel-a' } });
   send({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: '/tmp/fake-b' } });
   await sleep(300);
+  if (stale()) return;
   const shot = 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMjAiIGhlaWdodD0iMTIwIj48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjEyMCIgcng9IjEyIiBmaWxsPSIjMWIyMjMzIi8+PHRleHQgeD0iMTYwIiB5PSI2NiIgZmlsbD0iI2IzYThmZiIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMjAiIHRleHQtYW5jaG9yPSJtaWRkbGUiPmZha2Ugc2NyZWVuc2hvdDwvdGV4dD48L3N2Zz4=';
   send({ type: 'tool_execution_end', toolCallId: 'a', result: { content: [
     { type: 'text', text: 'parallel-a\n' },
     { type: 'image', data: shot, mimeType: 'image/svg+xml' },
   ] } });
   await sleep(300);
+  if (stale()) return;
   send({ type: 'tool_execution_end', toolCallId: 'b', result: { content: [
     { type: 'text', text: 'fake-b\n' },
   ] } });
@@ -246,15 +258,16 @@ const answerPrompt = async () => {
   // settle it when prompt_result arrives.
   send({ type: 'tool_execution_start', toolCallId: 'c', toolName: 'glob', args: { pattern: '**/*' } });
   await sleep(250);
+  if (stale()) return;
 
   state.data.todoPhases[0].tasks[0].status = 'completed';
   send(state);
 
-  const editorMode = promptText.includes('editor');
-  if (editorMode) {
-    send({ type: 'extension_ui_request', id: 'ask-editor', method: 'editor', title: 'Paste the notes', prefill: '' });
-    return;
-  }
+    const editorMode = promptText.includes('editor');
+    if (editorMode) {
+      send({ type: 'extension_ui_request', id: 'ask-editor', method: 'editor', title: 'Paste the notes', prefill: '' });
+      return;
+    }
   const approveMode = promptText.includes('approve');
   if (approveMode) {
     // Real omp blocks here: no message_update, no prompt_result until the host
@@ -331,7 +344,7 @@ const answerPrompt = async () => {
   }
   // An abort must land mid-stream: the long turn is what the stop button interrupts.
   for (const chunk of text) {
-    if (promptText.includes('long') && aborted) return;
+    if (stale()) return;
     send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: chunk } });
     await sleep(longMode ? 70 : 300);
   }
@@ -409,6 +422,34 @@ rl.on('line', (line) => {
       if (planStep > 0) state.data.todoPhases = planPhases();
       state.data.goal = goalState;
       send(state);
+      break;
+    case 'set_fast_mode':
+      state.data.fastModeActive = !!v.enabled;
+      send({ type: 'response', command: 'set_fast_mode', id: v.id, success: true, data: {} });
+      break;
+    case 'set_slow_mode':
+      state.data.slowModeEnabled = !!v.enabled;
+      send({ type: 'response', command: 'set_slow_mode', id: v.id, success: true, data: {} });
+      break;
+    case 'set_auto_compaction':
+      state.data.autoCompactionEnabled = !!v.enabled;
+      send({ type: 'response', command: 'set_auto_compaction', id: v.id, success: true, data: {} });
+      break;
+    case 'set_auto_retry':
+      state.data.autoRetryEnabled = !!v.enabled;
+      send({ type: 'response', command: 'set_auto_retry', id: v.id, success: true, data: {} });
+      break;
+    case 'set_steering_mode':
+      state.data.steeringMode = String(v.mode || 'one-at-a-time');
+      send({ type: 'response', command: 'set_steering_mode', id: v.id, success: true, data: {} });
+      break;
+    case 'set_follow_up_mode':
+      state.data.followUpMode = String(v.mode || 'one-at-a-time');
+      send({ type: 'response', command: 'set_follow_up_mode', id: v.id, success: true, data: {} });
+      break;
+    case 'set_interrupt_mode':
+      state.data.interruptMode = String(v.mode || 'immediate');
+      send({ type: 'response', command: 'set_interrupt_mode', id: v.id, success: true, data: {} });
       break;
     case 'goal': {
       const op = String(v.op || '');
@@ -653,10 +694,11 @@ rl.on('line', (line) => {
       send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
       promptText = typeof v.message === 'string' ? v.message : '';
       aborted = false;
-      answerPrompt().catch(() => {});
+      answerPrompt(promptText, ++turnSeq).catch(() => {});
       break;
     case 'abort':
       aborted = true;
+      turnSeq += 1;
       send({ type: 'prompt_result', status: 'aborted' });
       break;
     case 'update_check':

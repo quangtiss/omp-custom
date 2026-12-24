@@ -55,7 +55,6 @@
       </div>
       <div class="top-right">
         <button class="pill" id="modelBtn" title="Choose model (Alt K)"><span class="pill-icon" data-icon="cpu"></span><span id="modelText">default model</span><span class="chev" data-icon="chevron-down"></span></button>
-        <button class="pill subtle" id="goalBtn" type="button" title="Goal mode" data-i18n-title="Goal mode"><span class="pill-icon" data-icon="goal"></span><span data-i18n="Goal">Goal</span></button>
         <button class="pill subtle" id="effortBtn" title="Thinking effort" data-i18n-title="Thinking effort"><span class="pill-icon" data-icon="brain"></span><span id="effortText">effort</span></button>
         <span class="ctx" id="ctxText"></span>
         <button class="icon-btn" id="refreshBtn" title="Refresh sessions (Alt R)" aria-label="Refresh sessions" data-i18n-title="Refresh sessions (Alt R)" data-i18n-aria="Refresh sessions" data-icon="refresh"></button>
@@ -96,6 +95,14 @@
       <div class="palette file-menu hidden" id="fileMenu" role="listbox" aria-label="Files"></div>
       <div class="attachments" id="attachments" aria-live="polite"></div>
       <div class="queue" id="queue" aria-live="polite"></div>
+      <div class="goal-compose hidden" id="goalComposeBar" role="status">
+        <span class="goal-dot"></span>
+        <div class="goal-main">
+          <span class="goal-label" data-i18n="Goal">Goal</span>
+          <span class="goal-compose-hint" data-i18n="Your next message starts a goal">Your next message starts a goal</span>
+        </div>
+        <input class="goal-budget" id="goalBudgetInline" type="number" min="1" step="1" placeholder="Budget (optional)" aria-label="Token budget (optional)" data-i18n-placeholder="Budget (optional)" data-i18n-aria="Token budget (optional)" autocomplete="off">
+      </div>
       <div class="goal-bar hidden" id="goalBar" role="status">
         <span class="goal-dot"></span>
         <div class="goal-main">
@@ -129,7 +136,12 @@
             <path class="dragon-b" fill="none" stroke="url(#dragonGrad)" stroke-linecap="round" stroke-linejoin="round"/>
           </g>
         </svg>
-        <button class="composer-btn" id="composerFolder" type="button" title="Project folder" aria-label="Project folder" data-i18n-aria="Project folder"><span data-icon="folder"></span></button>
+        <button class="composer-btn" id="plusBtn" type="button" title="Quick actions" aria-label="Quick actions" aria-haspopup="menu" data-i18n-title="Quick actions" data-i18n-aria="Quick actions"><span data-icon="plus"></span></button>
+        <div class="goal-mode-chip hidden" id="goalModeChip" role="status">
+          <span class="goal-chip-icon" data-icon="goal"></span>
+          <span class="goal-chip-label" data-i18n="Goal">Goal</span>
+          <button class="goal-chip-x" id="goalModeCancel" type="button" title="Cancel goal mode" aria-label="Cancel goal mode" data-i18n-title="Cancel goal mode" data-i18n-aria="Cancel goal mode"><span data-icon="x"></span></button>
+        </div>
         <textarea id="input" rows="1" placeholder="Ask omp anything…" data-i18n-placeholder="Ask omp anything…" spellcheck="false" aria-label="Message" data-i18n-aria="Message"></textarea>
         <button class="composer-btn" id="attachBtn" type="button" title="Attach files (paste or drop too)" aria-label="Attach files" data-i18n-title="Attach files (paste or drop too)" data-i18n-aria="Attach files"><span data-icon="paperclip"></span></button>
         <button class="composer-btn" id="pathBtn" type="button" title="Attach by path" aria-label="Attach by path" data-i18n-title="Attach by path" data-i18n-aria="Attach by path"><span data-icon="link"></span></button>
@@ -193,6 +205,7 @@
 <div class="rail-scrim hidden" id="railScrim"></div>
 <div class="scrim hidden" id="scrim"></div>
 <div class="modal-root" id="modalRoot" aria-live="polite"></div>
+<div class="settings-page hidden" id="settingsPage" role="dialog" aria-modal="true" aria-label="Settings"></div>
 <div class="menu-root" id="menuRoot"></div>
 <div class="ghost" id="ghost" role="status" aria-live="polite"></div>
 

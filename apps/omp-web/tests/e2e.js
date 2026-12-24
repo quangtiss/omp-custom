@@ -50,11 +50,29 @@ const SESSION_DIR = path.join(os.homedir(), '.omp/agent/sessions', `omp-web-e2e-
 const BIN = process.env.OMP_WEB_BIN || path.join(ROOT, 'target/release/omp-web');
 // Integrations read the agent dir; keep the test hermetic with its own fixture.
 const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-agent-'));
+// Uploads, ~/.Trash and the restart helper stay inside a throwaway HOME so an
+// e2e run never touches the reader's cache or installed commands.
+const HOME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-home-'));
+const TEST_BIN = path.join(HOME_DIR, 'bin');
+fs.mkdirSync(TEST_BIN);
+for (const name of ['omp', 'omp-custom-update']) {
+  fs.writeFileSync(path.join(TEST_BIN, name), '#!/bin/sh\nsleep 0.25\nexit 0\n');
+  fs.chmodSync(path.join(TEST_BIN, name), 0o755);
+}
+// The update restart shell looks for an omp-web wrapper on PATH; make it a no-op.
+fs.writeFileSync(path.join(TEST_BIN, 'omp-web'), '#!/bin/sh\nexit 0\n');
+fs.chmodSync(path.join(TEST_BIN, 'omp-web'), 0o755);
+// update_check must not hit the network from an e2e run.
+fs.writeFileSync(path.join(TEST_BIN, 'curl'), '#!/bin/sh\nexit 1\n');
+fs.chmodSync(path.join(TEST_BIN, 'curl'), 0o755);
+const sessionsRoot = path.join(os.homedir(), '.omp/agent/sessions');
 // A tiny git project: the panel's Files/Diffs tabs need a real working folder.
 const PROJECT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-proj-'));
 fs.writeFileSync(path.join(PROJECT_DIR, 'a.txt'), 'one\n');
 const LOCAL_IMG = path.join(os.tmpdir(), `omp-web-e2e shot ${Date.now()}.svg`);
 fs.writeFileSync(LOCAL_IMG, '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120"><rect width="320" height="120" fill="#1b2233"/></svg>');
+const UPLOAD_PNG = path.join(os.tmpdir(), `omp-web-e2e upload ${Date.now()}.png`);
+fs.writeFileSync(UPLOAD_PNG, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
 {
   const git = (args) => require('child_process').execFileSync('git', ['-C', PROJECT_DIR, ...args], { stdio: 'ignore' });
   git(['init', '-q']);
@@ -63,10 +81,12 @@ fs.writeFileSync(LOCAL_IMG, '<svg xmlns="http://www.w3.org/2000/svg" width="320"
   fs.appendFileSync(path.join(PROJECT_DIR, 'a.txt'), 'two\n');
 }
 fs.mkdirSync(path.join(AGENT_DIR, 'skills', 'demo'), { recursive: true });
+fs.mkdirSync(path.join(AGENT_DIR, 'skills', 'other'), { recursive: true });
 fs.writeFileSync(path.join(AGENT_DIR, 'mcp.json'), JSON.stringify({
   mcpServers: { demo: { type: 'stdio', command: 'demo-mcp', args: ['--x'], env: { A: '1' } } },
 }, null, 2));
-fs.writeFileSync(path.join(AGENT_DIR, 'skills', 'demo', 'SKILL.md'), '---\nname: demo-skill\ndescription: A skill used by the e2e run.\n---\n\n# demo\n');
+fs.writeFileSync(path.join(AGENT_DIR, 'skills', 'demo', 'SKILL.md'), '---\nname: demo-skill\ndescription: >\n  A skill used by\n  the e2e run.\nlicense: MIT\nallowed-tools: Read, Write\nuser-invocable: true\n---\n\n# demo\n');
+fs.writeFileSync(path.join(AGENT_DIR, 'skills', 'other', 'SKILL.md'), '---\nname: other-skill\ndescription: Another skill for search.\n---\n\n# other\n');
 
 // Ask the OS for a free port: a fixed range collides with whatever else the
 // machine has bound (an editor helper, an earlier test server) and fails to boot.
@@ -96,6 +116,9 @@ const check = (name, ok, detail) => {
   const srv = spawn(BIN, ['--port', String(PORT), '--no-open', '--cwd', PROJECT_DIR], {
     env: {
       ...process.env,
+      HOME: HOME_DIR,
+      PATH: `${TEST_BIN}${path.delimiter}${process.env.PATH || ''}`,
+      OMP_SESSIONS_DIR: sessionsRoot,
       OMP_BIN: path.join(__dirname, 'fake-omp.js'),
       OMP_E2E_SESSION_DIR: SESSION_DIR,
       OMP_AGENT_DIR: AGENT_DIR,
@@ -334,6 +357,10 @@ const check = (name, ok, detail) => {
     const beforeReload = await page.evaluate(() => ({
       busy: document.getElementById('composer').classList.contains('busy'),
       rows: document.querySelectorAll('.turn-activity .ta-body > *').length,
+      tools: [...document.querySelectorAll('.turn-activity .tool')].map((t) => ({
+        name: t.querySelector('.name')?.textContent || '',
+        detail: (t.querySelector('.detail')?.textContent || '').slice(0, 120),
+      })),
     }));
     await page.reload();
     await page.waitForSelector('#input', { timeout: 15000 });
@@ -341,11 +368,22 @@ const check = (name, ok, detail) => {
     const afterReload = await page.evaluate(() => ({
       busy: document.getElementById('composer').classList.contains('busy'),
       rows: document.querySelectorAll('.turn-activity .ta-body > *').length,
+      tools: [...document.querySelectorAll('.turn-activity .tool')].map((t) => ({
+        name: t.querySelector('.name')?.textContent || '',
+        detail: (t.querySelector('.detail')?.textContent || '').slice(0, 120),
+      })),
     }));
     check('reload keeps the running turn alive',
       beforeReload.busy && afterReload.busy, JSON.stringify({ beforeReload, afterReload }));
     check('reload replays the activity it missed',
       afterReload.rows > 0, JSON.stringify({ beforeReload, afterReload }));
+    // Rows that ran before the refresh cannot be rebuilt from the disk history
+    // (completed only at turn end) or the post-disconnect backlog; the live
+    // snapshot must carry them over.
+    const earlyBefore = beforeReload.tools.find((t) => /parallel-a|fake-b/.test(t.detail));
+    check('reload keeps the actions from before the refresh',
+      !!earlyBefore && afterReload.tools.some((t) => t.name === earlyBefore.name && t.detail === earlyBefore.detail),
+      JSON.stringify({ before: beforeReload.tools, after: afterReload.tools }));
 
     // The adopted child never re-sends state on its own: without asking, the header
     // shows "default model" and no context for the whole chat after a reload.
@@ -530,7 +568,7 @@ const check = (name, ok, detail) => {
     // A single long thinking row that grows in place is the hardest follow case:
     // no new row is appended, only the existing one expands.
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 40000 },
     ).catch(() => {});
     await page.fill('#input', 'think hard please');
@@ -560,12 +598,47 @@ const check = (name, ok, detail) => {
     // A card the reader left open must still stop saying "working" once the turn
     // ends: pinned means "keep the body expanded", not "keep the live clock".
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 40000 },
+    ).catch(() => {});
+    // A reload in the middle of a thinking row must bring the already streamed
+    // reasoning back, not an empty "working" shell that only fills on the next
+    // tool event.
+    await page.fill('#input', 'think hard please');
+    await page.click('#send');
+    await page.waitForFunction(() => {
+      const el = [...document.querySelectorAll('.thinking.live .think-body')].pop();
+      return !!el && /Thought line 6:/i.test(el.textContent || '');
+    }, null, { timeout: 12000 }).catch(() => {});
+    const thinkBefore = await page.evaluate(() => ({
+      text: document.querySelector('.thinking.live .think-body')?.textContent || '',
+      live: !!document.querySelector('.thinking.live'),
+    }));
+    await page.reload();
+    await page.waitForSelector('#input', { timeout: 15000 });
+    const thinkRestored = await page.waitForFunction((prefix) => {
+      const el = [...document.querySelectorAll('.thinking .think-body')].pop();
+      return !!el && prefix && (el.textContent || '').includes(prefix);
+    }, thinkBefore.text.slice(0, Math.min(80, thinkBefore.text.length)), { timeout: 5000 })
+      .then(() => true).catch(() => false);
+    const thinkAfter = await page.evaluate(() => ({
+      text: [...document.querySelectorAll('.thinking .think-body')].pop()?.textContent || '',
+      busy: document.getElementById('composer').classList.contains('busy'),
+    }));
+    check('a reload during thinking keeps the reasoning text',
+      thinkBefore.live && thinkBefore.text.length > 20 && thinkRestored && thinkAfter.busy,
+      JSON.stringify({ before: thinkBefore.text.slice(0, 80), after: thinkAfter.text.slice(0, 80), live: thinkBefore.live, busy: thinkAfter.busy }));
+    await page.waitForFunction(
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
+      { timeout: 30000 },
     ).catch(() => {});
     await page.fill('#input', 'many tools please');
     await page.click('#send');
-    await page.waitForTimeout(1800);
+    await page.waitForFunction(() => {
+      const card = [...document.querySelectorAll('.turn-activity')].filter((c) => c.open).pop();
+      return !!card && card.querySelector('.ta-body')?.children.length > 0
+        && document.getElementById('composer')?.classList.contains('busy');
+    }, null, { timeout: 10000 }).catch(() => {});
     await page.evaluate(() => {
       const card = [...document.querySelectorAll('.turn-activity')].filter((c) => c.open).pop();
       window.__pinned = card || null;
@@ -579,7 +652,7 @@ const check = (name, ok, detail) => {
       cls: window.__pinned?.querySelector('.turn-status')?.className,
     }));
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 40000 },
     ).catch(() => {});
     await page.waitForTimeout(800);
@@ -613,7 +686,7 @@ const check = (name, ok, detail) => {
     await page.fill('#input', 'turnfail please');
     await page.click('#send');
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 20000 },
     ).catch(() => {});
     await page.waitForTimeout(300);
@@ -625,10 +698,11 @@ const check = (name, ok, detail) => {
     // Stopping a turn must also read as "stopped", not as a finished reply.
     await page.fill('#input', 'long stopme please');
     await page.click('#send');
-    await page.waitForTimeout(1500);
+    await page.waitForSelector('#stop:not(.hidden)', { timeout: 10000 }).catch(() => {});
+    await page.waitForTimeout(500);
     await page.click('#stop');
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 20000 },
     ).catch(() => {});
     await page.waitForTimeout(300);
@@ -641,7 +715,7 @@ const check = (name, ok, detail) => {
     // "Working" card below the fold for the whole turn. The status must be visible
     // from the first frame instead.
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 30000 },
     ).catch(() => {});
     const tall = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of a pasted prompt.`).join('\n');
@@ -667,12 +741,16 @@ const check = (name, ok, detail) => {
       JSON.stringify(tallStart));
     // A short prompt must still pin at its top with room reserved below it.
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 40000 },
     ).catch(() => {});
     await page.fill('#input', 'short pin check');
     await page.click('#send');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(
+      () => parseFloat(document.getElementById('turnSpacer')?.style.height || '0') > 0,
+      null,
+      { timeout: 3000 },
+    ).catch(() => {});
     const shortStart = await page.evaluate(() => {
       const tr = document.getElementById('transcript');
       const user = [...document.querySelectorAll('.msg.user')].pop();
@@ -690,7 +768,7 @@ const check = (name, ok, detail) => {
     // A tool approval is a blocking `select`: omp sends nothing else until the
     // host answers. Before the fix the page ignored it and the turn deadlocked.
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 30000 },
     ).catch(() => {});
     await page.fill('#input', 'approve please');
@@ -737,7 +815,7 @@ const check = (name, ok, detail) => {
     }));
     check('Esc dismisses the engine dialog', esc.gone && !esc.scrim, JSON.stringify(esc));
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 15000 },
     ).catch(() => {});
     const escSettled = await page.evaluate(() => ({
@@ -756,13 +834,13 @@ const check = (name, ok, detail) => {
     await page.waitForTimeout(500);
     const modalOver = await page.evaluate(() => ({
       dialogs: document.querySelectorAll('.ui-prompt').length,
-      settings: !!document.querySelector('.modal.settings'),
+      settings: !document.getElementById('settingsPage').classList.contains('hidden'),
     }));
     check('a modal opened over the dialog cancels it',
       modalOver.dialogs === 0 && modalOver.settings, JSON.stringify(modalOver));
     await page.keyboard.press('Escape');
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 15000 },
     ).catch(() => {});
     const cancelSettled = await page.evaluate(() => ({
@@ -773,7 +851,7 @@ const check = (name, ok, detail) => {
     // An `editor` request is multi-line: the dialog must host a textarea and send
     // the whole answer, not the first line.
     const beforeEditor = await page.evaluate(() => ({
-      settings: !!document.querySelector('.modal.settings'),
+      settings: !document.getElementById('settingsPage').classList.contains('hidden'),
       scrim: !document.getElementById('scrim').classList.contains('hidden'),
       sendDisabled: document.getElementById('send').disabled,
       busy: document.getElementById('composer').classList.contains('busy'),
@@ -803,7 +881,7 @@ const check = (name, ok, detail) => {
     });
     check('an editor dialog hosts a textarea', !!editor && editor.has && editor.sent, JSON.stringify(editor));
     await page.waitForFunction(
-      () => !document.getElementById('composer').classList.contains('busy'),
+      () => document.querySelectorAll('.queue-chip').length === 0 && !document.getElementById('composer').classList.contains('busy'),
       { timeout: 15000 },
     ).catch(() => {});
     const editorSettled = await page.evaluate(() => ({
@@ -1066,8 +1144,17 @@ const check = (name, ok, detail) => {
       pngSrc.split(',')[1] === pngB64, pngSrc.slice(0, 40));
     const accept = await page.evaluate(() => document.getElementById('fileInput').accept);
     check('the file picker accepts archives', accept === '', accept);
-
+    await page.waitForFunction(() => !!document.querySelector('.attachment.image img')?.dataset.path, null, { timeout: 8000 }).catch(() => {});
+    const uploadedCachePath = await page.evaluate(
+      () => document.querySelector('.attachment.image img')?.dataset.path || '',
+    );
     await page.evaluate(() => document.querySelector('.attachment.image .attachment-remove')?.click());
+    let cacheRemoved = false;
+    for (let i = 0; i < 50; i += 1) {
+      if (uploadedCachePath && !fs.existsSync(uploadedCachePath)) { cacheRemoved = true; break; }
+      await page.waitForTimeout(100);
+    }
+    check('removing an uploaded attachment clears its cache file', cacheRemoved, uploadedCachePath);
     await page.fill('#input', 'inspect the attachments');
     await page.click('#send');
     const echoedPaths = await page.waitForFunction(
@@ -1079,6 +1166,22 @@ const check = (name, ok, detail) => {
       { timeout: 20000 },
     ).then(() => true).catch(() => false);
     check('the prompt carries both local paths to omp', echoedPaths);
+    const userCopy = await page.evaluate(async () => {
+      const rows = [...document.querySelectorAll('.msg.user')];
+      const row = rows[rows.length - 1];
+      const button = row?.querySelector('.user-actions .msg-action');
+      if (!button) return { found: false };
+      button.click();
+      await new Promise((r) => setTimeout(r, 200));
+      return {
+        found: true,
+        text: await navigator.clipboard.readText().catch(() => ''),
+        hasAttachments: !!row.querySelector('.bubble-attachments'),
+      };
+    });
+    check('a user prompt copies its text without attached files',
+      userCopy.found && userCopy.hasAttachments && userCopy.text === 'inspect the attachments',
+      JSON.stringify(userCopy));
 
     fs.rmSync(attachRoot, { recursive: true, force: true });
 
@@ -1109,7 +1212,13 @@ const check = (name, ok, detail) => {
       note: document.getElementById('railUpdateNote').textContent,
     }));
     check('the rail shows update progress', sawProgress && parseInt(progressUi.bar, 10) > 0, JSON.stringify(progressUi));
-    await page.waitForTimeout(1400);
+    const updateHidden = await page.waitForFunction(
+      () => document.getElementById('updateBadge').classList.contains('hidden')
+        && document.getElementById('railUpdateBtn').classList.contains('hidden'),
+      null,
+      { timeout: 5000 },
+    ).then(() => true).catch(() => false);
+    check('the update entry disappears once the update finishes', updateHidden);
 
     await page.evaluate(() => document.getElementById('newBtn').click());
     await page.waitForTimeout(400);
@@ -1267,6 +1376,24 @@ const check = (name, ok, detail) => {
       shown: !document.getElementById('sideFiles').classList.contains('hidden'),
     }));
     check('the files tab lists the workspace', panelFiles.shown && panelFiles.n > 0, JSON.stringify(panelFiles));
+    await page.evaluate(() => {
+      const el = [...document.querySelectorAll('#fileList .file-entry')].find((e) => e.textContent === 'a.txt');
+      el?.click();
+    });
+    await page.waitForFunction(
+      () => !document.getElementById('fileView').classList.contains('hidden')
+        && /one/.test(document.getElementById('fileView').textContent || ''),
+      null,
+      { timeout: 8000 },
+    ).catch(() => {});
+    const filePreview = await page.evaluate(() => ({
+      bar: !document.getElementById('fileBar').classList.contains('hidden'),
+      name: document.getElementById('fileName')?.textContent || '',
+      text: document.getElementById('fileView')?.textContent || '',
+    }));
+    check('clicking a file previews its contents',
+      filePreview.bar && filePreview.name === 'a.txt' && /one/.test(filePreview.text),
+      JSON.stringify(filePreview));
     await page.click('.side-tab[data-side="diff"]');
     await page.waitForTimeout(600);
     const panelDiff = await page.evaluate(() => ({
@@ -1532,22 +1659,124 @@ const check = (name, ok, detail) => {
     await page.waitForTimeout(200);
     await page.fill('.cmd-input', 'settings');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(300);
+    const settingsPage = await page.evaluate(() => ({
+      open: !document.getElementById('settingsPage').classList.contains('hidden'),
+      modal: !!document.querySelector('.modal.settings'),
+      back: !!document.getElementById('settingsBack'),
+      head: document.getElementById('settingsTitle')?.textContent || '',
+    }));
+    check('settings opens as a full page with a back button',
+      settingsPage.open && !settingsPage.modal && settingsPage.back && settingsPage.head,
+      JSON.stringify(settingsPage));
+    await page.selectOption('#setSteering', 'all');
+    await page.waitForTimeout(200);
+    await page.click('[data-settings-tab="appearance"]');
+    const previewBefore = await page.evaluate(() => {
+      const shell = document.getElementById('previewShell');
+      return {
+        exists: !!shell,
+        label: document.getElementById('previewSizeLabel')?.textContent || '',
+        rail: shell?.style.getPropertyValue('--pv-rail') || '',
+      };
+    });
+    check('appearance settings include a live preview',
+      previewBefore.exists && /%/.test(previewBefore.label) && !!previewBefore.rail,
+      JSON.stringify(previewBefore));
+    await page.evaluate(() => {
+      const font = document.getElementById('setFont');
+      font.value = '1.2';
+      font.dispatchEvent(new Event('input', { bubbles: true }));
+      const rail = document.getElementById('setRail');
+      rail.value = '340';
+      rail.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.uncheck('#setShowRail');
+    const previewAfter = await page.evaluate(() => {
+      const shell = document.getElementById('previewShell');
+      return {
+        label: document.getElementById('previewSizeLabel')?.textContent || '',
+        rail: shell?.style.getPropertyValue('--pv-rail') || '',
+        noRail: !!shell?.classList.contains('no-rail'),
+      };
+    });
+    check('the appearance preview reflects font, rail width and visibility',
+      /120%/.test(previewAfter.label) && previewAfter.rail !== previewBefore.rail && previewAfter.noRail,
+      JSON.stringify({ previewBefore, previewAfter }));
+    await page.click('#setReset');
+    await page.waitForTimeout(200);
     await page.click('[data-settings-tab="models"]');
     await page.waitForFunction(() => document.querySelectorAll('#providerList .settings-item').length > 0, null, { timeout: 8000 }).catch(() => {});
     const providerRows = await page.evaluate(() => document.querySelectorAll('#providerList .settings-item').length);
     check('settings lists providers and their models', providerRows > 0, JSON.stringify({ providerRows }));
     await page.click('[data-settings-tab="integrations"]');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(
+      () => /demo-mcp/.test(document.getElementById('mcpList')?.textContent || '')
+        && /demo-skill/.test(document.getElementById('skillList')?.textContent || ''),
+      null,
+      { timeout: 8000 },
+    ).catch(() => {});
     const integrations = await page.evaluate(() => ({
       mcp: document.getElementById('mcpList')?.textContent || '',
       skills: document.getElementById('skillList')?.textContent || '',
+      skillCount: document.getElementById('skillCount')?.textContent || '',
+      copyPaths: document.querySelectorAll('#skillList [data-copy-path]').length,
+      hasSkillPath: /SKILL\.md/.test(document.getElementById('skillList')?.textContent || ''),
     }));
     check('settings lists MCP servers and skills',
       integrations.mcp.includes('demo-mcp') && integrations.skills.includes('demo-skill'),
-      JSON.stringify(integrations).slice(0, 200));
+      JSON.stringify(integrations).slice(0, 240));
+    check('MCP servers show endpoint and env details',
+      /demo-mcp/.test(integrations.mcp) && /--x/.test(integrations.mcp) && /env vars|biến môi trường/.test(integrations.mcp),
+      integrations.mcp);
+    check('skill cards show folded description, metadata, path and copy buttons',
+      /A skill used by the e2e run\./.test(integrations.skills)
+        && /MIT/.test(integrations.skills)
+        && /Read, Write/.test(integrations.skills)
+        && /SKILL\.md/.test(integrations.skills)
+        && integrations.copyPaths === 2
+        && integrations.skillCount === '2/2',
+      JSON.stringify(integrations).slice(0, 400));
+    await page.fill('#skillSearch', 'other');
+    await page.waitForFunction(
+      () => /other-skill/.test(document.getElementById('skillList')?.textContent || '')
+        && !/demo-skill/.test(document.getElementById('skillList')?.textContent || ''),
+      null,
+      { timeout: 5000 },
+    ).catch(() => {});
+    const filteredSkills = await page.evaluate(() => ({
+      text: document.getElementById('skillList')?.textContent || '',
+      count: document.getElementById('skillCount')?.textContent || '',
+    }));
+    check('skill search filters the installed skills', /other-skill/.test(filteredSkills.text)
+      && filteredSkills.count === '1/2', JSON.stringify(filteredSkills));
+    await page.fill('#skillSearch', '');
+    await page.click('[data-settings-tab="commands"]');
+    await page.waitForSelector('#settingsCommands .settings-command', { timeout: 5000 }).catch(() => {});
+    const actionRows = await page.evaluate(() => ({
+      text: document.getElementById('settingsCommands')?.textContent || '',
+      n: document.querySelectorAll('#settingsCommands .settings-command').length,
+    }));
+    check('Actions lists interface controls for hidden commands',
+      actionRows.n > 0
+        && /Interface controls|Điều khiển giao diện/.test(actionRows.text)
+        && /\/goal/.test(actionRows.text)
+        && /\/switch/.test(actionRows.text)
+        && /\/compact/.test(actionRows.text)
+        && /\/rename/.test(actionRows.text)
+        && /\/update/.test(actionRows.text),
+      JSON.stringify(actionRows).slice(0, 300));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
+    const closedByEsc = await page.evaluate(() => document.getElementById('settingsPage').classList.contains('hidden'));
+    check('Esc closes the settings page', closedByEsc);
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', altKey: true, bubbles: true })));
+    await page.waitForSelector('#setSteering', { state: 'attached' }).catch(() => {});
+    const persistedMode = await page.evaluate(() => document.getElementById('setSteering')?.value || '');
+    check('the queue behavior control persists through state', persistedMode === 'all', persistedMode);
+    await page.click('#settingsBack');
+    const closedByBack = await page.evaluate(() => document.getElementById('settingsPage').classList.contains('hidden'));
+    check('the Back button returns to the chat', closedByBack);
 
     // Everything that is not prose is a surface you can copy; links stay links.
     await page.click('#newBtn');
@@ -1567,6 +1796,27 @@ const check = (name, ok, detail) => {
     check('tables, code and paths are copyable surfaces',
       rich.tables > 0 && rich.codeHeads > 0 && rich.paths >= 1 && rich.inline >= 2,
       JSON.stringify(rich));
+    const tableCopy = await page.evaluate(async () => {
+      const btn = document.querySelector('.md-card .md-card-copy');
+      if (!btn) return null;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 300));
+      let html = '';
+      let plain = '';
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
+          if (item.types.includes('text/plain')) plain = await (await item.getType('text/plain')).text();
+        }
+      } catch {
+        try { plain = await navigator.clipboard.readText(); } catch {}
+      }
+      return { html: html.slice(0, 160), plain: plain.slice(0, 160) };
+    });
+    check('copying a table writes table HTML and TSV text',
+      !!tableCopy && /<table/i.test(tableCopy.html) && /\t/.test(tableCopy.plain),
+      JSON.stringify(tableCopy));
     check('links stay links and open a new tab', rich.linkBlank === '_blank', JSON.stringify(rich));
     check('a slash inside prose is not chipped as a path', rich.proseChip === false, JSON.stringify(rich));
     const pathCopied = await page.evaluate(async () => {
@@ -1727,8 +1977,190 @@ const check = (name, ok, detail) => {
     check('a palette command runs and closes it', !ran.overlay && ran.filesShown, JSON.stringify(ran));
     await page.click('.side-tab[data-side="session"]');
 
+    // Upload cache cleanup on chat deletion, plus goal controls through the UI.
+    await page.click('#newBtn');
+    await page.waitForSelector('#input', { timeout: 8000 });
+    await page.waitForTimeout(400);
+    await page.fill('#input', 'delete cache check');
+    await page.setInputFiles('#fileInput', UPLOAD_PNG);
+    await page.waitForFunction(() => !!document.querySelector('.attachment.image img')?.dataset.path, null, { timeout: 8000 }).catch(() => {});
+    const deleteCachePath = await page.evaluate(() => document.querySelector('.attachment.image img')?.dataset.path || '');
+    check('an uploaded image lands in the cache', !!deleteCachePath && fs.existsSync(deleteCachePath), deleteCachePath);
+    await page.click('#send');
+    await page.waitForFunction(() => [...document.querySelectorAll('.md')].some((m) => m.textContent.includes('Fake response')), null, { timeout: 20000 }).catch(() => {});
+    await page.waitForFunction(() => [...document.querySelectorAll('.session')].some((r) => /delete cache check/.test(r.textContent)), null, { timeout: 8000 }).catch(() => {});
+    await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.session')].find((r) => /delete cache check/.test(r.textContent));
+      row?.querySelector('.session-more')?.click();
+    });
+    await page.waitForSelector('#menuRoot .menu-item', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      const items = [...document.querySelectorAll('#menuRoot .menu-item')];
+      (items.find((x) => x.classList.contains('danger')) || items[items.length - 1])?.click();
+    });
+    await page.waitForSelector('#trashOk', { timeout: 5000 }).catch(() => {});
+    await page.click('#trashOk').catch(() => {});
+    let deleteCacheGone = false;
+    for (let i = 0; i < 60; i += 1) {
+      if (deleteCachePath && !fs.existsSync(deleteCachePath)) { deleteCacheGone = true; break; }
+      await page.waitForTimeout(100);
+    }
+    check('deleting a chat clears its upload cache', deleteCacheGone, deleteCachePath);
+    const deleteRowGone = await page.waitForFunction(
+      () => ![...document.querySelectorAll('.session')].some((r) => /delete cache check/.test(r.textContent)),
+      null,
+      { timeout: 8000 },
+    ).then(() => true).catch(() => false);
+    check('deleting a chat removes its rail row', deleteRowGone);
+
+    await page.click('#newBtn');
+    await page.waitForSelector('#input', { timeout: 8000 });
+    await page.waitForTimeout(500);
+    await page.click('#plusBtn');
+    await page.waitForSelector('#menuRoot .menu-item', { timeout: 5000 }).catch(() => {});
+    const quickMenu = await page.evaluate(() => [...document.querySelectorAll('#menuRoot .menu-item')].map((x) => x.textContent.trim()));
+    const menuFits = await page.evaluate(() => {
+      const menu = document.querySelector('#menuRoot .menu')?.getBoundingClientRect();
+      const plus = document.getElementById('plusBtn')?.getBoundingClientRect();
+      return !!menu && !!plus && menu.top >= 0 && menu.bottom <= innerHeight && menu.bottom <= plus.top + 1;
+    });
+    check('the plus menu opens upward and fits above the composer', menuFits, JSON.stringify(quickMenu));
+    check('the plus menu lists quick chat actions',
+      quickMenu.some((x) => /Goal|Mục tiêu/.test(x))
+        && quickMenu.some((x) => /Compact|Nén/.test(x))
+        && quickMenu.some((x) => /Retry|Thử lại/.test(x))
+        && quickMenu.some((x) => /Clear context|Xoá ngữ cảnh/.test(x))
+        && quickMenu.some((x) => /All actions|Tất cả hành động/.test(x)),
+      JSON.stringify(quickMenu));
+    await page.evaluate(() => {
+      const item = [...document.querySelectorAll('#menuRoot .menu-item')].find((x) => /Goal|Mục tiêu/.test(x.textContent));
+      item?.click();
+    });
+    const goalModeUi = await page.waitForFunction(
+      () => !document.getElementById('goalModeChip')?.classList.contains('hidden')
+        && document.getElementById('plusBtn')?.classList.contains('hidden')
+        && /goal|mục tiêu/i.test(document.getElementById('input')?.placeholder || ''),
+      null,
+      { timeout: 5000 },
+    ).then(() => true).catch(() => false);
+    check('Goal quick action arms inline goal mode in the composer', goalModeUi);
+    await page.fill('#input', 'ship the audit');
+    await page.keyboard.press('Enter');
+    const goalShown = await page.waitForFunction(
+      () => !document.getElementById('goalBar')?.classList.contains('hidden')
+        && /ship the audit/.test(document.getElementById('goalObjective')?.textContent || ''),
+      null,
+      { timeout: 8000 },
+    ).then(() => true).catch(() => false);
+    check('typing the goal in the composer starts it', goalShown);
+    await page.click('#goalManage');
+    await page.waitForSelector('#goalDrop', { timeout: 5000 }).catch(() => {});
+    await page.click('#goalDrop').catch(() => {});
+    const goalDropped = await page.waitForFunction(
+      () => document.getElementById('goalBar')?.classList.contains('hidden'),
+      null,
+      { timeout: 8000 },
+    ).then(() => true).catch(() => false);
+    check('dropping a goal clears the goal bar', goalDropped);
+    const goalMsgs = await page.evaluate(() => document.querySelectorAll('.msg.goal').length);
+    check('goal events appear as transcript messages', goalMsgs >= 2, goalMsgs);
+    const plusRestored = await page.evaluate(() => !document.getElementById('plusBtn').classList.contains('hidden')
+      && document.getElementById('goalModeChip').classList.contains('hidden')
+      && document.getElementById('goalComposeBar').classList.contains('hidden'));
+    check('goal mode clears from the composer after creating the goal', plusRestored);
+    await page.click('#plusBtn');
+    await page.waitForSelector('#menuRoot .menu-item', { timeout: 5000 }).catch(() => {});
+    await page.evaluate(() => {
+      const item = [...document.querySelectorAll('#menuRoot .menu-item')].find((x) => /Manage goal|Quản lý mục tiêu|^Goal$|^Mục tiêu$/.test(x.textContent.trim()));
+      item?.click();
+    });
+    await page.waitForFunction(
+      () => !document.getElementById('goalModeChip')?.classList.contains('hidden'),
+      null,
+      { timeout: 5000 },
+    ).catch(() => {});
+    await page.click('#goalModeCancel');
+    const goalCancelled = await page.waitForFunction(
+      () => !document.getElementById('plusBtn')?.classList.contains('hidden')
+        && document.getElementById('goalModeChip')?.classList.contains('hidden')
+        && document.getElementById('goalComposeBar')?.classList.contains('hidden'),
+      null,
+      { timeout: 5000 },
+    ).then(() => true).catch(() => false);
+    check('cancelling goal mode restores the plus button', goalCancelled);
+
+    // A chat that has not reported a session path yet still has a per-tab queue
+    // key and a live descriptor: queueing there must survive reload too.
+    const NO_PATH = path.join(SESSION_DIR, '.no-session-file');
+    fs.writeFileSync(NO_PATH, '1');
+    const unsavedCtx = await browser.newContext();
+    const unsavedPage = await unsavedCtx.newPage();
+    const unsavedErrors = [];
+    unsavedPage.on('pageerror', (e) => unsavedErrors.push(e.message));
+    await unsavedPage.goto(url);
+    await unsavedPage.waitForSelector('#input', { timeout: 15000 });
+    await unsavedPage.waitForTimeout(600);
+    await unsavedPage.fill('#input', 'long many tools please');
+    await unsavedPage.click('#send');
+    await unsavedPage.waitForTimeout(1200);
+    for (const label of ['unsaved-a', 'unsaved-b']) {
+      await unsavedPage.fill('#input', label);
+      await unsavedPage.click('#send');
+      await unsavedPage.waitForTimeout(250);
+    }
+    const unsavedQueued = await unsavedPage.evaluate(() => {
+      const q = JSON.parse(sessionStorage.getItem('omp-web-queue-v1') || '{}');
+      const live = JSON.parse(sessionStorage.getItem('omp-web-live-tabs-v1') || '[]');
+      return { keys: Object.keys(q), live: live.map((d) => ({ key: d.key, active: d.active })) };
+    });
+    const unsavedKey = unsavedQueued.keys.find((k) => !k.startsWith('/'));
+    check('unsaved chat queue is stored under its tab key',
+      !!unsavedKey && unsavedQueued.live.some((d) => d.active && d.key === unsavedKey),
+      JSON.stringify(unsavedQueued));
+    await unsavedPage.reload();
+    await unsavedPage.waitForSelector('#input', { timeout: 15000 });
+    const unsavedRestored = await unsavedPage.waitForFunction(
+      () => document.querySelectorAll('.queue-chip').length === 2,
+      { timeout: 4000 },
+    ).then(() => true).catch(() => false);
+    check('unsaved queued prompts survive a reload', unsavedRestored);
+    const unsavedRan = await unsavedPage.waitForFunction(
+      () => [...document.querySelectorAll('.msg.user .bubble')].some((b) => /unsaved-a/.test(b.textContent)),
+      { timeout: 30000 },
+    ).then(() => true).catch(() => false);
+    check('unsaved queued prompt runs after the replayed turn', unsavedRan);
+    check('no page errors on the unsaved queue reload', unsavedErrors.length === 0, unsavedErrors.join('; '));
+    await unsavedCtx.close();
+
+    // Restoring an unsaved queue with no parked child must not be wiped by the
+    // fresh session_started reset; the ready event drains it instead.
+    const seedCtx = await browser.newContext();
+    const seedPage = await seedCtx.newPage();
+    await seedPage.addInitScript(() => {
+      try {
+        sessionStorage.setItem('omp-web-live-tabs-v1', JSON.stringify([{
+          key: 'u-seed', cwd: '/tmp', title: '', serverId: null, active: true, flags: [], draft: '',
+        }]));
+        sessionStorage.setItem('omp-web-queue-v1', JSON.stringify({
+          'u-seed': [{ id: 'q-seed', text: 'seeded-unsaved', attachments: [] }],
+        }));
+      } catch {}
+    });
+    await seedPage.goto(url);
+    await seedPage.waitForSelector('#input', { timeout: 15000 });
+    const seededRan = await seedPage.waitForFunction(
+      () => [...document.querySelectorAll('.msg.user .bubble')].some((b) => /seeded-unsaved/.test(b.textContent)),
+      { timeout: 15000 },
+    ).then(() => true).catch(() => false);
+    check('a fresh session does not clear or strand a restored queue', seededRan);
+    await seedCtx.close();
+    fs.rmSync(NO_PATH, { force: true });
+
   } finally {
+    fs.rmSync(path.join(SESSION_DIR, '.no-session-file'), { force: true });
     fs.rmSync(LOCAL_IMG, { force: true });
+    fs.rmSync(UPLOAD_PNG, { force: true });
+    fs.rmSync(HOME_DIR, { recursive: true, force: true });
     fs.rmSync(AGENT_DIR, { recursive: true, force: true });
     fs.rmSync(PROJECT_DIR, { recursive: true, force: true });
     await browser.close();
