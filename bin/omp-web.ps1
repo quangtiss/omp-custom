@@ -1,7 +1,7 @@
-# Quản lý instance omp-web trên Windows (tương đương bin/omp-web trên Unix).
-#   omp-web                 start instance mặc định rồi mở browser
+# Manage omp-web instances on Windows (equivalent to bin/omp-web on Unix).
+#   omp-web                 start the default instance and open it
 #   omp-web start [--port N] [--cwd DIR] [--no-open]
-#   omp-web new             instance mới ở port trống kế tiếp
+#   omp-web new             start another instance on the next free port
 #   omp-web open [PORT]
 #   omp-web status
 #   omp-web stop [PORT|all]
@@ -40,7 +40,7 @@ function Find-Bin {
     foreach ($c in $candidates) {
         if ($c -and (Test-Path $c)) { return $c }
     }
-    throw "Không thấy $exe. Chạy install.ps1/install.sh hoặc đặt OMP_WEB_BIN."
+    throw "Cannot find $exe. Run install.ps1/install.sh or set OMP_WEB_BIN."
 }
 
 function State-File([int]$Port) { Join-Path $StateDir "$Port.state" }
@@ -102,7 +102,7 @@ function Start-Instance([int]$Port, [string]$Cwd, [bool]$DoOpen) {
         Remove-Item -Force (State-File $Port) -ErrorAction SilentlyContinue
     }
     if (-not (Test-PortFree $Port)) {
-        throw "Port $Port đang được dùng bởi process khác. Dùng: omp-web new"
+        throw "Port $Port is already in use. Try: omp-web new"
     }
     $bin = Find-Bin
     if (-not $Cwd -or -not (Test-Path $Cwd)) { $Cwd = $HOME }
@@ -115,7 +115,7 @@ function Start-Instance([int]$Port, [string]$Cwd, [bool]$DoOpen) {
     $url = Wait-Url $Port
     if (-not $url) {
         try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
-        throw "omp-web không khởi động được; xem log: $log"
+        throw "omp-web failed to start; see log: $log"
     }
     @(
         "pid=$($p.Id)",
@@ -130,7 +130,7 @@ function Start-Instance([int]$Port, [string]$Cwd, [bool]$DoOpen) {
 
 function Stop-Instance([int]$Port) {
     $s = Read-State $Port
-    if (-not $s) { throw "Không có state cho omp-web port $Port." }
+    if (-not $s) { throw "No omp-web state for port $Port." }
     if (Test-Alive $s) {
         if (Get-Command taskkill -ErrorAction SilentlyContinue) {
             & taskkill /PID $s["pid"] /T /F 2>$null | Out-Null
@@ -160,7 +160,7 @@ switch ($cmd) {
                 "--port" { $port = [int]$rest[++$i] }
                 "--cwd" { $cwd = $rest[++$i] }
                 "--no-open" { $open = $false }
-                default { throw "Tham số không hợp lệ: $($rest[$i])" }
+                default { throw "Invalid option: $($rest[$i])" }
             }
         }
         Start-Instance $port $cwd $open
@@ -169,7 +169,7 @@ switch ($cmd) {
     "open" {
         $port = if ($rest.Count -gt 0) { [int]$rest[0] } else { $DefaultPort }
         $s = Read-State $port
-        if (-not $s) { throw "Không thấy omp-web port $port." }
+        if (-not $s) { throw "No omp-web instance on port $port." }
         Open-Url $s["url"]
     }
     "status" {
@@ -185,7 +185,7 @@ switch ($cmd) {
                 Remove-Item -Force $f.FullName -ErrorAction SilentlyContinue
             }
         }
-        if (-not $any) { Write-Host "Không có omp-web instance nào đang chạy." }
+        if (-not $any) { Write-Host "No running omp-web instances." }
     }
     "stop" {
         $target = if ($rest.Count -gt 0) { $rest[0] } else { "$DefaultPort" }
@@ -207,11 +207,11 @@ switch ($cmd) {
     "logs" {
         $port = if ($rest.Count -gt 0) { [int]$rest[0] } else { $DefaultPort }
         $log = Log-File $port
-        if (-not (Test-Path $log)) { throw "Chưa có log cho port $port." }
+        if (-not (Test-Path $log)) { throw "No log for port $port yet." }
         Get-Content $log -Tail 100
     }
     "help" {
         Write-Host "Usage: omp-web [start|new|open|status|stop|restart|logs|help]"
     }
-    default { throw "Lệnh không hợp lệ: $cmd. Dùng: omp-web help" }
+    default { throw "Unknown command: $cmd. Use: omp-web help" }
 }

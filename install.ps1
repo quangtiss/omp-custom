@@ -60,7 +60,7 @@ function Add-UserPath([string]$Dir) {
     if (-not (($userPath -split ';') -contains $Dir)) {
         $newPath = if ($userPath) { "$userPath;$Dir" } else { $Dir }
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-        Write-Host "Đã thêm vào PATH: $Dir (mở terminal mới để dùng lệnh mới)"
+        Write-Host "Added to PATH: $Dir (open a new terminal to use new commands)"
     }
     if (-not (($env:Path -split ';') -contains $Dir)) { $env:Path = "$Dir;$env:Path" }
 }

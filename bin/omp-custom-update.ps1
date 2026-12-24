@@ -1,5 +1,5 @@
-# Cập nhật toàn bộ omp-custom trên Windows trong một lệnh: install.ps1 (cấu hình,
-# extension, skill, omp-web) rồi cập nhật engine omp bằng `omp update`.
+# Update all of omp-custom on Windows in one command: install.ps1 (config,
+# extensions, skills, omp-web) then update the omp engine with `omp update`.
 $ErrorActionPreference = "Stop"
 $RepoSlug = "quangtiss/omp-custom"
 $Raw = "https://raw.githubusercontent.com/$RepoSlug/main"
@@ -28,8 +28,8 @@ foreach ($arg in $args) {
         "web" { }
         "engine" { }
         default {
-            [Console]::Error.WriteLine("Tham số không hợp lệ: $arg")
-            [Console]::Error.WriteLine("Dùng: omp-custom-update.ps1 [--check|--quiet|--no-restart]")
+            [Console]::Error.WriteLine("Invalid argument: $arg")
+            [Console]::Error.WriteLine("Usage: omp-custom-update.ps1 [--check|--quiet|--no-restart]")
             exit 2
         }
     }
@@ -83,14 +83,15 @@ function Get-WebBinary {
 }
 
 if ($Help) {
-    @"
-Dùng: omp-custom-update [--check|--quiet|--no-restart]
+    $helpText = @"
+Usage: omp-custom-update [--check|--quiet|--no-restart]
 
-  (không tham số)  cập nhật engine omp, omp-custom và omp-web trong một lệnh
-  --check          kiểm tra bản hiện tại / bản mới trên main
-  --quiet          chỉ in lỗi
-  --no-restart     không khởi động lại omp-web (Windows không có wrapper restart)
-"@ | Write-Host
+  (no args)       update omp engine, omp-custom and omp-web in one command
+  --check         compare installed version with main
+  --quiet         errors only
+  --no-restart    do not restart omp-web (the web bridge restarts itself)
+"@
+    Write-Host $helpText
     exit 0
 }
 
@@ -103,37 +104,37 @@ if ($Check) {
         $latest = ""
     }
     if ($latest) {
-        if (-not $current) { Write-Host "custom: chưa có stamp; bản mới trên main: $latest"; $status = 10 }
-        elseif (Test-Newer $latest $current) { Write-Host "custom: có bản mới $latest (đang dùng $current)"; $status = 10 }
-        else { Write-Host "custom: mới nhất ($current)" }
+        if (-not $current) { Write-Host "custom: no install stamp; latest on main: $latest"; $status = 10 }
+        elseif (Test-Newer $latest $current) { Write-Host "custom: update available $latest (installed $current)"; $status = 10 }
+        else { Write-Host "custom: up to date ($current)" }
     } else {
-        Write-Host "custom: không kiểm tra được (offline?)"
+        Write-Host "custom: check failed (offline?)"
     }
-    if (Get-WebBinary) { Write-Host "web: đã cài" }
-    else { Write-Host "web: chưa cài omp-web-server.exe"; $status = 10 }
+    if (Get-WebBinary) { Write-Host "web: installed" }
+    else { Write-Host "web: omp-web-server.exe not installed"; $status = 10 }
     try {
         $engine = (& omp --version 2>$null | Select-Object -First 1) -replace "^omp/", ""
-        Write-Host "engine: omp $engine (kiểm tra bản mới: omp update --check)"
+        Write-Host "engine: omp $engine (check updates: omp update --check)"
     } catch {
-        Write-Host "engine: chưa cài"
+        Write-Host "engine: not installed"
     }
     exit $status
 }
 
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
 try {
-    Write-Say "Đang cập nhật omp-custom + omp-web…"
+    Write-Say "Updating omp-custom + omp-web..."
     $installText = (Invoke-WebRequest -UseBasicParsing $InstallScriptUrl).Content
     if ($installText -is [byte[]]) { $installText = [Text.Encoding]::UTF8.GetString($installText) }
     Invoke-Expression $installText
 
-    Write-Say "Đang cập nhật engine omp…"
+    Write-Say "Updating omp engine..."
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
     if (-not (Get-Command omp -ErrorAction SilentlyContinue)) {
-        throw "Không thấy lệnh omp sau khi cài đặt."
+        throw "omp command not found after install."
     }
     if ($Quiet) { & omp update | Out-Null } else { & omp update }
-    if ($LASTEXITCODE -ne 0) { throw "omp update thất bại (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "omp update failed (exit $LASTEXITCODE)." }
 
     if (-not $NoRestart) {
         $webManager = Join-Path $PSScriptRoot "omp-web.ps1"
@@ -151,16 +152,16 @@ try {
                     }
                     Remove-Item -Force $busyFile -ErrorAction SilentlyContinue
                 }
-                Write-Say "Đang khởi động lại omp-web port $port…"
-                try { & powershell -NoProfile -ExecutionPolicy Bypass -File $webManager restart $port | Out-Null } catch { Write-Warning "Không khởi động lại được omp-web port ${port}: $_" }
+                Write-Say "Restarting omp-web on port $port..."
+                try { & powershell -NoProfile -ExecutionPolicy Bypass -File $webManager restart $port | Out-Null } catch { Write-Warning "Could not restart omp-web port ${port}: $_" }
             }
             if ($busySkipped -gt 0) {
-                [Console]::Error.WriteLine("Có $busySkipped phiên omp đang chạy — bỏ qua restart để không dừng lượt đang chạy. Chạy 'omp-web restart' khi xong.")
+                [Console]::Error.WriteLine("$busySkipped omp session(s) still running; skipped restart to keep them alive. Run 'omp-web restart' when done.")
             }
         }
     }
-    Write-Say "Đã cập nhật omp engine, omp-custom và omp-web."
+    Write-Say "Updated omp engine, omp-custom and omp-web."
 } catch {
-    [Console]::Error.WriteLine("Cập nhật thất bại: $_")
+    [Console]::Error.WriteLine("Update failed: $_")
     exit 1
 }
