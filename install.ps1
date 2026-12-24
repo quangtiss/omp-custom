@@ -42,8 +42,19 @@ function Get-RepoDir {
     return $repo.FullName
 }
 
+function Get-FileSha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "")
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
 function Install-File([string]$Source, [string]$Dest, [string]$Rel) {
-    if ((Test-Path $Dest) -and ((Get-FileHash $Dest).Hash -ne (Get-FileHash $Source).Hash)) {
+    if ((Test-Path $Dest) -and ((Get-FileSha256 $Dest) -ne (Get-FileSha256 $Source))) {
         $backupPath = Join-Path $BackupDir $Rel
         New-Item -ItemType Directory -Force -Path (Split-Path $backupPath) | Out-Null
         Copy-Item -Force $Dest $backupPath
