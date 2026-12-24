@@ -28,29 +28,30 @@ cd omp-custom
 ./install.sh          # Windows: .\install.ps1
 ```
 
-Script tự cài omp từ nguồn chính thức (`https://omp.sh/install` hoặc `install.ps1`) nếu máy chưa có, rồi chép cấu hình, extension, skill vào `${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}`. File cũ được sao lưu vào `<agent-dir>/backups/<timestamp>/` trước khi ghi đè.
+Một lệnh cài **trọn bộ**: script tự cài omp từ nguồn chính thức (`https://omp.sh/install` hoặc `install.ps1`) nếu máy chưa có, chép cấu hình/extension/skill vào `${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}`, và cài **omp-web** (`~/.local/bin/omp-web-server` + lệnh `omp-web`) luôn — không cần cài riêng hay có Rust/cargo. File cũ được sao lưu vào `<agent-dir>/backups/<timestamp>/` trước khi ghi đè.
 
 ### Yêu cầu theo hệ điều hành
 
 | Hệ điều hành | Script | Cần có sẵn |
 |---|---|---|
-| macOS | `install.sh` | `curl` hoặc `wget`, `tar` (có sẵn) |
-| Linux | `install.sh` | `curl` hoặc `wget`, `tar`; Alpine: `apk add libstdc++ libgcc` (binary omp cần) |
+| macOS | `install.sh` | `curl` hoặc `wget`, `tar` (có sẵn); không cần Rust/cargo |
+| Linux | `install.sh` | `curl` hoặc `wget`, `tar`; Alpine: `apk add libstdc++ libgcc` (binary omp cần); không cần Rust/cargo |
 | WSL | `install.sh` | như Linux |
-| Windows | `install.ps1` (PowerShell 5.1+) | không cần gì thêm; dùng `winget` nếu có để cài `rtk` |
+| Windows | `install.ps1` (PowerShell 5.1+) | không cần Rust/cargo; dùng `winget` nếu có để cài `rtk` |
+
+Nếu máy có `cargo`, installer build `apps/omp-web` từ checkout; nếu không, nó tải binary `omp-web-server` dựng sẵn cho macOS (arm64/x64), Linux (x64/arm64) hoặc Windows (x64) từ GitHub Releases (`web-main` rolling, hoặc release `v<VERSION>`).
 
 `install.sh` từ chối chạy trong Git Bash/MSYS2/Cygwin và chỉ sang `install.ps1`. Không có đường dẫn tuyệt đối hay `~` nào trong cấu hình, nên cùng một bộ file dùng được cho cả ba hệ.
 
 ## Web UI
 
-Web UI là source trong `apps/omp-web`; installer không tự tải. Chạy:
+Web UI là source trong `apps/omp-web` và **được cài luôn trong một lệnh cài đặt** dưới dạng binary `~/.local/bin/omp-web-server` (không cần cargo trên máy đích). Chạy:
 
 ```sh
-cd apps/omp-web
-cargo run --release -- --port 8787 --cwd /Users/trustwowweb/Projects
+omp-web                 # start instance mặc định nếu chưa chạy rồi mở browser
 ```
 
-`install.sh` đặt lệnh quản lý `omp-web` vào `~/.local/bin`:
+`install.sh`/`install.ps1` đặt lệnh quản lý `omp-web` vào `~/.local/bin` (Windows: `%LOCALAPPDATA%\omp\omp-web.cmd`):
 
 ```sh
 omp-web                 # mở instance mặc định (tự start nếu chưa chạy)
@@ -70,25 +71,16 @@ Bind chỉ loopback; URL có token. Chi tiết tính năng và shortcut:
 
 Một version chung cho cả repo (`VERSION`). Mỗi lần cài, `install.sh`/`install.ps1` ghi `~/.omp/agent/.omp-custom.json` để CLI và web biết bản đang dùng.
 
-Ba tầng cập nhật, ba chủ sở hữu khác nhau — không tầng nào tự đè tầng kia:
-
-| Tầng | Là gì | Lệnh |
-| --- | --- | --- |
-| `custom` | repo này: config, extensions, skills, source web | `omp-custom-update` |
-| `web` | binary server `omp-web` build từ checkout | `omp-custom-update web` (build lại rồi restart instance đang chạy) |
-| `engine` | omp thượng nguồn | `omp update` (hoặc `omp-custom-update engine`) |
+**Một lệnh cập nhật tất cả** — không tách tầng: engine `omp`, repo này (config/extensions/skills), và binary `omp-web` (kèm restart instance đang chạy nếu rảnh):
 
 ```sh
-omp-custom-update --check   # báo cả ba tầng; exit 10 nếu có bản mới
-omp-custom-update web       # build lại omp-web, restart các instance
-omp-custom-update all       # web -> engine -> custom
+omp-custom-update          # engine omp + omp-custom + omp-web, một lệnh
+omp-custom-update --check  # kiểm tra bản hiện tại / bản mới; exit 10 nếu có bản mới
 ```
 
-- **CLI**: extension `update-check.ts` kiểm tra `VERSION` tối đa 12 giờ/lần; `/update` chạy updater custom.
-- **Web UI**: pill khi mở; modal liệt kê đúng ba dòng, mỗi dòng một nút.
+- **CLI**: extension `update-check.ts` kiểm tra `VERSION` tối đa 12 giờ/lần; `/update` chạy `omp-custom-update`.
+- **Web UI**: một nút **Cập nhật** duy nhất (pill khi có bản mới); chạy cùng lệnh trên, báo tiến trình và tự restart instance khi không có lượt đang chạy. Nếu có phiên đang chạy thì báo rõ bản mới sẽ có hiệu lực sau `omp-web restart`.
 - Tắt kiểm tra: `OMP_CUSTOM_NO_UPDATE_CHECK=1`.
-
-`omp-custom-update web` coi binary là cũ khi có file trong `apps/omp-web/src` hoặc `web/` mới hơn binary; `--check` dựa vào đó.
 
 ## Sau khi cài
 
@@ -138,6 +130,9 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `skills/caveman*`, `skills/playwright-cli`, `skills/gsap-*`, `skills/design-taste-frontend`, `skills/apple-design`, 10 skill superpowers | `<agent-dir>/skills/` | Skill vendor từ upstream (bảng trên) |
 | `extensions/superpowers/` | `<agent-dir>/extensions/superpowers/` | Bootstrap superpowers chèn vào mỗi request |
 | `tools/mac/*.swift` | `~/.local/bin/{vn-type,ocr}` | Nguồn 2 CLI, `install.sh` build bằng `swiftc` |
+| `bin/omp-web` / `bin/omp-web.ps1` | `~/.local/bin/omp-web` / `%LOCALAPPDATA%\omp\omp-web.cmd` | Quản lý instance omp-web |
+| `bin/omp-custom-update` / `bin/omp-custom-update.ps1` | `~/.local/bin/omp-custom-update` / `%LOCALAPPDATA%\omp\omp-custom-update.cmd` | Cập nhật all-in-one |
+| `.github/workflows/release.yml` | — | Build prebuilt `omp-web-server` cho macOS/Linux/Windows lên Release `v*` và `web-main` |
 | `extensions/ponytail/` | `<agent-dir>/extensions/ponytail/` | Ponytail plugin + skill (bản rút gọn) |
 | `themes/dark-github-user-highlight-custom.json` | `<agent-dir>/themes/` | Theme tùy chỉnh |
 | `VERSION` | — | Version chung của repo (config + web UI) |
@@ -200,3 +195,4 @@ Mặc định là static scan (`--no-llm`). Finding có thể false positive v�
 - `config/models.yml` chỉ override tên của model đang có trong catalog; model mới thêm sau này sẽ hiện tên gốc cho tới khi bổ sung override.
 - `extensions/herdr-omp-agent-state.ts` chỉ hoạt động khi chạy trong herdr; không dùng herdr thì bỏ qua được.
 - `install.sh` chỉ dùng POSIX sh + lệnh chuẩn (không cần bash/zsh/brew); `models.yml` chỉ override tên hiển thị nên không phụ thuộc OS.
+- `install.sh`/`install.ps1` không yêu cầu cargo: ưu tiên build source nếu máy có Rust, còn lại tải prebuilt `omp-web-server` từ GitHub Releases.

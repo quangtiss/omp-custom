@@ -27,19 +27,23 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
   - macOS/Linux/WSL: `curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh`
   - Windows: `irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex`
 - `install.sh`/`install.ps1` phải idempotent: cài omp nếu thiếu, sao lưu file cũ, copy
-  config/extension/skill, cài `omp-custom-update`, ghi version stamp. Installer **không**
-  tải app desktop; web UI chạy từ source trong `apps/omp-web`.
-- Cập nhật chỉ bằng **một lệnh hoặc một cú bấm**, nhưng tách theo tầng vì mỗi
-  tầng có chủ sở hữu và lịch phát hành riêng — đừng gộp thành một nút duy nhất:
-  - `omp-custom-update` — config/extension/skill của repo này.
-  - `omp-custom-update web` — build lại binary `omp-web` rồi restart instance.
-  - `omp-custom-update engine` (hoặc `omp update`) — engine omp thượng nguồn.
-  - `omp-custom-update --check` liệt kê cả ba; `omp-custom-update all` chạy web →
-    engine → custom.
-  - Pill cập nhật trong web hiện đúng ba dòng, mỗi dòng một nút.
-  - `/update` trong omp vẫn là lệnh custom (giữ tương thích cũ).
+  config/extension/skill, **cài luôn binary `omp-web-server` + wrapper `omp-web`** (không
+  cần cargo trên máy đích: dùng prebuilt release khi thiếu Rust, build source khi có),
+  cài `omp-custom-update`, ghi version stamp. Một lệnh cài là có cả CLI và web.
+- Cập nhật chỉ bằng **một lệnh hoặc một cú bấm**, cập nhật **toàn bộ** engine omp +
+  omp-custom (config/extension/skill) + omp-web (binary, restart instance rảnh):
+  - `omp-custom-update` — không tham số, cập nhật cả ba; không tách lệnh theo tầng.
+  - `omp-custom-update --check` — chỉ báo trạng thái; `--quiet` cho web UI, `--no-restart`
+    cho server tự restart.
+  - Pill/modal cập nhật trong web có **một nút duy nhất**; `/update` trong omp chạy cùng
+    lệnh đó.
+  - Không reintroduce `omp-custom-update web|engine|custom` như đường cập nhật riêng;
+    tham số cũ chỉ được map về cùng lệnh all để tương thích.
+  - Windows: `bin/omp-custom-update.ps1` giữ cùng hành vi; `install.ps1` cài wrapper `.cmd`.
 - Một nguồn version duy nhất: `VERSION`. Mọi artifact/CLI/web đọc cùng số này.
-  Mỗi lần phát hành: tăng `VERSION`, tag `vX.Y.Z`.
+  Mỗi lần phát hành: tăng `VERSION`, tag `vX.Y.Z`; CI `.github/workflows/release.yml`
+  build prebuilt `omp-web-server` cho macOS/Linux/Windows lên Release `v*` + rolling
+  `web-main`.
 
 ## Thông báo cập nhật là bắt buộc
 
@@ -57,7 +61,9 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 | `config/` | config omp dùng chung |
 | `extensions/`, `skills/`, `themes/` | phần mở rộng cho CLI (web hưởng lợi qua omp) |
 | `apps/omp-web/` | web UI: bridge Rust + HTML/CSS/JS, chạy trong browser |
-| `bin/omp-custom-update` | lệnh cập nhật dùng chung |
+| `bin/omp-custom-update` | lệnh cập nhật all-in-one (Unix); `.ps1` cho Windows |
+| `bin/omp-web`, `bin/omp-web.ps1` | quản lý instance web; `omp-web-server` do installer cài |
+| `.github/workflows/release.yml` | build prebuilt `omp-web-server` cho các nền tảng |
 | `VERSION` | version duy nhất của repo |
 
 ## Không bao giờ đưa dữ liệu nhạy cảm lên repo
@@ -80,7 +86,9 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
 2. Không commit `target/`, `dist/`, `.DS_Store`, `__pycache__/`.
 3. Thay đổi CLI mà web cần hiển thị → cập nhật cả hai, giữ parity.
 4. Đụng tới update/install phải sửa đồng thời: `VERSION`, `install.sh`, `install.ps1`,
-   `update-check.ts`, logic update trong web, README/VERSIONS.
+   `bin/omp-custom-update*`, `.github/workflows/release.yml`, `update-check.ts`, logic
+   update trong web, README/VERSIONS. Cài/update luôn là một lệnh cho cả omp + custom +
+   web; không được tách riêng cài `omp-web` hoặc bắt người dùng cài cargo.
 5. Thêm API nền tảng mới phải có `#[cfg]` và đường build tương ứng trong CI.
 6. Kiểm tra tối thiểu: `apps/omp-web/tests/run.sh` (unit + `cargo test` + `sh -n
    install.sh` + e2e), và dry-run installer với `HOME` tạm. Đọc

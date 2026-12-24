@@ -5,12 +5,8 @@ bridges each browser tab to one `omp` child over WebSocket.
 
 ## Run
 
-```sh
-cd apps/omp-web
-cargo run --release -- --port 8787 --cwd /Users/trustwowweb/Projects
-```
-
-Or use the installed manager (also copied by the repo installer):
+The repo installer installs the prebuilt `omp-web-server` binary (no cargo needed)
+together with the manager:
 
 ```sh
 omp-web                 # start if needed, then open
@@ -81,8 +77,8 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - Tasks side panel: live background/parallel subagents from RPC
   `subagent_lifecycle`/`subagent_progress`, restored via `get_subagents` after
   reload, with Cancel per task
-- update modal lists `custom`, `web`, `engine` rows with individual Update buttons
-  plus one-click `Update all`
+- update modal has one unified Update action that updates omp engine, omp-custom
+  and omp-web together, with a single progress entry in the rail
 - assistant answers get a hover Copy action (whole reply) next to code-block copy
 - dark and light themes, remembered across reloads; light mode keeps WCAG AA contrast
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
@@ -116,20 +112,18 @@ combinations such as `Cmd T` still belong to the browser.
 
 ## Updates
 
-Three layers, each updated on its own train; they never overwrite each other:
+One command updates everything: upstream omp, omp-custom config/extensions/skills,
+and the omp-web binary (prebuilt release download when cargo is missing, source
+build when cargo exists). Running instances are restarted when no turn is active:
 
-| Layer | What it is | Command |
-| --- | --- | --- |
-| `omp-custom` | this repo: config, extensions, skills, web sources | `omp-custom-update` |
-| `web` | the `omp-web` server binary built from this checkout | `omp-custom-update web` (rebuilds, then restarts a running instance) |
-| `engine` | upstream omp itself | `omp update` |
+```sh
+omp-custom-update          # engine + omp-custom + omp-web
+omp-custom-update --check  # report installed/latest; exit 10 when an update exists
+```
 
-`omp-custom-update --check` reports all three; `omp-custom-update all` runs web,
-engine, then custom. The web pill opens the same three rows with one button each.
-
-A server build is stale when any file under `apps/omp-web/src` or `web/` is newer
-than the binary, so a source checkout is what "update web" fixes; a shipped
-binary elsewhere only changes with `omp-custom-update all`.
+The web update pill/modal uses the same run: one button, one progress entry.
+If a chat is still replying, the updater reports the busy session and leaves
+restart to the next `omp-web restart` instead of killing the turn.
 
 ## Limits
 
@@ -157,8 +151,12 @@ tab itself was ~62 MB in the migration test.
 the already-running bytes, so changing JS/CSS/HTML takes:
 
 ```sh
-cargo build --release && omp-web restart 8788
+cargo build --release
+OMP_WEB_BIN="$PWD/target/release/omp-web" omp-web restart 8788
 ```
+
+Or rebuild the installed binary from the checkout with `./install.sh` (it builds
+source when cargo exists) and restart `omp-web`.
 
 There is deliberately no disk-serving mode. It existed and cost real time:
 a half-written `app.js` was served to an open tab mid-edit and silently froze

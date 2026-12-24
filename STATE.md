@@ -2,7 +2,20 @@
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-Cập nhật: 2026-12-07.
+Cập nhật: 2026-12-24.
+
+## Cài đặt & cập nhật một lệnh (2026-12-24)
+
+- `install.sh`/`install.ps1` cài trọn bộ: omp (nếu thiếu) + config/extensions/skills +
+  `omp-web-server` + wrapper `omp-web`/`omp-custom-update`. Không yêu cầu cargo trên
+  máy đích: có cargo thì build `apps/omp-web`, không có thì tải prebuilt từ GitHub
+  Releases (`web-main` rolling hoặc `v$VERSION`) cho macOS/Linux/Windows.
+- `.github/workflows/release.yml` build prebuilt matrix `darwin-arm64`, `darwin-x64`,
+  `linux-x64` (musl), `linux-arm64`, `windows-x64` lên release `v*` và rolling `web-main`.
+- `omp-custom-update` (không tham số) cập nhật **engine omp + omp-custom + omp-web**
+  trong một lệnh rồi restart instance omp-web rảnh; web UI chỉ còn một nút cập nhật;
+  `/update` chạy cùng lệnh. Không còn đường cập nhật tách tầng.
+- `VERSION` bump `0.8.0`.
 
 ## Bối cảnh
 
@@ -62,7 +75,7 @@ At mọi thời điểm: `ls ~/.omp/skills-attic/`.
 A=~/.omp/skills-attic/<timestamp>
 cp -R "$A/omp-custom/<skill>" ~/Projects/omp-custom/skills/
 cp -R "$A/agent/<skill>"      ~/.omp/agent/skills/
-./install.sh   # hoặc chạy omp-custom-update custom
+./install.sh   # hoặc chạy omp-custom-update (cập nhật all-in-one)
 ```
 
 ## Sự cố 2026-12-07: mất transcript
@@ -768,8 +781,8 @@ Rà toàn bộ đường chết của một lượt. Chỉ có hai chỗ app t�
 Ba đường còn lại thì **không** tự phát sinh, chỉ cần biết là có:
 
 - `omp-web stop|restart` SIGTERM child (theo thiết kế). Nút **Update** trong app và
-  `omp-custom-update web` này **không restart nữa** khi còn phiên omp nào mở: chúng build
-  rồi báo "bản mới có hiệu lực ở lần khởi động lại kế tiếp". Muốn ép thì `omp-web restart`.
+  `omp-custom-update` (all-in-one) **không restart** khi còn phiên omp nào mở: chúng cập
+  nhật rồi báo "bản mới có hiệu lực ở lần khởi động lại kế tiếp". Muốn ép thì `omp-web restart`.
 - `omp update` / nâng cấp binary: process đang chạy giữ code cũ trong bộ nhớ, nên phải
   restart → cùng đường trên.
 - Máy ngủ: `power.sleepPrevention` nay = `idle` (engine tự `caffeinate -i` trong lượt).
@@ -849,8 +862,7 @@ dump payload `before_provider_request` rồi `omp toks` như bảng phía trên.
   `/local-image` (including spaced paths and `file://`), uploads cached for
   bubble/history/reveal, lightbox zoom/reveal, mid-turn timer and attachment
   rebuild after F5. Full details in commits 1748607 + 9cd8b0d.
-- Updater modal now lists `custom`, `web`, `engine` rows with individual update
-  buttons plus `Update all`; success only clears availability for the layer that
-  actually satisfies the custom-version check.
+- Updater modal now has one unified update action (engine omp + omp-custom + omp-web),
+  one progress entry in the rail, and clears availability only after a successful run.
 - Repo map and future-Pi boundary documented in `docs/ARCHITECTURE.md`.
 - VERSION bumped to 0.7.0 so the update pill notices this release.

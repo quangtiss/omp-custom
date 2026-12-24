@@ -16,7 +16,7 @@ boundary if the underlying engine moves from omp to Pi later.
 | Web UI shell | `apps/omp-web/web/index.html`, `app.css` | layout and visual states |
 | Web behaviour | `apps/omp-web/web/app.js` | DOM wiring, chat lifecycle, panels, event rendering |
 | Pure UI logic | `apps/omp-web/web/{commands,format,stream-md}.js` | testable helpers; no DOM/server dependencies |
-| Installer / updater | `install.sh`, `install.ps1`, `bin/omp-custom-update`, `bin/omp-web` | one-command setup and three update layers |
+| Installer / updater | `install.sh`, `install.ps1`, `bin/omp-custom-update` (+ `.ps1`), `bin/omp-web` (+ `.ps1`), `.github/workflows/release.yml` | one-command setup (including prebuilt `omp-web-server` without cargo) and one unified update (engine + custom + web) |
 | Version | `VERSION` | one scalar for config + web; bump on release |
 
 ## Request and state flow
@@ -91,13 +91,17 @@ browser DOM (app.js + commands.js)
   in an adapter/migration layer, not in duplicated web config.
 - Session/transcript parsing is isolated in `history_messages`/`session_*` helpers
   in `main.rs`; that is the one file to swap when the runtime changes.
-- Installer already treats `omp` as an external binary and copies only shared
-  config/extensions/skills/bin — keep it that way.
+- Installer already treats `omp` as an external binary and copies shared
+  config/extensions/skills/bin plus the `omp-web-server` binary — keep it that
+  way. Prebuilt web binaries are built by `.github/workflows/release.yml`; a
+  machine without cargo must still install/update with one command.
 
 ## Non-negotiables
 
 See `AGENTS.md` and `apps/omp-web/WEB.md`. Highlights: loopback + token, no secrets
 in repo, zero-build web assets embedded into the binary, no silent engine dialogs,
 reload preserves in-flight state, and every user-visible control must perform an
-action (no display-only UI). Update keeps three layers separate
-(`custom`, `web`, `engine`) with individual buttons plus `Update all`.
+action (no display-only UI). Install and update are each one command: install
+brings `omp` + config/extensions/skills + `omp-web-server`; `omp-custom-update`
+updates engine omp, omp-custom and omp-web together (the web UI exposes one
+unified update action, never per-layer buttons).

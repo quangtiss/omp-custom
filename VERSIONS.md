@@ -9,6 +9,7 @@
 | skillspector | 2.12.0 (uv tool, CLI only) | https://github.com/NVIDIA/SkillSpector | ngoài repo; dùng `skillspector scan <path> --no-llm` |
 | desktop-input | nội bộ, build bằng `swiftc` | — | `skills/desktop-input` + `tools/mac/*.swift` → `~/.local/bin/{vn-type,ocr}` (macOS) |
 | omp-custom-update | theo `VERSION` | nội bộ | `bin/omp-custom-update` → `~/.local/bin/omp-custom-update` |
+| omp-web-server | prebuilt theo `v$VERSION` + rolling `web-main` | build từ repo (GitHub Actions) | `~/.local/bin/omp-web-server`; cài/update một lệnh, không cần cargo |
 | caveman (4 skill) | 5.1.0, commit `c1b12c1` | https://github.com/JuliusBrussee/caveman | `skills/{caveman,ultracave,megacave,caveman-commit}` (bỏ `caveman-help`, `caveman-review`: trùng ponytail) |
 | playwright-cli | `@playwright/cli` 0.1.25 (npm) | https://github.com/microsoft/playwright | `skills/playwright-cli`; CLI do `install.sh` cài |
 | gsap (8 skill) | commit `aed9cfd` | https://github.com/greensock/gsap-skills | `skills/gsap-*` |
