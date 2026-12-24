@@ -1190,11 +1190,13 @@ const check = (name, ok, detail) => {
     await page.waitForSelector('#modalRoot [data-update-run="all"]', { timeout: 8000 });
     const updateRows = await page.evaluate(() => ({
       title: document.querySelector('#modalRoot h2')?.textContent,
-      layers: document.querySelectorAll('#modalRoot [data-update-layer]').length,
-      covers: /engine/i.test(document.querySelector('#modalRoot .update-all')?.textContent || ''),
+      buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
+      all: !!document.querySelector('#modalRoot [data-update-run="all"]'),
+      covers: /engine/i.test(document.querySelector('#modalRoot .update-all')?.textContent || '')
+        && /omp-web/i.test(document.querySelector('#modalRoot .update-all')?.textContent || ''),
     }));
     check('the update dialog is one entry covering every layer',
-      updateRows.title === 'Cập nhật' && updateRows.layers === 0 && updateRows.covers,
+      updateRows.title === 'Cập nhật' && updateRows.buttons === 1 && updateRows.all && updateRows.covers,
       JSON.stringify(updateRows));
     await page.evaluate(() => document.querySelector('#modalRoot [data-update-run="all"]').click());
     const sawProgress = await page.waitForFunction(

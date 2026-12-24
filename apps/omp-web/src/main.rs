@@ -32,7 +32,7 @@ fn state_dir() -> PathBuf {
 }
 
 // Open turns across every connection of this server, mirrored to a marker file
-// so `omp-custom-update web` can tell a running turn from an idle chat child
+// so `omp-custom-update` can tell a running turn from an idle chat child
 // (every open page holds an idle `omp --mode rpc` child, so `ps` counted them
 // all and never restarted). The marker holds the server pid; a stale one from a
 // killed server is removed at startup and ignored by the script when the pid is
@@ -3397,117 +3397,71 @@ fn check_update(tx: &UnboundedSender<Value>) {
     });
 }
 
-// One update covers every layer the page owns:
-//   web    — the omp-web binary, rebuilt from the checkout
-//   engine — upstream omp itself (`omp update`)
-//   custom — this repo's config/extensions/skills (VERSION stamp)
-// Each step reports a percentage so the rail can show how far the run is.
-fn layer_command(step: &str) -> Command {
+// One update covers everything: core omp, omp-custom config/extensions/skills
+// and the omp-web binary all come from the single updater command. The bridge
+// only owns the final decision to restart itself after the child exits.
+fn unified_update_command() -> Command {
     #[cfg(not(windows))]
-    match step {
-        "engine" => {
-            let mut c = Command::new("omp");
-            c.arg("update");
-            c
-        }
-        "web" => {
-            // The bridge restarts the server itself once no turn is running: a
-            // restart from this child would `omp-web stop` its own parent, and
-            // the stop kills every child of the server, this updater included.
-            let mut c = Command::new("omp-custom-update");
-            c.args(["web", "--quiet", "--no-restart"]);
-            c
-        }
-        _ => {
-            let mut c = Command::new("omp-custom-update");
-            c.arg("--quiet");
-            c
-        }
+    {
+        // --no-restart: this child must not stop its parent server mid-update;
+        // the bridge restarts itself after answering the page.
+        let mut c = Command::new("omp-custom-update");
+        c.args(["--quiet", "--no-restart"]);
+        c
     }
-    // Windows has no sh updater: the custom layer installs through install.ps1,
-    // and the web layer is a cargo build of the same checkout.
     #[cfg(windows)]
-    match step {
-        "engine" => {
-            let mut c = Command::new("omp");
-            c.arg("update");
-            c
-        }
-        "web" => {
-            let dir = std::env::var("OMP_WEB_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| home().join("Projects/omp-custom/apps/omp-web"));
-            let mut c = Command::new("cargo");
-            c.args(["build", "--release", "--quiet"]).current_dir(dir);
-            c
-        }
-        _ => {
-            let mut c = Command::new("powershell");
-            c.args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
-            ]);
-            c
-        }
+    {
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "$ErrorActionPreference='Stop'; $u = Join-Path $env:LOCALAPPDATA 'omp\\omp-custom-update.ps1'; if (Test-Path $u) { & $u --quiet --no-restart; exit $LASTEXITCODE }; & omp update; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+        ]);
+        c
     }
 }
 
-fn run_update(layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<Value>) {
-    let layer = layer.to_string();
+fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<Value>) {
     let tx = tx.clone();
     tokio::task::spawn_blocking(move || {
-        let steps: &[(&str, u8, u8)] = match layer.as_str() {
-            "web" => &[("web", 4, 96)],
-            "engine" => &[("engine", 4, 96)],
-            "custom" => &[("custom", 4, 96)],
-            _ => &[("web", 4, 40), ("engine", 40, 72), ("custom", 72, 98)],
-        };
+        let step = "update";
+        let _ = tx.send(json!({"type": "update_progress", "pct": 4, "step": step}));
+        let mut cmd = unified_update_command();
+        // stdout is the install log; stderr carries warnings and the truthful
+        // refusal to restart, which the page must see.
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
         let mut ok = true;
         let mut detail = String::new();
-        let mut built_web = false;
-        for (step, start, end) in steps {
-            detail.clear();
-            if *step == "web" {
-                built_web = true;
-            }
-            let _ = tx.send(json!({"type": "update_progress", "pct": start, "step": step}));
-            let mut cmd = layer_command(step);
-            // stdout is a full install log; only stderr carries warnings and the
-            // refusal to restart, which the page must see.
-            cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    if let Some(err) = child.stderr.take() {
-                        for line in BufReader::new(err).lines().map_while(Result::ok) {
-                            let line = line.trim().to_string();
-                            if line.is_empty() {
-                                continue;
-                            }
-                            detail = line.chars().take(400).collect();
-                            let _ = tx.send(json!({
-                                "type": "update_progress", "pct": start, "step": step,
-                                "line": detail.clone()
-                            }));
+        let mut pct: u8 = 4;
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(err) = child.stderr.take() {
+                    for line in BufReader::new(err).lines().map_while(Result::ok) {
+                        let line = line.trim().to_string();
+                        if line.is_empty() {
+                            continue;
                         }
-                    }
-                    if !matches!(child.wait(), Ok(s) if s.success()) {
-                        ok = false;
-                        break;
+                        detail = line.chars().take(400).collect();
+                        pct = (pct + 8).min(92);
+                        let _ = tx.send(json!({
+                            "type": "update_progress", "pct": pct, "step": step,
+                            "line": detail.clone()
+                        }));
                     }
                 }
-                Err(e) => {
+                if !matches!(child.wait(), Ok(s) if s.success()) {
                     ok = false;
-                    detail = e.to_string();
-                    break;
                 }
             }
-            let _ = tx.send(json!({"type": "update_progress", "pct": end, "step": step}));
+            Err(e) => {
+                ok = false;
+                detail = e.to_string();
+            }
         }
         let mut restart = false;
-        if ok && built_web {
+        if ok {
             if turns.any() {
                 detail = "Có phiên omp đang chạy — không khởi động lại để không dừng lượt đang chạy. Bản mới có hiệu lực ở lần khởi động lại kế tiếp: omp-web restart".into();
             } else {
@@ -3516,12 +3470,13 @@ fn run_update(layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<Va
                     restart = true;
                 }
             }
+            let _ = tx.send(json!({"type": "update_progress", "pct": 98, "step": step}));
         }
         if ok {
             let _ = tx.send(json!({"type": "update_progress", "pct": 100, "step": "done"}));
         }
         let _ = tx.send(json!({
-            "type": "update_result", "layer": layer, "ok": ok, "detail": detail, "restart": restart
+            "type": "update_result", "layer": "all", "ok": ok, "detail": detail, "restart": restart
         }));
         // Answer first, then swap the process: stop/start runs after a beat so
         // the page receives update_result and knows to reload on reconnect.

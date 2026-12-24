@@ -1781,13 +1781,8 @@
           closeModal();
           S.updating = '';
           S.updateProgress = null;
-          const layer = String(v.layer || '');
           if (v.ok) {
-            // Only custom/all satisfy the custom-version availability check; a
-            // web-only rebuild must not hide a pending custom update.
-            if (S.update && (layer === 'all' || layer === 'custom')) {
-              S.update = { ...S.update, available: false };
-            }
+            if (S.update) S.update = { ...S.update, available: false };
             if (v.restart) S.pendingReload = true;
           }
           renderUpdateEntry();
@@ -1797,9 +1792,9 @@
             // a running turn) and says so on stderr, which the bridge returns as
             // `detail`. Reporting a restart that did not happen is worse than noise.
             const detail = String(v.detail || '').trim();
-            ghost(detail || (layer === 'web' || layer === 'all'
+            ghost(detail || (v.restart
               ? T('Updated — omp-web was restarted')
-              : T('Updated — restart omp to use the new version')));
+              : T('Updated — restart omp-web and omp to use the new version')));
             // Ask again so "update available" cannot stay on screen after the update
             // it was reporting: the badge and the modal must show the new state.
             const tab = activeTab() || S.tabs[0];
@@ -6314,9 +6309,7 @@
   }
 
   const UPDATE_STEP = {
-    web: 'Updating the web UI…',
-    engine: 'Updating the omp engine…',
-    custom: 'Installing omp-custom…',
+    update: 'Updating omp, omp-custom and omp-web…',
     done: 'Update complete',
   };
 
@@ -6366,16 +6359,16 @@
     });
   }
 
-  function runUpdateLayer(layer) {
+  function runUpdateLayer() {
     const t = activeTab() || S.tabs[0];
     if (!t) { ghost(T('Connection lost')); return; }
     closeModal();
-    S.updating = layer;
-    S.updateProgress = { pct: 0, step: layer === 'all' ? 'web' : layer, line: '' };
+    S.updating = 'all';
+    S.updateProgress = { pct: 0, step: 'update', line: '' };
     renderUpdateEntry();
     renderHeader();
     ghost(T('Updating…'));
-    if (t.send({ type: 'update_run', layer }) === false) {
+    if (t.send({ type: 'update_run', layer: 'all' }) === false) {
       S.updating = '';
       S.updateProgress = null;
       renderUpdateEntry();
@@ -6384,8 +6377,8 @@
     }
   }
 
-  // Each layer has its own owner/release train: the rows update independently,
-  // while "Update all" runs web -> engine -> custom for a one-click refresh.
+  // One unified update: core omp + omp-custom (config/extensions/skills) +
+  // omp-web binary are installed and running instances are restarted together.
   function renderUpdateBody() {
     const u = S.update;
     const current = (u && u.current) || '—';
@@ -6396,18 +6389,11 @@
       : u.available
         ? T('A new version is available: {0}', { 0: `${current} → ${latest}` })
         : T('You are on the latest version ({0}).', { 0: current });
-    const row = (layer, name, value, hint) => `<div class="update-row">
-      <div class="grow"><strong>${esc(name)}</strong><div class="muted">${esc(value)}${hint ? ` · ${esc(hint)}` : ''}</div></div>
-      <button class="btn" type="button" data-update-run="${layer}" ${S.updating ? 'disabled' : ''}>${T('Update')}</button>
-    </div>`;
     return `<div class="update-all">
       <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}${latest && u?.available ? ` → ${esc(latest)}` : ''}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
       <p class="muted">${status}</p>
-      ${row('custom', T('omp-custom config'), current, T('config, extensions, skills'))}
-      ${row('web', T('omp-web UI'), T('this checkout'), T('rebuild and restart'))}
-      ${row('engine', T('omp engine'), engine, T('upstream omp update'))}
-      <button class="btn primary" type="button" data-update-run="all" ${S.updating ? 'disabled' : ''}>${T('Update all')}</button>
-      <p class="muted">${T('Updates the omp engine, this repo (config, extensions, skills) and rebuilds the omp-web UI.')}</p>
+      <button class="btn primary" type="button" data-update-run="all" ${S.updating ? 'disabled' : ''}>${T('Update')}</button>
+      <p class="muted">${T('Updates the omp engine, omp-custom (config, extensions, skills) and omp-web in one run.')}</p>
     </div>`;
   }
 

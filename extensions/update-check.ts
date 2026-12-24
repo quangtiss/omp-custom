@@ -96,11 +96,12 @@ export default function (pi: ExtensionAPI) {
   })
 
   pi.registerCommand("update", {
-    description: "Cập nhật omp-custom (config + web UI)",
+    description: "Cập nhật engine omp, omp-custom và omp-web trong một lệnh",
     handler: async (_args: string, ctx: any) => {
-      ctx?.ui?.notify?.("Đang cập nhật omp-custom…", "info")
+      ctx?.ui?.notify?.("Đang cập nhật omp, omp-custom và omp-web…", "info")
+      const timeout = 600_000
       let result = await pi
-        .exec("omp-custom-update", ["--quiet"], { timeout: 180_000 })
+        .exec("omp-custom-update", ["--quiet"], { timeout })
         .catch(() => null)
       if (!result || result.code !== 0) {
         const [cmd, args] =
@@ -109,21 +110,23 @@ export default function (pi: ExtensionAPI) {
                 "powershell",
                 [
                   "-NoProfile",
+                  "-ExecutionPolicy",
+                  "Bypass",
                   "-Command",
-                  "irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex",
+                  "$ErrorActionPreference='Stop'; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/bin/omp-custom-update.ps1))) --quiet",
                 ],
               ]
             : [
                 "sh",
                 [
                   "-c",
-                  "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh",
+                  "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh && omp update",
                 ],
               ]
-        result = await pi.exec(cmd as string, args as string[], { timeout: 180_000 }).catch(() => null)
+        result = await pi.exec(cmd as string, args as string[], { timeout }).catch(() => null)
       }
       if (result && result.code === 0) {
-        ctx?.ui?.notify?.("Đã cập nhật omp-custom. Khởi động lại omp để áp dụng.", "info")
+        ctx?.ui?.notify?.("Đã cập nhật omp, omp-custom và omp-web. Khởi động lại omp để áp dụng.", "info")
       } else {
         ctx?.ui?.notify?.("Cập nhật thất bại — chạy `omp-custom-update` trong terminal.", "error")
       }
