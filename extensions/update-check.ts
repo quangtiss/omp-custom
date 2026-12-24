@@ -34,7 +34,9 @@ function newer(a: string, b: string): boolean {
 
 async function installedVersion(): Promise<string | null> {
   try {
-    const j = JSON.parse(await readFile(join(agentDir(), ".omp-custom.json"), "utf8"))
+    // Strip a UTF-8 BOM left by older Windows PowerShell installs.
+    const raw = await readFile(join(agentDir(), ".omp-custom.json"), "utf8")
+    const j = JSON.parse(raw.replace(/^\uFEFF/, ""))
     return typeof j.version === "string" ? j.version : null
   } catch {
     return null

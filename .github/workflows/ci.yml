@@ -178,6 +178,51 @@ jobs:
           & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") stop 18996 | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "omp-web.cmd stop failed" }
           Write-Host "windows omp-web.cmd wrapper passed"
+      - name: Windows installer handles zip extraction without Expand-Archive -Force
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP ("omp-zip-" + [guid]::NewGuid().ToString("N"))
+          $fixtureRoot = Join-Path $tmp "fixture\omp-custom-main"
+          foreach ($d in @("config", "extensions", "skills", "themes", "bin")) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $fixtureRoot $d) | Out-Null
+          }
+          Copy-Item config/config.yml,config/models.yml,config/mcp.json,config/AGENTS.md (Join-Path $fixtureRoot "config")
+          Copy-Item extensions/update-check.ts (Join-Path $fixtureRoot "extensions")
+          Copy-Item bin/omp-custom-update.ps1,bin/omp-web.ps1 (Join-Path $fixtureRoot "bin")
+          Copy-Item VERSION (Join-Path $fixtureRoot "VERSION")
+          $zipPath = Join-Path $tmp "repo.zip"
+          Compress-Archive -Path $fixtureRoot -DestinationPath $zipPath
+          $runner = Join-Path $tmp "runner"
+          New-Item -ItemType Directory -Force -Path $runner | Out-Null
+          Copy-Item install.ps1 (Join-Path $runner "install.ps1")
+          $fakeBin = Join-Path $tmp "fakebin"
+          New-Item -ItemType Directory -Force -Path $fakeBin | Out-Null
+          Set-Content -Path (Join-Path $fakeBin "omp.cmd") -Value "@echo off`r`nexit /b 0`r`n" -Encoding ASCII
+
+          $env:Path = "$fakeBin;$env:Path"
+          Remove-Item Env:OMP_CUSTOM_DIR -ErrorAction SilentlyContinue
+          $env:OMP_CUSTOM_ZIP_PATH = $zipPath
+          $env:OMP_AGENT_DIR = Join-Path $tmp "agent"
+          $env:OMP_INSTALL_DIR = Join-Path $tmp "install"
+          $env:OMP_CUSTOM_SKIP_DEPS = "1"
+          $env:OMP_UPDATE_PROGRESS = "1"
+          $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
+          $zipOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $runner "install.ps1") 2>&1 | Out-String
+          Write-Host $zipOut
+          if ($LASTEXITCODE -ne 0) { throw "zip-path install.ps1 failed" }
+          if ($zipOut -notmatch "OMP_PROGRESS`t8`tprepare") { throw "zip-path install missed prepare progress" }
+          foreach ($f in @("omp-web-server.exe", "omp-web.cmd", "omp-custom-update.cmd")) {
+            if (-not (Test-Path (Join-Path $env:OMP_INSTALL_DIR $f))) { throw "zip-path install missing $f" }
+          }
+          $stamp = Join-Path $env:OMP_AGENT_DIR ".omp-custom.json"
+          if (-not (Test-Path $stamp)) { throw "zip-path install wrote no stamp" }
+          $bytes = [System.IO.File]::ReadAllBytes($stamp)
+          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            throw "stamp still has a UTF-8 BOM"
+          }
+          Write-Host "zip extraction/no-BOM stamp test passed"
       - name: Fresh Windows machine without omp bootstraps from one command
         shell: pwsh
         timeout-minutes: 5

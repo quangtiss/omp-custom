@@ -35,9 +35,20 @@ function Get-RepoDir {
     $zip = Join-Path $tmp "repo.zip"
     Write-UpdateProgress 8 "prepare" "omp-custom ($Ref)"
     Write-Host "Downloading omp-custom ($Ref)..."
-    Invoke-WebRequest -UseBasicParsing "https://codeload.github.com/$RepoSlug/zip/refs/heads/$Ref" -OutFile $zip
-    Expand-Archive -Path $zip -DestinationPath $tmp -Force
-    $repo = Get-ChildItem -Path $tmp -Directory | Select-Object -First 1
+    $zipSource = if ($env:OMP_CUSTOM_ZIP_PATH) { $env:OMP_CUSTOM_ZIP_PATH } else { "https://codeload.github.com/$RepoSlug/zip/refs/heads/$Ref" }
+    if ($zipSource -and (Test-Path $zipSource)) {
+        Copy-Item -Force $zipSource $zip
+    } else {
+        Invoke-WebRequest -UseBasicParsing $zipSource -OutFile $zip
+    }
+    # Avoid Expand-Archive -Force: Windows PowerShell 5.1 calls a 3-argument
+    # ZipFile.ExtractToDirectory overload that is missing before .NET 4.7.1 on
+    # some Windows machines. The 2-argument overload into a fresh directory works
+    # on every supported .NET Framework/PowerShell.
+    $extract = Join-Path $tmp "extract"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $extract)
+    $repo = Get-ChildItem -Path $extract -Directory | Select-Object -First 1
     if (-not $repo) { throw "Could not unpack the omp-custom archive." }
     $script:DownloadedDir = $tmp
     return $repo.FullName
@@ -260,7 +271,9 @@ try {
         commit       = ""
         installed_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     } | ConvertTo-Json -Compress
-    Set-Content -Path (Join-Path $AgentDir ".omp-custom.json") -Value $Stamp -Encoding utf8
+    # UTF-8 without BOM: Node/Rust JSON readers on every OS parse the stamp.
+    $stampPath = Join-Path $AgentDir ".omp-custom.json"
+    [System.IO.File]::WriteAllText($stampPath, $Stamp, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "installed: .omp-custom.json (v$Version)"
     Write-UpdateProgress 76 "stamp" "v$Version"
 

@@ -3365,13 +3365,18 @@ const CUSTOM_VERSION_URL: &str =
 // update on every page open.
 const REPO_VERSION: &str = include_str!("../../../VERSION");
 
+fn custom_version_from_stamp(text: &str) -> Option<String> {
+    // Older Windows PowerShell `Set-Content -Encoding utf8` wrote a BOM.
+    let text = text.trim_start_matches('\u{feff}');
+    let v: Value = serde_json::from_str(text).ok()?;
+    v["version"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 fn installed_custom_version() -> String {
     let p = home().join(".omp/agent/.omp-custom.json");
     if let Ok(text) = std::fs::read_to_string(p) {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if let Some(ver) = v["version"].as_str().filter(|s| !s.is_empty()) {
-                return ver.to_string();
-            }
+        if let Some(ver) = custom_version_from_stamp(&text) {
+            return ver;
         }
     }
     let repo = REPO_VERSION.trim();
@@ -4394,6 +4399,13 @@ mod tests {
         assert_eq!(secs, 1_796_608_985);
         assert!(session_created(Path::new("/s/no-stamp.jsonl")).is_none());
         assert!(session_created(Path::new("/s/9999-99-99T00-00-00-000Z_x.jsonl")).is_none());
+    }
+
+    #[test]
+    fn custom_version_stamp_parses_with_and_without_bom() {
+        assert_eq!(custom_version_from_stamp(r#"{"version":"0.8.10"}"#).as_deref(), Some("0.8.10"));
+        assert_eq!(custom_version_from_stamp("\u{feff}{\"version\":\"0.8.8\"}").as_deref(), Some("0.8.8"));
+        assert_eq!(custom_version_from_stamp("not json"), None);
     }
 
     #[test]

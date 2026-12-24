@@ -1802,7 +1802,8 @@
             const tab = activeTab() || S.tabs[0];
             if (tab) setTimeout(() => tab.send({ type: 'update_check' }), 500);
           } else {
-            ghost(`${T('Update failed')}${v.detail ? `: ${v.detail}` : ''}`);
+            const detail = String(v.detail || '').trim().replace(/^Update failed:\s*/i, '');
+            ghost(`${T('Update failed')}${detail ? `: ${detail}` : ''}`);
           }
           break;
         }

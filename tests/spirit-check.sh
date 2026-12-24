@@ -47,6 +47,15 @@ need_grep 'chưa có `omp`' README.md 'README nói máy chưa có omp vẫn cài
 need_grep 'Thiếu cargo' README.md 'README giải thích lỗi Update all của bản cũ'
 need_grep 'OMP_CUSTOM_OMP_INSTALL_URL' install.sh 'install.sh cài omp khi máy trắng (có URL override)'
 need_grep 'OMP_CUSTOM_OMP_INSTALL_URL' install.ps1 'install.ps1 cài omp khi máy trắng (có URL override)'
+if grep -Eq '^[[:space:]]*Expand-Archive([[:space:]]|$)' install.ps1; then
+  fail 'install.ps1 dùng Expand-Archive -Force (lỗi overload ExtractToDirectory trên Windows PowerShell 5.1/.NET cũ)'
+else
+  ok 'install.ps1 không dùng Expand-Archive -Force'
+fi
+need_grep 'ZipFile]::ExtractToDirectory' install.ps1 'install.ps1 giải nén bằng ZipFile.ExtractToDirectory 2 tham số'
+need_grep 'UTF8Encoding($false)' install.ps1 'install.ps1 ghi stamp UTF-8 không BOM'
+need_grep 'custom_version_from_stamp' apps/omp-web/src/main.rs 'server đọc stamp chịu được BOM cũ'
+need_grep 'uFEFF' extensions/update-check.ts 'extension bỏ BOM khi đọc stamp cũ'
 need_grep 'fresh machine without omp' tests/install-update.sh 'test cài máy trắng/không omp'
 need_grep 'Fresh Windows machine without omp' .github/workflows/ci.yml 'CI test cài Windows máy trắng'
 need_grep 'bản cũ' AGENTS.md 'AGENTS quy định tương thích bản cũ/máy trắng'
