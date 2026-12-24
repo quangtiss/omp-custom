@@ -14,11 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset: omp-web-darwin-arm64
             linker: ""
-          - os: macos-14
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: omp-web-darwin-x64
             linker: ""
