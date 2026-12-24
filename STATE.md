@@ -17,8 +17,12 @@ Cập nhật: 2026-12-24.
   `OMP_CUSTOM_BIN_DIR` và không khuyên `brew` trên Linux.
 - `/update` fallback dùng `curl` hoặc `wget`; Windows ưu tiên `%LOCALAPPDATA%\omp\
   omp-custom-update.ps1`; file test fixture bỏ đường dẫn máy dev.
-- `VERSION` bump `0.8.3`; release prebuilt build lại cho mọi nền tảng; Linux x64
+- `VERSION` bump `0.8.4`; release prebuilt build lại cho mọi nền tảng; Linux x64
   (musl static) và Linux arm64 static để không phụ thuộc glibc/loader của distro.
+- CI `cross-platform smoke` chạy thật trên Linux và Windows: cài không cargo, chạy
+  `install.sh`/`install.ps1`, wrapper `omp-web`, updater `--check` và khởi động server
+  trả về UI HTML. PowerShell scripts giữ ASCII để Windows PowerShell 5.1 đọc được
+  không cần BOM.
 
 ## Cài đặt & cập nhật một lệnh (2026-12-24)
 
