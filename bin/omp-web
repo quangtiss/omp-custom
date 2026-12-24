@@ -13,6 +13,8 @@
 set -eu
 
 STATE_DIR="${OMP_WEB_STATE_DIR:-$HOME/.local/share/omp-web}"
+OMP_WEB_STATE_DIR="$STATE_DIR"; export OMP_WEB_STATE_DIR
+BIN_DIR="${OMP_CUSTOM_BIN_DIR:-$HOME/.local/bin}"
 DEFAULT_PORT="${OMP_WEB_PORT:-8787}"
 mkdir -p "$STATE_DIR"
 
@@ -21,15 +23,11 @@ find_bin() {
     printf '%s\n' "$OMP_WEB_BIN"
     return 0
   fi
-  if [ -x "$HOME/.local/bin/omp-web-server" ]; then
-    printf '%s\n' "$HOME/.local/bin/omp-web-server"
+  if [ -x "$BIN_DIR/omp-web-server" ]; then
+    printf '%s\n' "$BIN_DIR/omp-web-server"
     return 0
   fi
-  if [ -x "$HOME/Projects/omp-custom/apps/omp-web/target/release/omp-web" ]; then
-    printf '%s\n' "$HOME/Projects/omp-custom/apps/omp-web/target/release/omp-web"
-    return 0
-  fi
-  # Running the wrapper directly from a checkout.
+  # Running the wrapper directly from a checkout (repo/bin -> repo/apps/...).
   here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
   for p in "$here/../apps/omp-web/target/release/omp-web" "$here/omp-web" "./target/release/omp-web"; do
     if [ -x "$p" ]; then
@@ -37,10 +35,18 @@ find_bin() {
       return 0
     fi
   done
-  echo "omp-web server binary not found. Build it first:" >&2
-  echo "  cd apps/omp-web && cargo build --release" >&2
-  echo "or set OMP_WEB_BIN=/path/to/omp-web" >&2
+  echo "omp-web-server not found. Run install.sh (or omp-custom-update) first," >&2
+  echo "or set OMP_WEB_BIN=/path/to/omp-web-server." >&2
   return 1
+}
+
+children_of() {
+  parent=$1
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -P "$parent" 2>/dev/null || true
+    return 0
+  fi
+  ps -eo pid=,ppid= 2>/dev/null | awk -v p="$parent" '$2 == p { print $1 }' || true
 }
 
 state_file() { printf '%s/%s.state\n' "$STATE_DIR" "$1"; }
@@ -68,8 +74,12 @@ alive() {
 open_url() {
   url=$1
   case "$(uname -s 2>/dev/null || echo unknown)" in
-    Darwin) open "$url" >/dev/null 2>&1 & ;;
-    Linux) xdg-open "$url" >/dev/null 2>&1 & ;;
+    Darwin)
+      if command -v open >/dev/null 2>&1; then open "$url" >/dev/null 2>&1 & else printf '%s\n' "$url"; fi
+      ;;
+    Linux|*BSD)
+      if command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" >/dev/null 2>&1 & else printf '%s\n' "$url"; fi
+      ;;
     *) printf '%s\n' "$url" ;;
   esac
 }
@@ -155,7 +165,7 @@ cmd_status() {
     [ -f "$f" ] || continue
     port=$(basename "$f" .state)
     if read_state "$port" && alive "$pid"; then
-      chats=$(pgrep -P "$pid" 2>/dev/null | wc -l | tr -d ' ')
+      chats=$(children_of "$pid" | wc -l | tr -d ' ')
       printf '%-6s %-7s %-6s %-22s %s\n' "$port" "$pid" "${chats:-0}" "$(basename "$cwd")" "$url"
       any=1
     else
@@ -179,7 +189,7 @@ cmd_stop() {
     if alive "$pid"; then
       # The server owns one omp child per open chat; kill those first so a
       # SIGTERM cannot leave orphaned omp processes behind.
-      for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+      for child in $(children_of "$pid"); do
         kill "$child" 2>/dev/null || true
       done
       kill "$pid" 2>/dev/null || true
@@ -218,6 +228,7 @@ Usage: omp-web [command]
 Environment:
   OMP_WEB_PORT     default port (8787)
   OMP_WEB_CWD      default working folder (current directory)
+  OMP_CUSTOM_BIN_DIR installation directory for wrappers and omp-web-server (~/.local/bin)
   OMP_WEB_BIN      path to the server binary
   OMP_WEB_STATE_DIR state/log directory (~/.local/share/omp-web)
 EOF

@@ -3027,7 +3027,7 @@
   }
 
   function shortPath(p) {
-    const parts = String(p || '').split('/').filter(Boolean);
+    const parts = String(p || '').split(/[\\/]/).filter(Boolean);
     return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : String(p || '');
   }
 

@@ -8,6 +8,7 @@ set -eu
 REPO_SLUG="quangtiss/omp-custom"
 REF="main"
 TARBALL="https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$REF"
+BIN_DIR="${OMP_CUSTOM_BIN_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s 2>/dev/null || echo unknown)" in
   MINGW*|MSYS*|CYGWIN*)
@@ -56,7 +57,6 @@ web_platform() {
 # building the checkout when cargo exists; otherwise fetch the prebuilt server
 # for this OS/arch from the release (falling back to the rolling web-main build).
 install_web() {
-  BIN_DIR="$HOME/.local/bin"
   mkdir -p "$BIN_DIR"
   web_src="$REPO_DIR/apps/omp-web"
   candidate=""
@@ -171,7 +171,7 @@ fi
 if ! command -v omp >/dev/null 2>&1; then
   echo "Chưa có omp, đang cài từ https://omp.sh/install ..."
   fetch https://omp.sh/install | sh
-  PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"
+  PATH="$BIN_DIR:$HOME/bin:/usr/local/bin:$PATH"
   export PATH
 fi
 
@@ -240,7 +240,6 @@ done
 chmod 600 "$AGENT_DIR/config.yml" "$AGENT_DIR/models.yml" 2>/dev/null || true
 
 # 4. CLI updater, omp-web server binary + install stamp.
-BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
 install_web
 if [ -d "$REPO_DIR/bin" ]; then
@@ -249,12 +248,12 @@ if [ -d "$REPO_DIR/bin" ]; then
     name="$(basename "$f")"
     case "$name" in *.ps1) continue ;; esac
     # Atomic replace: this script itself may be the running copy (the web UI
-    # launches ~/.local/bin/omp-custom-update), and truncating a script a shell
+    # launches the installed omp-custom-update), and truncating a script a shell
     # is still reading makes it execute garbage. Rename keeps the old inode.
     cp "$f" "$BIN_DIR/.$name.tmp"
     chmod +x "$BIN_DIR/.$name.tmp"
     mv -f "$BIN_DIR/.$name.tmp" "$BIN_DIR/$name"
-    echo "installed: ~/.local/bin/$name"
+    echo "installed: $BIN_DIR/$name"
   done
 fi
 
@@ -283,7 +282,7 @@ if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
       echo "Cài rtk thất bại — cài tay: https://github.com/rtk-ai/rtk"
     fi
   else
-    echo "Thiếu rtk: cài bằng 'brew install rtk' hoặc https://github.com/rtk-ai/rtk"
+    echo "Thiếu rtk: cài theo https://github.com/rtk-ai/rtk (macOS: brew install rtk; Linux/WSL: theo hướng dẫn trong repo rtk)"
   fi
 
   if command -v graphify >/dev/null 2>&1; then
@@ -292,7 +291,7 @@ if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
     echo "Đang cài graphifyy (skill /graphify)..."
     if uv tool install graphifyy; then
       command -v graphify >/dev/null 2>&1 || \
-        echo "Đã cài nhưng '$HOME/.local/bin' chưa có trong PATH — thêm vào rồi mở terminal mới."
+        echo "Đã cài nhưng '$BIN_DIR' chưa có trong PATH — thêm vào rồi mở terminal mới."
     else
       echo "Cài graphifyy thất bại — chạy tay: uv tool install graphifyy"
     fi
@@ -328,7 +327,6 @@ fi
 # Chỉ macOS, vì CGEvent và Vision không có trên Linux/Windows.
 if [ -z "${OMP_CUSTOM_SKIP_TOOLS:-}" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -d "$REPO_DIR/tools/mac" ]; then
   if command -v swiftc >/dev/null 2>&1; then
-    BIN_DIR="$HOME/.local/bin"
     mkdir -p "$BIN_DIR"
     for tool in vn-type ocr; do
       if [ ! -x "$BIN_DIR/$tool" ] || [ "$REPO_DIR/tools/mac/$tool.swift" -nt "$BIN_DIR/$tool" ]; then

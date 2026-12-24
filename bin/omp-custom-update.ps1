@@ -49,7 +49,7 @@ function Test-Newer([string]$A, [string]$B) {
         foreach ($piece in (($V -replace "^v", "") -split "[.+-]")) {
             if ($parts.Count -ge 3) { break }
             $digits = ($piece -replace "[^0-9].*$", "")
-            $parts += if ($digits) { [int]$digits } else { 0 }
+            if ($digits) { $parts += [int]$digits } else { $parts += 0 }
         }
         while ($parts.Count -lt 3) { $parts += 0 }
         return ,$parts
@@ -66,6 +66,12 @@ function Test-Newer([string]$A, [string]$B) {
 function Get-WebBinary {
     if ($env:OMP_WEB_BIN -and (Test-Path $env:OMP_WEB_BIN)) { return $env:OMP_WEB_BIN }
     $installDir = if ($env:OMP_INSTALL_DIR) { $env:OMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omp" }
+    $pointer = Join-Path $installDir "omp-web-server.path"
+    if (Test-Path $pointer) {
+        $name = (Get-Content $pointer -Raw).Trim()
+        $candidate = if ($name) { Join-Path $installDir $name } else { Join-Path $installDir "omp-web-server.exe" }
+        if (Test-Path $candidate) { return $candidate }
+    }
     $candidate = Join-Path $installDir "omp-web-server.exe"
     if (Test-Path $candidate) { return $candidate }
     return ""
@@ -128,9 +134,23 @@ try {
         $webManager = Join-Path $PSScriptRoot "omp-web.ps1"
         if (Test-Path $webManager) {
             $stateDir = if ($env:OMP_WEB_STATE_DIR) { $env:OMP_WEB_STATE_DIR } else { Join-Path $env:LOCALAPPDATA "omp-web" }
-            if (Test-Path (Join-Path $stateDir "*.state")) {
-                Write-Say "Đang khởi động lại omp-web…"
-                try { & powershell -NoProfile -ExecutionPolicy Bypass -File $webManager restart | Out-Null } catch { Write-Warning "Không khởi động lại được omp-web: $_" }
+            $busySkipped = 0
+            foreach ($state in @(Get-ChildItem -Path $stateDir -Filter "*.state" -ErrorAction SilentlyContinue)) {
+                $port = [int]$state.BaseName
+                $busyFile = Join-Path $stateDir "$port.busy"
+                if (Test-Path $busyFile) {
+                    $owner = (Get-Content $busyFile -Raw -ErrorAction SilentlyContinue)
+                    if ($owner -and (Get-Process -Id ([int]$owner.Trim()) -ErrorAction SilentlyContinue)) {
+                        $busySkipped++
+                        continue
+                    }
+                    Remove-Item -Force $busyFile -ErrorAction SilentlyContinue
+                }
+                Write-Say "Đang khởi động lại omp-web port $port…"
+                try { & powershell -NoProfile -ExecutionPolicy Bypass -File $webManager restart $port | Out-Null } catch { Write-Warning "Không khởi động lại được omp-web port ${port}: $_" }
+            }
+            if ($busySkipped -gt 0) {
+                [Console]::Error.WriteLine("Có $busySkipped phiên omp đang chạy — bỏ qua restart để không dừng lượt đang chạy. Chạy 'omp-web restart' khi xong.")
             }
         }
     }

@@ -118,11 +118,31 @@ function Install-Web {
         $candidate = $tmp
     }
     $dest = Join-Path $InstallDir "omp-web-server.exe"
+    $pointer = Join-Path $InstallDir "omp-web-server.path"
     $atomic = Join-Path $InstallDir ".omp-web-server.tmp.exe"
-    Copy-Item -Force $candidate $atomic
-    Move-Item -Force $atomic $dest
+    $replaced = $false
+    try {
+        Copy-Item -Force $candidate $atomic
+        Move-Item -Force $atomic $dest -ErrorAction Stop
+        $replaced = $true
+    } catch {
+        Remove-Item -Force $atomic -ErrorAction SilentlyContinue
+    }
+    if ($replaced) {
+        Set-Content -Path $pointer -Value "omp-web-server.exe" -Encoding ASCII
+        Get-ChildItem -Path $InstallDir -Filter "omp-web-server-*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue
+        }
+        Write-Host "installed: omp-web-server.exe"
+    } else {
+        # Windows locks a running .exe. Keep the new binary beside it and point
+        # the wrapper at it; the next restart picks it up without killing chats.
+        $alt = "omp-web-server-$Version-$([guid]::NewGuid().ToString('N').Substring(0, 6)).exe"
+        Copy-Item -Force $candidate (Join-Path $InstallDir $alt)
+        Set-Content -Path $pointer -Value $alt -Encoding ASCII
+        Write-Host "installed: $alt (omp-web is running; restart omp-web to switch)"
+    }
     Remove-Item -Force (Join-Path $InstallDir ".omp-web-server.download") -ErrorAction SilentlyContinue
-    Write-Host "installed: omp-web-server.exe"
 }
 
 try {

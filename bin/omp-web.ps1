@@ -8,23 +8,39 @@
 #   omp-web restart [PORT]
 #   omp-web logs [PORT]
 $ErrorActionPreference = "Stop"
-$StateDir = if ($env:OMP_WEB_STATE_DIR) { $env:OMP_WEB_STATE_DIR } else { Join-Path $env:LOCALAPPDATA "omp-web" }
+$LocalBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($env:XDG_STATE_HOME) { $env:XDG_STATE_HOME } else { Join-Path $HOME ".local/share" }
+$StateDir = if ($env:OMP_WEB_STATE_DIR) { $env:OMP_WEB_STATE_DIR } else { Join-Path $LocalBase "omp-web" }
+$env:OMP_WEB_STATE_DIR = $StateDir
 $DefaultPort = if ($env:OMP_WEB_PORT) { [int]$env:OMP_WEB_PORT } else { 8787 }
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 
 function Find-Bin {
     if ($env:OMP_WEB_BIN -and (Test-Path $env:OMP_WEB_BIN)) { return $env:OMP_WEB_BIN }
     $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
-    $installDir = if ($env:OMP_INSTALL_DIR) { $env:OMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omp" }
-    $candidates = @(
-        (Join-Path $here "omp-web-server.exe"),
-        (Join-Path $installDir "omp-web-server.exe"),
-        (Join-Path $HOME "Projects/omp-custom/apps/omp-web/target/release/omp-web.exe")
-    )
+    $installDir = if ($env:OMP_INSTALL_DIR) {
+        $env:OMP_INSTALL_DIR
+    } elseif ($env:LOCALAPPDATA) {
+        Join-Path $env:LOCALAPPDATA "omp"
+    } else {
+        Join-Path $HOME ".local/bin"
+    }
+    $repoRoot = Split-Path -Parent $here
+    $exe = if ($IsWindows -or $env:OS -eq "Windows_NT") { "omp-web-server.exe" } else { "omp-web-server" }
+    $sourceName = if ($exe.EndsWith(".exe")) { "omp-web.exe" } else { "omp-web" }
+    $candidates = @()
+    foreach ($dir in @($here, $installDir)) {
+        $pointer = Join-Path $dir "omp-web-server.path"
+        if (Test-Path $pointer) {
+            $name = (Get-Content $pointer -Raw).Trim()
+            if ($name) { $candidates += (Join-Path $dir $name) }
+        }
+        $candidates += (Join-Path $dir $exe)
+    }
+    $candidates += (Join-Path $repoRoot "apps/omp-web/target/release/$sourceName")
     foreach ($c in $candidates) {
         if ($c -and (Test-Path $c)) { return $c }
     }
-    throw "Không thấy omp-web-server.exe. Chạy install.ps1 hoặc đặt OMP_WEB_BIN."
+    throw "Không thấy $exe. Chạy install.ps1/install.sh hoặc đặt OMP_WEB_BIN."
 }
 
 function State-File([int]$Port) { Join-Path $StateDir "$Port.state" }
@@ -116,7 +132,11 @@ function Stop-Instance([int]$Port) {
     $s = Read-State $Port
     if (-not $s) { throw "Không có state cho omp-web port $Port." }
     if (Test-Alive $s) {
-        & taskkill /PID $s["pid"] /T /F 2>$null | Out-Null
+        if (Get-Command taskkill -ErrorAction SilentlyContinue) {
+            & taskkill /PID $s["pid"] /T /F 2>$null | Out-Null
+        } else {
+            Stop-Process -Id ([int]$s["pid"]) -Force -ErrorAction SilentlyContinue
+        }
         Start-Sleep -Milliseconds 300
         Write-Host "stopped omp-web on port $Port (pid $($s["pid"]))"
     }

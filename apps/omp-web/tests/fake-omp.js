@@ -312,7 +312,7 @@ const answerPrompt = async (turnText, seq) => {
     ? [
         'Here is a table:\n\n',
         '| name | value |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n',
-        'Copy `inline-code` and `src/main.rs` from the repo at /Users/trustwowweb/Projects/omp-custom.\n\n',
+        'Copy `inline-code` and `src/main.rs` from the repo at /workspace/omp-custom.\n\n',
         'Prose with slashes: mờ/phóng to and ảnh/bg are not paths.\n\n',
         '```ts\nconst rich = true;\n```\n\n',
         'See [docs](https://example.com/rich).\n',

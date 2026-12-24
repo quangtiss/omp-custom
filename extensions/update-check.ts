@@ -3,6 +3,7 @@
 // Disable with OMP_CUSTOM_NO_UPDATE_CHECK=1.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -100,12 +101,21 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args: string, ctx: any) => {
       ctx?.ui?.notify?.("Đang cập nhật omp, omp-custom và omp-web…", "info")
       const timeout = 600_000
+      const isWin = process.platform === "win32"
+      const localPs1 = join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "omp", "omp-custom-update.ps1")
+      const localSh = join(process.env.OMP_CUSTOM_BIN_DIR || join(homedir(), ".local/bin"), "omp-custom-update")
+      const directCmd = isWin
+        ? (existsSync(localPs1) ? "powershell" : "omp-custom-update")
+        : (existsSync(localSh) ? localSh : "omp-custom-update")
+      const directArgs = isWin && existsSync(localPs1)
+        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", localPs1, "--quiet"]
+        : ["--quiet"]
       let result = await pi
-        .exec("omp-custom-update", ["--quiet"], { timeout })
+        .exec(directCmd, directArgs, { timeout })
         .catch(() => null)
       if (!result || result.code !== 0) {
         const [cmd, args] =
-          process.platform === "win32"
+          isWin
             ? [
                 "powershell",
                 [
@@ -120,7 +130,10 @@ export default function (pi: ExtensionAPI) {
                 "sh",
                 [
                   "-c",
-                  "curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh && omp update",
+                  "URL=https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh; " +
+                    "if command -v curl >/dev/null 2>&1; then curl -fsSL \"$URL\" | sh; " +
+                    "elif command -v wget >/dev/null 2>&1; then wget -qO- \"$URL\" | sh; " +
+                    "else echo 'Cần curl hoặc wget' >&2; exit 1; fi && omp update",
                 ],
               ]
         result = await pi.exec(cmd as string, args as string[], { timeout }).catch(() => null)

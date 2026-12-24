@@ -24,11 +24,14 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 fn state_dir() -> PathBuf {
-    std::env::var("OMP_WEB_STATE_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".local/share/omp-web"))
+    if let Some(dir) = std::env::var_os("OMP_WEB_STATE_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+        return PathBuf::from(local).join("omp-web");
+    }
+    home().join(".local/share/omp-web")
 }
 
 // Open turns across every connection of this server, mirrored to a marker file
@@ -1724,7 +1727,7 @@ fn expand_home_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
         home()
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
         home().join(rest)
     } else {
         PathBuf::from(trimmed)
@@ -1996,7 +1999,30 @@ fn enrich_model_row(row: &Value) -> Value {
 // ── sessions on disk ──────────────────────────────────────────────────
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+    #[cfg(windows)]
+    {
+        // A native Windows process cannot use an MSYS-style HOME such as
+        // /c/Users/me from Git Bash; USERPROFILE is the real Windows path.
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
+            return PathBuf::from(profile);
+        }
+        if let (Some(drive), Some(path)) = (
+            std::env::var_os("HOMEDRIVE").filter(|s| !s.is_empty()),
+            std::env::var_os("HOMEPATH").filter(|s| !s.is_empty()),
+        ) {
+            let mut joined = std::ffi::OsString::from(drive);
+            let lossy = path.to_string_lossy();
+            if !lossy.starts_with('\\') && !lossy.starts_with('/') {
+                joined.push("\\");
+            }
+            joined.push(path);
+            return PathBuf::from(joined);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
+        return PathBuf::from(home);
+    }
+    PathBuf::from("/")
 }
 
 fn sessions_root() -> PathBuf {
@@ -2414,7 +2440,7 @@ fn panel_reveal(cwd: &Path, rel: &str) -> Result<(), String> {
     let spawned = Command::new("open").arg("-R").arg(&want).spawn();
     #[cfg(target_os = "windows")]
     let spawned = Command::new("explorer")
-        .arg(format!("/select,{}", want.display()))
+        .arg(format!("/select,\"{}\"", want.display()))
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let spawned = Command::new("xdg-open")
@@ -3407,7 +3433,11 @@ fn unified_update_command() -> Command {
         // the bridge restarts itself after answering the page. Prefer the
         // installed absolute path so a server launched without ~/.local/bin in
         // PATH can still update.
-        let local = home().join(".local/bin/omp-custom-update");
+        let bin_dir = std::env::var_os("OMP_CUSTOM_BIN_DIR")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local/bin"));
+        let local = bin_dir.join("omp-custom-update");
         let mut c = if local.is_file() {
             Command::new(local)
         } else {
@@ -3501,11 +3531,17 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
 #[cfg(not(windows))]
 fn spawn_restart(port: u16) {
     let state_file = state_dir().join(format!("{port}.state"));
+    let bin_dir = std::env::var_os("OMP_CUSTOM_BIN_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/bin"));
+    let web_fallback = bin_dir.join("omp-web");
     let cmd = format!(
-        "(sleep 1; W=$(command -v omp-web || echo \"$HOME/.local/bin/omp-web\"); \
+        "(sleep 1; W=$(command -v omp-web || echo \"{}\"); \
          cwd=$(sed -n 's/^cwd=//p' '{}' 2>/dev/null | head -n 1); \
          \"$W\" stop {port} >/dev/null 2>&1; \
          \"$W\" start --port {port} --cwd \"${{cwd:-$HOME}}\" --no-open >/dev/null 2>&1) >/dev/null 2>&1 &",
+        web_fallback.display(),
         state_file.display()
     );
     let _ = Command::new("sh").arg("-c").arg(cmd).spawn();
@@ -3517,24 +3553,41 @@ fn omp_bin() -> String {
             return bin;
         }
     }
+    #[cfg(windows)]
+    let exe = "omp.exe";
+    #[cfg(not(windows))]
+    let exe = "omp";
     if let Some(path) = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
-            .map(|dir| dir.join("omp"))
+            .map(|dir| dir.join(exe))
             .find(|candidate| candidate.is_file())
     }) {
         return path.display().to_string();
     }
-    for path in [
-        home().join(".local/bin/omp"),
-        PathBuf::from("/opt/homebrew/bin/omp"),
-        PathBuf::from("/usr/local/bin/omp"),
-        PathBuf::from("/usr/bin/omp"),
-    ] {
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+            candidates.push(PathBuf::from(local).join("omp").join("omp.exe"));
+        }
+        candidates.push(home().join(".local/bin/omp.exe"));
+        candidates.push(home().join("bin/omp.exe"));
+    }
+    #[cfg(not(windows))]
+    {
+        candidates.push(home().join(".local/bin/omp"));
+        candidates.push(home().join("bin/omp"));
+        candidates.push(PathBuf::from("/usr/local/bin/omp"));
+        candidates.push(PathBuf::from("/usr/bin/omp"));
+        #[cfg(target_os = "macos")]
+        candidates.push(PathBuf::from("/opt/homebrew/bin/omp"));
+    }
+    for path in candidates {
         if path.is_file() {
             return path.display().to_string();
         }
     }
-    "omp".into()
+    if cfg!(windows) { "omp.exe".into() } else { "omp".into() }
 }
 
 // Keep one token across restarts so a bookmarked URL keeps working.
@@ -3544,7 +3597,7 @@ fn resolve_token() -> String {
             return t;
         }
     }
-    let path = home().join(".local/share/omp-web/token");
+    let path = state_dir().join("token");
     if let Ok(saved) = std::fs::read_to_string(&path) {
         let saved = saved.trim();
         if saved.len() >= 16 {

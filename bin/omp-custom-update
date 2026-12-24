@@ -11,6 +11,7 @@ set -eu
 
 RAW="https://raw.githubusercontent.com/quangtiss/omp-custom/main"
 AGENT_DIR="${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}"
+BIN_DIR="${OMP_CUSTOM_BIN_DIR:-$HOME/.local/bin}"
 STAMP="$AGENT_DIR/.omp-custom.json"
 QUIET=0
 CHECK_ONLY=0
@@ -19,8 +20,8 @@ RESTART_INSTANCES=1
 # Updater is installed into ~/.local/bin; make freshly installed wrappers visible
 # even when the caller's shell has not added that directory to PATH yet.
 case ":${PATH:-}:" in
-  *":$HOME/.local/bin:"*) ;;
-  *) PATH="$HOME/.local/bin:${PATH:-}"; export PATH ;;
+  *":$BIN_DIR:"*) ;;
+  *) PATH="$BIN_DIR:${PATH:-}"; export PATH ;;
 esac
 
 say() {
@@ -74,8 +75,8 @@ web_binary() {
     printf '%s\n' "$OMP_WEB_BIN"
     return 0
   fi
-  if [ -x "$HOME/.local/bin/omp-web-server" ]; then
-    printf '%s\n' "$HOME/.local/bin/omp-web-server"
+  if [ -x "$BIN_DIR/omp-web-server" ]; then
+    printf '%s\n' "$BIN_DIR/omp-web-server"
     return 0
   fi
   return 0
@@ -205,7 +206,8 @@ Dùng: omp-custom-update [--check|--quiet|--no-restart]
 Biến môi trường:
   OMP_AGENT_DIR       thư mục agent (~/.omp/agent)
   OMP_WEB_STATE_DIR   state/log của omp-web (~/.local/share/omp-web)
-  OMP_WEB_BIN         binary omp-web đang dùng (thay cho ~/.local/bin/omp-web-server)
+  OMP_CUSTOM_BIN_DIR  thư mục cài lệnh/wrapper (~/.local/bin)
+  OMP_WEB_BIN         binary omp-web đang dùng (thay cho <bin-dir>/omp-web-server)
 EOF
       exit 0
       ;;
