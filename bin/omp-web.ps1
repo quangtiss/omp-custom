@@ -111,7 +111,11 @@ function Start-Instance([int]$Port, [string]$Cwd, [bool]$DoOpen) {
     Remove-Item -Force $log, $err -ErrorAction SilentlyContinue
     $quotedCwd = '"' + ($Cwd -replace '"', '\"') + '"'
     $serverArgs = @("--port", "$Port", "--no-open", "--cwd", $quotedCwd)
-    $p = Start-Process -FilePath $bin -ArgumentList $serverArgs -WorkingDirectory $Cwd -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
+    # Detach all three std handles: otherwise a wrapper invoked with piped output
+    # can keep the caller waiting on the background server's inherited handle.
+    $stdinFile = Join-Path $StateDir ".stdin-$Port.txt"
+    [System.IO.File]::WriteAllText($stdinFile, "")
+    $p = Start-Process -FilePath $bin -ArgumentList $serverArgs -WorkingDirectory $Cwd -RedirectStandardInput $stdinFile -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
     $url = Wait-Url $Port
     if (-not $url) {
         try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}

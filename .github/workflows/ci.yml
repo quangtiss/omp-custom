@@ -155,16 +155,17 @@ jobs:
           $env:OMP_WEB_TOKEN = "windows-wrapper-token"
           & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed for wrapper test" }
-          # Redirect with PowerShell's file redirection (not a pipe): the
-          # background server inherits the file handle, and a pipe would wait
-          # forever for the child to exit after the wrapper has returned.
-          $cmdPath = Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd"
+          # Run through cmd.exe with redirected files and wait only on cmd.exe:
+          # the detached server must never hold the smoke step's output pipe.
           $startFile = Join-Path $tmp "wrapper-start.out"
-          & $cmdPath start --port 18996 --cwd $tmp --no-open *> $startFile
-          $startExit = $LASTEXITCODE
+          $startErr = Join-Path $tmp "wrapper-start.err"
+          $cp = Start-Process -FilePath "cmd.exe" -WorkingDirectory $env:OMP_INSTALL_DIR `
+            -ArgumentList @("/d", "/c", "omp-web.cmd start --port 18996 --cwd $tmp --no-open") `
+            -RedirectStandardOutput $startFile -RedirectStandardError $startErr -WindowStyle Hidden -PassThru
+          if (-not $cp.WaitForExit(15000)) { throw "omp-web.cmd start timed out" }
           $startOut = Get-Content $startFile -Raw -ErrorAction SilentlyContinue
           Write-Host $startOut
-          if ($startExit -ne 0) { throw "omp-web.cmd start failed (exit $startExit)" }
+          if ($cp.ExitCode -ne 0) { throw ("omp-web.cmd start failed: " + (Get-Content $startErr -Raw -ErrorAction SilentlyContinue)) }
           if ($startOut -notmatch "http://127\.0\.0\.1:18996/") { throw "wrapper start did not print URL" }
           $statusOut = & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") status 2>&1 | Out-String
           Write-Host $statusOut
