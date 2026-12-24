@@ -3404,8 +3404,15 @@ fn unified_update_command() -> Command {
     #[cfg(not(windows))]
     {
         // --no-restart: this child must not stop its parent server mid-update;
-        // the bridge restarts itself after answering the page.
-        let mut c = Command::new("omp-custom-update");
+        // the bridge restarts itself after answering the page. Prefer the
+        // installed absolute path so a server launched without ~/.local/bin in
+        // PATH can still update.
+        let local = home().join(".local/bin/omp-custom-update");
+        let mut c = if local.is_file() {
+            Command::new(local)
+        } else {
+            Command::new("omp-custom-update")
+        };
         c.args(["--quiet", "--no-restart"]);
         c
     }

@@ -15,7 +15,8 @@ Cập nhật: 2026-12-24.
 - `omp-custom-update` (không tham số) cập nhật **engine omp + omp-custom + omp-web**
   trong một lệnh rồi restart instance omp-web rảnh; web UI chỉ còn một nút cập nhật;
   `/update` chạy cùng lệnh. Không còn đường cập nhật tách tầng.
-- `VERSION` bump `0.8.0`.
+- `VERSION` bump `0.8.1`; web bridge prefers the installed updater path so a server
+  launched without `~/.local/bin` in PATH can still update.
 
 ## Bối cảnh
 
