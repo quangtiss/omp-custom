@@ -32,7 +32,8 @@ jobs:
             linker: musl-gcc
             apt: musl-tools
             # Static musl binary runs on both glibc and musl (Alpine) distros.
-            rustflags: "-C target-feature=+crt-static"
+            # musl-gcc on Ubuntu otherwise emits a dynamic loader unless -static.
+            rustflags: "-C target-feature=+crt-static -C link-arg=-static"
           - os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             asset: omp-web-linux-arm64
