@@ -1265,6 +1265,16 @@ body { font-size: calc(14px * var(--font-scale)); }
 .update-all { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .update-all p { margin: 0; }
 .update-facts { display: flex; gap: 12px; flex-wrap: wrap; font-family: var(--mono); font-size: calc(10px * var(--font-scale)); }
+.update-running { align-items: stretch; width: 100%; gap: 10px; }
+.update-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.update-pct { font-family: var(--mono); font-size: calc(22px * var(--font-scale)); font-weight: 600; color: var(--text); }
+.update-step { color: var(--text2); font-size: calc(12px * var(--font-scale)); text-align: right; }
+.update-progress-track { height: 8px; border: 1px solid var(--border-muted); border-radius: 999px; background: var(--bg3); overflow: hidden; }
+.update-progress-track i { position: relative; display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--info)); transition: width .3s ease; }
+.update-progress-track i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent); animation: update-sheen 1.2s linear infinite; }
+.update-current { min-height: 16px; color: var(--text2); font-family: var(--mono); font-size: calc(11px * var(--font-scale)); overflow-wrap: anywhere; }
+@keyframes update-sheen { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .update-progress-track i::after { animation: none; } }
 
 /* Later .activity rules set display:flex; keep the narrow-screen rule last
    or the 260px side panel squeezes the main column down to a sliver. */

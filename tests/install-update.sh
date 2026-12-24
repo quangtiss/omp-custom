@@ -86,12 +86,26 @@ env -i HOME="$HOME_DIR" PATH="$FAKEBIN:$HOME_DIR/.local/bin:/usr/bin:/bin:/usr/s
   OMP_AGENT_DIR="$AGENT_DIR" OMP_CUSTOM_DIR="$ROOT" \
   OMP_CUSTOM_SKIP_DEPS=1 OMP_CUSTOM_SKIP_TOOLS=1 \
   OMP_WEB_BINARY_URL="$TMP/omp-web-fake2" OMP_WEB_STATE_DIR="$WEB_STATE" \
-  "$HOME_DIR/.local/bin/omp-custom-update" --quiet > "$TMP/update.out" 2> "$TMP/update.err"
+  "$HOME_DIR/.local/bin/omp-custom-update" --quiet --progress --no-restart > "$TMP/update.out" 2> "$TMP/update.err"
 
 cmp "$TMP/omp-web-fake2" "$HOME_DIR/.local/bin/omp-web-server"
 grep -q '^omp update$' "$TMP/omp.log"
 test ! -s "$TMP/update.out"
-echo "ok one-command update runs omp update, custom installer and web binary update"
+# The web bridge parses structured progress lines; they must be monotonic,
+# bounded and cover the real stages (custom/web download/engine).
+awk -F '\t' '
+  $1 == "OMP_PROGRESS" {
+    count++
+    pct = $2 + 0
+    if (pct < 0 || pct > 100 || (seen && pct < prev)) bad = 1
+    prev = pct; seen = 1
+    if ($3 != "") keys[$3] = 1
+  }
+  END {
+    if (count < 8 || bad || !keys["prepare"] || !keys["web_download"] || !keys["engine"]) exit 1
+  }
+' "$TMP/update.err"
+echo "ok one-command update runs omp update + custom installer + web binary and streams progress"
 
 # Legacy layer names still map to the same all-in-one update.
 : > "$TMP/omp.log"

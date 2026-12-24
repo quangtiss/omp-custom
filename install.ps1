@@ -4,6 +4,13 @@
 # Or pipe:              irm https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 
+function Write-UpdateProgress {
+    param([int]$Pct, [string]$Key, [string]$Detail = "")
+    if ($env:OMP_UPDATE_PROGRESS -eq "1") {
+        [Console]::Error.WriteLine("OMP_PROGRESS`t$Pct`t$Key`t$Detail")
+    }
+}
+
 $RepoSlug = "quangtiss/omp-custom"
 $Ref = "main"
 $InstallDir = if ($env:OMP_INSTALL_DIR) { $env:OMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omp" }
@@ -25,6 +32,7 @@ function Get-RepoDir {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("omp-custom-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     $zip = Join-Path $tmp "repo.zip"
+    Write-UpdateProgress 8 "prepare" "omp-custom ($Ref)"
     Write-Host "Downloading omp-custom ($Ref)..."
     Invoke-WebRequest -UseBasicParsing "https://codeload.github.com/$RepoSlug/zip/refs/heads/$Ref" -OutFile $zip
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
@@ -73,6 +81,7 @@ function Write-CmdShim([string]$Name, [string]$Ps1Name) {
 }
 
 function Build-WebSource([string]$WebDir) {
+    Write-UpdateProgress 46 "web_build" "omp-web (source)"
     Write-Host "Building omp-web from source..."
     Push-Location $WebDir
     try {
@@ -101,6 +110,7 @@ function Install-Web {
     if (-not $candidate) {
         $tmp = Join-Path $InstallDir ".omp-web-server.download"
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Write-UpdateProgress 50 "web_download" $WebAsset
         Remove-Item -Force $tmp -ErrorAction SilentlyContinue
         $ok = $false
         $urls = @()
@@ -134,6 +144,7 @@ function Install-Web {
             $candidate = $tmp
         }
     }
+    Write-UpdateProgress 62 "web_install" "omp-web-server.exe"
     $dest = Join-Path $InstallDir "omp-web-server.exe"
     $pointer = Join-Path $InstallDir "omp-web-server.path"
     $atomic = Join-Path $InstallDir ".omp-web-server.tmp.exe"
@@ -160,16 +171,21 @@ function Install-Web {
         Write-Host "installed: $alt (omp-web is running; restart omp-web to switch)"
     }
     Remove-Item -Force (Join-Path $InstallDir ".omp-web-server.download") -ErrorAction SilentlyContinue
+    Write-UpdateProgress 68 "web" "omp-web-server.exe"
 }
 
 try {
+    Write-UpdateProgress 5 "prepare" ""
     $RepoDir = Get-RepoDir
+    Write-UpdateProgress 10 "prepare" "repository ready"
 
     if (-not (Get-Command omp -ErrorAction SilentlyContinue)) {
         Write-Host "omp not found; installing from https://omp.sh/install.ps1 ..."
+        Write-UpdateProgress 14 "engine" "installing omp"
         Invoke-Expression (Invoke-RestMethod "https://omp.sh/install.ps1")
         $env:Path = "$env:LOCALAPPDATA\omp;$env:Path"
     }
+    Write-UpdateProgress 18 "engine" "omp ready"
 
     if (-not (Get-Command omp -ErrorAction SilentlyContinue)) {
         throw "omp is still not on PATH. Open a new terminal and run this script again."
@@ -178,6 +194,7 @@ try {
     $BackupDir = Join-Path (Join-Path $AgentDir "backups") (Get-Date -Format "yyyyMMdd-HHmmss")
     New-Item -ItemType Directory -Force -Path (Join-Path $AgentDir "extensions") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $AgentDir "themes") | Out-Null
+    Write-UpdateProgress 24 "custom" "config, extensions, skills"
 
     Install-File (Join-Path $RepoDir "config/config.yml") (Join-Path $AgentDir "config.yml") "config.yml"
     Install-File (Join-Path $RepoDir "config/models.yml") (Join-Path $AgentDir "models.yml") "models.yml"
@@ -200,12 +217,14 @@ try {
         $rel = "themes/" + $_.Name
         Install-File $_.FullName (Join-Path $AgentDir $rel) $rel
     }
+    Write-UpdateProgress 38 "custom" ""
 
     $VersionFile = Join-Path $RepoDir "VERSION"
     if (Test-Path $VersionFile) {
         $Version = (Get-Content $VersionFile -Raw).Trim()
     }
     Add-UserPath $InstallDir
+    Write-UpdateProgress 42 "web" ""
     Install-Web
     $binDir = Join-Path $RepoDir "bin"
     foreach ($ps in @("omp-custom-update.ps1", "omp-web.ps1")) {
@@ -218,6 +237,7 @@ try {
     }
     Write-CmdShim "omp-custom-update" "omp-custom-update.ps1"
     Write-CmdShim "omp-web" "omp-web.ps1"
+    Write-UpdateProgress 72 "custom" "CLI wrappers"
     $Stamp = @{
         version      = $Version
         commit       = ""
@@ -225,12 +245,14 @@ try {
     } | ConvertTo-Json -Compress
     Set-Content -Path (Join-Path $AgentDir ".omp-custom.json") -Value $Stamp -Encoding utf8
     Write-Host "installed: .omp-custom.json (v$Version)"
+    Write-UpdateProgress 76 "stamp" "v$Version"
 
     if (Test-Path $BackupDir) {
         Write-Host "Previous files backed up to: $BackupDir"
     }
 
     if (-not $env:OMP_CUSTOM_SKIP_DEPS) {
+        Write-UpdateProgress 78 "deps" ""
         if (Get-Command rtk -ErrorAction SilentlyContinue) {
             Write-Host "rtk: already installed"
         } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -272,6 +294,7 @@ try {
         }
     }
 
+    Write-UpdateProgress 84 "custom" ""
     Write-Host "Done. Run 'omp' or 'omp-web' to verify."
 }
 finally {

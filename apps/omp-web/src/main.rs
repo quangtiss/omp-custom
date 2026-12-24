@@ -3460,18 +3460,36 @@ fn unified_update_command() -> Command {
     }
 }
 
+fn parse_update_progress(line: &str) -> Option<(u8, String, String)> {
+    let rest = line.strip_prefix("OMP_PROGRESS\t")?;
+    let mut parts = rest.splitn(3, '\t');
+    let raw = parts.next()?.trim().parse::<u8>().ok()?;
+    if raw > 100 {
+        return None;
+    }
+    let pct = raw.min(99);
+    let key = parts.next().unwrap_or("update").trim().chars().take(40).collect();
+    let text = parts.next().unwrap_or("").trim().chars().take(400).collect();
+    Some((pct, key, text))
+}
+
 fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<Value>) {
     let tx = tx.clone();
     tokio::task::spawn_blocking(move || {
-        let step = "update";
-        let _ = tx.send(json!({"type": "update_progress", "pct": 4, "step": step}));
+        let mut step = "prepare".to_string();
+        let mut pct: u8 = 2;
+        let _ = tx.send(json!({"type": "update_progress", "pct": pct, "step": step}));
         let mut cmd = unified_update_command();
-        // stdout is the install log; stderr carries warnings and the truthful
-        // refusal to restart, which the page must see.
+        // stdout is the install log; stderr carries structured OMP_PROGRESS
+        // lines plus warnings and the truthful refusal to restart.
         cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+        // Env var instead of a new flag: older installed updaters that do not
+        // know --progress still run, while the freshly fetched install script
+        // inherits it and emits OMP_PROGRESS lines.
+        cmd.env("OMP_UPDATE_PROGRESS", "1");
         let mut ok = true;
         let mut detail = String::new();
-        let mut pct: u8 = 4;
+        let mut last_line = String::new();
         match cmd.spawn() {
             Ok(mut child) => {
                 if let Some(err) = child.stderr.take() {
@@ -3480,16 +3498,37 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
                         if line.is_empty() {
                             continue;
                         }
-                        detail = line.chars().take(400).collect();
-                        pct = (pct + 8).min(92);
+                        if let Some((p, key, text)) = parse_update_progress(&line) {
+                            pct = p;
+                            if !key.is_empty() {
+                                step = key;
+                            }
+                            let _ = tx.send(json!({
+                                "type": "update_progress", "pct": pct, "step": step, "line": text
+                            }));
+                            continue;
+                        }
+                        last_line = line.chars().take(400).collect();
                         let _ = tx.send(json!({
                             "type": "update_progress", "pct": pct, "step": step,
-                            "line": detail.clone()
+                            "line": last_line.clone()
                         }));
                     }
                 }
-                if !matches!(child.wait(), Ok(s) if s.success()) {
-                    ok = false;
+                match child.wait() {
+                    Ok(s) if s.success() => {}
+                    Ok(s) => {
+                        ok = false;
+                        detail = if last_line.is_empty() {
+                            format!("cập nhật thất bại (exit {})", s.code().unwrap_or(-1))
+                        } else {
+                            last_line.trim().to_string()
+                        };
+                    }
+                    Err(e) => {
+                        ok = false;
+                        detail = e.to_string();
+                    }
                 }
             }
             Err(e) => {
@@ -3505,11 +3544,9 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
                 #[cfg(not(windows))]
                 {
                     restart = true;
+                    let _ = tx.send(json!({"type": "update_progress", "pct": 97, "step": "restart"}));
                 }
             }
-            let _ = tx.send(json!({"type": "update_progress", "pct": 98, "step": step}));
-        }
-        if ok {
             let _ = tx.send(json!({"type": "update_progress", "pct": 100, "step": "done"}));
         }
         let _ = tx.send(json!({
@@ -4357,6 +4394,19 @@ mod tests {
         assert_eq!(secs, 1_796_608_985);
         assert!(session_created(Path::new("/s/no-stamp.jsonl")).is_none());
         assert!(session_created(Path::new("/s/9999-99-99T00-00-00-000Z_x.jsonl")).is_none());
+    }
+
+    #[test]
+    fn update_progress_lines_parse_and_reject_garbage() {
+        assert_eq!(
+            parse_update_progress("OMP_PROGRESS\t50\tweb_download\tomp-web-darwin-arm64"),
+            Some((50, "web_download".into(), "omp-web-darwin-arm64".into()))
+        );
+        assert_eq!(
+            parse_update_progress("OMP_PROGRESS\t200\tbad\tx"),
+            None
+        );
+        assert_eq!(parse_update_progress("warning: something"), None);
     }
 
     #[test]

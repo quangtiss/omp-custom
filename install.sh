@@ -10,6 +10,13 @@ REF="main"
 TARBALL="https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$REF"
 BIN_DIR="${OMP_CUSTOM_BIN_DIR:-$HOME/.local/bin}"
 
+# Machine-readable progress lines for the web bridge (stderr; human output stays
+# on stdout). Enabled only when the updater sets OMP_UPDATE_PROGRESS=1.
+progress() {
+  [ "${OMP_UPDATE_PROGRESS:-}" = 1 ] || return 0
+  printf 'OMP_PROGRESS\t%s\t%s\t%s\n' "$1" "$2" "${3:-}" >&2
+}
+
 case "$(uname -s 2>/dev/null || echo unknown)" in
   MINGW*|MSYS*|CYGWIN*)
     echo "Windows: dùng PowerShell thay vì sh:"
@@ -62,6 +69,7 @@ install_web() {
   candidate=""
   if [ -z "${OMP_CUSTOM_FORCE_PREBUILT:-}" ] && [ -d "$web_src" ] && [ -f "$web_src/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
     echo "Đang build omp-web từ source…"
+    progress 46 web_build "omp-web (source)"
     if ( cd "$web_src" && cargo build --release --quiet ); then
       if [ -x "$web_src/target/release/omp-web" ]; then
         candidate="$web_src/target/release/omp-web"
@@ -79,6 +87,7 @@ install_web() {
       return 1
     fi
     asset="omp-web-$platform"
+    progress 50 web_download "$asset"
     tmp="$BIN_DIR/.omp-web-server.download"
     rm -f "$tmp"
     ok=0
@@ -115,11 +124,13 @@ install_web() {
     candidate="$tmp"
   fi
 
+  progress 62 web_install "omp-web-server"
   cp "$candidate" "$BIN_DIR/.omp-web-server.tmp"
   chmod +x "$BIN_DIR/.omp-web-server.tmp"
   mv -f "$BIN_DIR/.omp-web-server.tmp" "$BIN_DIR/omp-web-server"
   rm -f "$BIN_DIR/.omp-web-server.download"
   echo "installed: omp-web-server"
+  progress 68 web "omp-web-server"
 }
 
 CLEANUP_DIR=""
@@ -157,6 +168,7 @@ fi
 
 if [ -z "$REPO_DIR" ]; then
   echo "Đang tải omp-custom ($REF)..."
+  progress 4 prepare "omp-custom ($REF)"
   CLEANUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/omp-custom.XXXXXX")"
   fetch "$TARBALL" | tar -xz -C "$CLEANUP_DIR"
   # GitHub tarball bọc trong một thư mục; tìm nó thay vì dựa vào --strip-components (busybox tar không có).
@@ -168,8 +180,10 @@ if [ -z "$REPO_DIR" ]; then
 fi
 
 # 2. Cài omp nếu máy chưa có.
+progress 8 prepare "repository ready"
 if ! command -v omp >/dev/null 2>&1; then
   echo "Chưa có omp, đang cài từ https://omp.sh/install ..."
+  progress 14 engine "installing omp"
   fetch https://omp.sh/install | sh
   PATH="$BIN_DIR:$HOME/bin:/usr/local/bin:$PATH"
   export PATH
@@ -212,6 +226,7 @@ install_tree() {
   done
 }
 
+progress 24 custom "config, extensions, skills"
 install_file "$REPO_DIR/config/config.yml" "$AGENT_DIR/config.yml" config.yml
 install_file "$REPO_DIR/config/models.yml" "$AGENT_DIR/models.yml" models.yml
 install_file "$REPO_DIR/config/mcp.json" "$AGENT_DIR/mcp.json" mcp.json
@@ -238,9 +253,11 @@ for f in "$REPO_DIR"/themes/*.json; do
 done
 
 chmod 600 "$AGENT_DIR/config.yml" "$AGENT_DIR/models.yml" 2>/dev/null || true
+progress 38 custom ""
 
 # 4. CLI updater, omp-web server binary + install stamp.
 mkdir -p "$BIN_DIR"
+progress 42 web ""
 install_web
 if [ -d "$REPO_DIR/bin" ]; then
   for f in "$REPO_DIR"/bin/*; do
@@ -256,6 +273,7 @@ if [ -d "$REPO_DIR/bin" ]; then
     echo "installed: $BIN_DIR/$name"
   done
 fi
+progress 72 custom "CLI wrappers"
 
 VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
 VERSION="${VERSION:-unknown}"
@@ -264,6 +282,7 @@ cat > "$AGENT_DIR/.omp-custom.json" <<EOF
 {"version":"$VERSION","commit":"$COMMIT","installed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 EOF
 echo "installed: .omp-custom.json (v$VERSION)"
+progress 76 stamp "v$VERSION"
 
 if [ -d "$BACKUP_DIR" ]; then
   echo "Bản cũ đã sao lưu tại: $BACKUP_DIR"
@@ -271,6 +290,7 @@ fi
 
 # 5. CLI phụ thuộc. Bỏ qua bằng OMP_CUSTOM_SKIP_DEPS=1.
 if [ -z "${OMP_CUSTOM_SKIP_DEPS:-}" ]; then
+  progress 78 deps ""
   if command -v rtk >/dev/null 2>&1; then
     echo "rtk: đã có ($(rtk --version 2>/dev/null | head -1))"
   elif command -v brew >/dev/null 2>&1; then
@@ -326,6 +346,7 @@ fi
 # 6. desktop-input: build từ repo, không phải dependency ngoài, nên không nằm trong cổng SKIP_DEPS.
 # Chỉ macOS, vì CGEvent và Vision không có trên Linux/Windows.
 if [ -z "${OMP_CUSTOM_SKIP_TOOLS:-}" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -d "$REPO_DIR/tools/mac" ]; then
+  progress 82 tools ""
   if command -v swiftc >/dev/null 2>&1; then
     mkdir -p "$BIN_DIR"
     for tool in vn-type ocr; do
@@ -344,4 +365,5 @@ if [ -z "${OMP_CUSTOM_SKIP_TOOLS:-}" ] && [ "$(uname -s 2>/dev/null)" = "Darwin"
   fi
 fi
 
+progress 84 custom ""
 echo "Xong. Chạy 'omp' để kiểm tra."

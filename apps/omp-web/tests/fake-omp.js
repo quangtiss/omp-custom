@@ -706,10 +706,12 @@ rl.on('line', (line) => {
       break;
     case 'update_run':
       // The bridge answers with update_result; the fake never updates anything.
-      // Report a couple of steps first so the rail bar has something to draw.
-      setTimeout(() => send({ type: 'update_progress', pct: 8, step: 'web' }), 60);
-      setTimeout(() => send({ type: 'update_progress', pct: 46, step: 'engine' }), 160);
-      setTimeout(() => send({ type: 'update_result', layer: v.layer || 'all', ok: true, detail: '' }), 900);
+      // Report step keys/new lines like the real updater's OMP_PROGRESS stream.
+      setTimeout(() => send({ type: 'update_progress', pct: 8, step: 'prepare', line: '' }), 60);
+      setTimeout(() => send({ type: 'update_progress', pct: 24, step: 'custom', line: 'config, extensions, skills' }), 180);
+      setTimeout(() => send({ type: 'update_progress', pct: 50, step: 'web_download', line: 'omp-web-darwin-arm64' }), 520);
+      setTimeout(() => send({ type: 'update_progress', pct: 86, step: 'engine', line: '' }), 760);
+      setTimeout(() => send({ type: 'update_result', layer: v.layer || 'all', ok: true, detail: '' }), 2300);
       break;
     default:
       if (v.id) send({ type: 'response', id: v.id, command: v.type, success: true, data: {} });

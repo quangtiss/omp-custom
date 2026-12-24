@@ -4,6 +4,7 @@ $ErrorActionPreference = "Stop"
 $RepoSlug = "quangtiss/omp-custom"
 $Raw = "https://raw.githubusercontent.com/$RepoSlug/main"
 $InstallScriptUrl = if ($env:OMP_CUSTOM_INSTALL_PS1_URL) { $env:OMP_CUSTOM_INSTALL_PS1_URL } else { "$Raw/install.ps1" }
+$InstallScriptPath = $env:OMP_CUSTOM_INSTALL_PS1_PATH
 $VersionUrl = if ($env:OMP_CUSTOM_VERSION_URL) { $env:OMP_CUSTOM_VERSION_URL } else { "$Raw/VERSION" }
 $AgentDir = if ($env:OMP_AGENT_DIR) { $env:OMP_AGENT_DIR }
              elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }
@@ -11,6 +12,7 @@ $AgentDir = if ($env:OMP_AGENT_DIR) { $env:OMP_AGENT_DIR }
 $Stamp = Join-Path $AgentDir ".omp-custom.json"
 $Check = $false
 $Quiet = $false
+$Progress = ($env:OMP_UPDATE_PROGRESS -eq "1")
 $NoRestart = $false
 $Help = $false
 
@@ -19,6 +21,7 @@ foreach ($arg in $args) {
         "--check" { $Check = $true }
         "--quiet" { $Quiet = $true }
         "-q" { $Quiet = $true }
+        "--progress" { $Progress = $true }
         "--no-restart" { $NoRestart = $true }
         "-h" { $Help = $true }
         "--help" { $Help = $true }
@@ -37,6 +40,13 @@ foreach ($arg in $args) {
 
 function Write-Say([string]$Message) {
     if (-not $Quiet) { Write-Host $Message }
+}
+
+function Write-UpdateProgress {
+    param([int]$Pct, [string]$Key, [string]$Detail = "")
+    if ($Progress) {
+        [Console]::Error.WriteLine("OMP_PROGRESS`t$Pct`t$Key`t$Detail")
+    }
 }
 
 function Get-InstalledVersion {
@@ -84,11 +94,12 @@ function Get-WebBinary {
 
 if ($Help) {
     $helpText = @"
-Usage: omp-custom-update [--check|--quiet|--no-restart]
+Usage: omp-custom-update [--check|--quiet|--progress|--no-restart]
 
   (no args)       update omp engine, omp-custom and omp-web in one command
   --check         compare installed version with main
   --quiet         errors only
+  --progress      emit OMP_PROGRESS lines on stderr (used by the web bridge)
   --no-restart    do not restart omp-web (the web bridge restarts itself)
 "@
     Write-Host $helpText
@@ -123,18 +134,28 @@ if ($Check) {
 
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
 try {
+    if ($Progress) { $env:OMP_UPDATE_PROGRESS = "1" }
+    Write-UpdateProgress 2 "prepare" ""
     Write-Say "Updating omp-custom + omp-web..."
-    $installText = (Invoke-WebRequest -UseBasicParsing $InstallScriptUrl).Content
-    if ($installText -is [byte[]]) { $installText = [Text.Encoding]::UTF8.GetString($installText) }
+    Write-UpdateProgress 4 "prepare" "omp-custom + omp-web"
+    if ($InstallScriptPath -and (Test-Path $InstallScriptPath)) {
+        $installText = Get-Content -Path $InstallScriptPath -Raw
+    } else {
+        $installText = (Invoke-WebRequest -UseBasicParsing $InstallScriptUrl).Content
+        if ($installText -is [byte[]]) { $installText = [Text.Encoding]::UTF8.GetString($installText) }
+    }
     Invoke-Expression $installText
+    Write-UpdateProgress 84 "custom" ""
 
     Write-Say "Updating omp engine..."
+    Write-UpdateProgress 86 "engine" ""
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
     if (-not (Get-Command omp -ErrorAction SilentlyContinue)) {
         throw "omp command not found after install."
     }
     if ($Quiet) { & omp update | Out-Null } else { & omp update }
     if ($LASTEXITCODE -ne 0) { throw "omp update failed (exit $LASTEXITCODE)." }
+    Write-UpdateProgress 92 "engine" ""
 
     if (-not $NoRestart) {
         $webManager = Join-Path $PSScriptRoot "omp-web.ps1"
@@ -153,6 +174,7 @@ try {
                     Remove-Item -Force $busyFile -ErrorAction SilentlyContinue
                 }
                 Write-Say "Restarting omp-web on port $port..."
+                Write-UpdateProgress 94 "restart" ""
                 try { & powershell -NoProfile -ExecutionPolicy Bypass -File $webManager restart $port | Out-Null } catch { Write-Warning "Could not restart omp-web port ${port}: $_" }
             }
             if ($busySkipped -gt 0) {
@@ -160,6 +182,7 @@ try {
             }
         }
     }
+    Write-UpdateProgress 98 "restart" ""
     Write-Say "Updated omp engine, omp-custom and omp-web."
 } catch {
     [Console]::Error.WriteLine("Update failed: $_")

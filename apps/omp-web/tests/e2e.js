@@ -55,10 +55,24 @@ const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-agent-'));
 const HOME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-web-home-'));
 const TEST_BIN = path.join(HOME_DIR, 'bin');
 fs.mkdirSync(TEST_BIN);
-for (const name of ['omp', 'omp-custom-update']) {
-  fs.writeFileSync(path.join(TEST_BIN, name), '#!/bin/sh\nsleep 0.25\nexit 0\n');
-  fs.chmodSync(path.join(TEST_BIN, name), 0o755);
-}
+fs.writeFileSync(path.join(TEST_BIN, 'omp'), '#!/bin/sh\nsleep 0.25\nexit 0\n');
+fs.chmodSync(path.join(TEST_BIN, 'omp'), 0o755);
+// Same OMP_PROGRESS contract as the real updater, paced so the modal checks can
+// observe the live percent, step and detail before update_result arrives.
+fs.writeFileSync(path.join(TEST_BIN, 'omp-custom-update'), `#!/bin/sh
+if [ "\${OMP_UPDATE_PROGRESS:-}" = 1 ]; then
+  printf 'OMP_PROGRESS\\t8\\tprepare\\t\\n' >&2
+  sleep 0.2
+  printf 'OMP_PROGRESS\\t24\\tcustom\\tconfig, extensions, skills\\n' >&2
+  sleep 0.2
+  printf 'OMP_PROGRESS\\t50\\tweb_download\\tomp-web-darwin-arm64\\n' >&2
+  sleep 0.8
+  printf 'OMP_PROGRESS\\t86\\tengine\\t\\n' >&2
+  sleep 0.8
+fi
+exit 0
+`);
+fs.chmodSync(path.join(TEST_BIN, 'omp-custom-update'), 0o755);
 // The update restart shell looks for an omp-web wrapper on PATH; make it a no-op.
 fs.writeFileSync(path.join(TEST_BIN, 'omp-web'), '#!/bin/sh\nexit 0\n');
 fs.chmodSync(path.join(TEST_BIN, 'omp-web'), 0o755);
@@ -1203,7 +1217,10 @@ const check = (name, ok, detail) => {
       () => {
         const bar = document.getElementById('railUpdateBar');
         const fill = document.getElementById('railUpdateFill');
-        return bar && !bar.classList.contains('hidden') && parseInt(fill.style.width, 10) > 0;
+        const modal = document.querySelector('#modalRoot [data-updating="1"]');
+        const pct = document.getElementById('updatePct');
+        return bar && !bar.classList.contains('hidden') && parseInt(fill.style.width, 10) > 0
+          && modal && pct && parseInt(pct.textContent, 10) >= 24;
       },
       null,
       { timeout: 4000 },
@@ -1214,11 +1231,61 @@ const check = (name, ok, detail) => {
       note: document.getElementById('railUpdateNote').textContent,
     }));
     check('the rail shows update progress', sawProgress && parseInt(progressUi.bar, 10) > 0, JSON.stringify(progressUi));
+    const runningModal = await page.waitForFunction(
+      () => {
+        const modal = document.querySelector('#modalRoot [data-updating="1"]');
+        const pct = document.getElementById('updatePct');
+        const step = document.getElementById('updateStep');
+        const detail = document.getElementById('updateDetail');
+        if (!modal || !pct || parseInt(pct.textContent, 10) < 50) return null;
+        return {
+          pct: pct.textContent,
+          step: step?.textContent || '',
+          detail: detail?.textContent || '',
+          buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
+          checkDisabled: document.getElementById('updateCheck')?.disabled === true,
+        };
+      },
+      null,
+      { timeout: 4000 },
+    ).then(() => true).catch(() => false);
+    const modalProgress = await page.evaluate(() => ({
+      open: !document.getElementById('scrim').classList.contains('hidden'),
+      pct: document.getElementById('updatePct')?.textContent || '',
+      step: document.getElementById('updateStep')?.textContent || '',
+      detail: document.getElementById('updateDetail')?.textContent || '',
+      buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
+      checkDisabled: document.getElementById('updateCheck')?.disabled === true,
+    }));
+    check('the update dialog shows live percent, step and detail',
+      runningModal && modalProgress.open && parseInt(modalProgress.pct, 10) >= 24
+        && /Đang (cài|cập nhật|tải|build|khởi động)/.test(modalProgress.step)
+        && /omp-web|omp-custom|engine|tool/.test(modalProgress.detail)
+        && modalProgress.buttons === 0 && modalProgress.checkDisabled,
+      JSON.stringify(modalProgress));
+
+    // Closing the dialog keeps the update running; clicking the rail entry again
+    // must reopen the live progress view, never the old update-request form.
+    await page.evaluate(() => document.getElementById('updateClose').click());
+    await page.waitForFunction(() => document.getElementById('scrim').classList.contains('hidden'), null, { timeout: 2000 });
+    await page.evaluate(() => document.getElementById('railUpdateBtn').click());
+    await page.waitForSelector('#modalRoot [data-updating="1"]', { timeout: 2000 });
+    const reopenedModal = await page.evaluate(() => ({
+      pct: document.getElementById('updatePct')?.textContent || '',
+      step: document.getElementById('updateStep')?.textContent || '',
+      buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
+      checkDisabled: document.getElementById('updateCheck')?.disabled === true,
+    }));
+    check('clicking progress while updating reopens the live progress dialog',
+      parseInt(reopenedModal.pct, 10) > 0 && !!reopenedModal.step
+        && reopenedModal.buttons === 0 && reopenedModal.checkDisabled,
+      JSON.stringify(reopenedModal));
     const updateHidden = await page.waitForFunction(
       () => document.getElementById('updateBadge').classList.contains('hidden')
-        && document.getElementById('railUpdateBtn').classList.contains('hidden'),
+        && document.getElementById('railUpdateBtn').classList.contains('hidden')
+        && document.getElementById('scrim').classList.contains('hidden'),
       null,
-      { timeout: 5000 },
+      { timeout: 6000 },
     ).then(() => true).catch(() => false);
     check('the update entry disappears once the update finishes', updateHidden);
 

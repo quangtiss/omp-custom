@@ -1767,7 +1767,8 @@
           if (S.modalKind === 'update') renderUpdateModal();
           break;
         case 'update_progress':
-          // The run reports its position from the server; the rail owns the bar.
+          // The run reports its position from the server; the rail owns the bar
+          // and the modal shows the live step/percent while it is open.
           if (!S.updating) S.updating = 'all';
           S.updateProgress = {
             pct: Math.max(0, Math.min(100, Number(v.pct) || 0)),
@@ -1776,6 +1777,7 @@
           };
           renderUpdateEntry();
           renderHeader();
+          refreshUpdateModalProgress();
           break;
         case 'update_result': {
           closeModal();
@@ -6309,6 +6311,17 @@
   }
 
   const UPDATE_STEP = {
+    prepare: 'Preparing update…',
+    custom: 'Installing omp-custom (config, extensions, skills)…',
+    web: 'Installing omp-web server…',
+    web_build: 'Building omp-web from source…',
+    web_download: 'Downloading prebuilt omp-web…',
+    web_install: 'Installing omp-web binary…',
+    engine: 'Updating the omp engine…',
+    stamp: 'Saving version info…',
+    deps: 'Checking optional tools…',
+    tools: 'Checking desktop tools…',
+    restart: 'Restarting omp-web…',
     update: 'Updating omp, omp-custom and omp-web…',
     done: 'Update complete',
   };
@@ -6321,7 +6334,10 @@
     const p = S.updateProgress;
     const text = $('railUpdateText');
     const bar = $('railUpdateBar');
-    btn.disabled = !!S.updating;
+    // Keep the entry clickable while running: clicking it must open the live
+    // progress dialog instead of a dead disabled control.
+    btn.disabled = false;
+    btn.classList.toggle('running', !!S.updating);
     // No pending update and nothing running: no entry at all. "Check for
     // updates" lives in the palette/settings when there is nothing to show.
     btn.classList.toggle('hidden', !S.updating && !(u && u.available));
@@ -6336,8 +6352,38 @@
       bar.setAttribute('aria-valuenow', String(p.pct));
     }
     const note = $('railUpdateNote');
-    note.textContent = p && p.line ? p.line : (p ? T(UPDATE_STEP[p.step] || 'Updating…') : '');
+    const label = p ? T(UPDATE_STEP[p.step] || 'Updating…') : '';
+    note.textContent = p ? (p.line ? `${label} · ${p.line}` : label) : '';
     note.classList.toggle('hidden', !active || !note.textContent);
+  }
+
+  function renderUpdateRunning() {
+    const p = S.updateProgress || { pct: 0, step: 'prepare', line: '' };
+    const pct = Math.max(0, Math.min(100, Number(p.pct) || 0));
+    const label = T(UPDATE_STEP[p.step] || 'Updating…');
+    const detail = String(p.line || '').trim();
+    return `<div class="update-all update-running" data-updating="1">
+      <div class="update-progress-head">
+        <span class="update-pct" id="updatePct">${pct}%</span>
+        <span class="update-step" id="updateStep">${esc(label)}</span>
+      </div>
+      <div class="update-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(T('Update progress'))}">
+        <i id="updateFill" style="width:${pct}%"></i>
+      </div>
+      <p class="update-current" id="updateDetail">${esc(detail ? `${label} · ${detail}` : label)}</p>
+      <p class="muted">${T('You can close this dialog; the update keeps running in the background.')}</p>
+    </div>`;
+  }
+
+  function refreshUpdateModalProgress() {
+    if (S.modalKind !== 'update') return;
+    const body = $('updateBody');
+    if (body) {
+      body.innerHTML = renderUpdateBody();
+      if (window.I18N) I18N.localize(body);
+    }
+    const check = $('updateCheck');
+    if (check) check.disabled = !!S.updating;
   }
 
   function openUpdateModal() {
@@ -6348,7 +6394,7 @@
       kind: 'update',
       small: true,
       body: `<div id="updateBody">${renderUpdateBody()}</div>`,
-      footer: `<button class="btn" id="updateClose">Close</button><button class="btn" id="updateCheck">Check again</button>`,
+      footer: `<button class="btn" id="updateClose">Close</button><button class="btn" id="updateCheck"${S.updating ? ' disabled' : ''}>Check again</button>`,
       onMount: () => {
         $('updateClose').onclick = closeModal;
         $('updateCheck').onclick = () => { checkUpdates(); setTimeout(renderUpdateModal, 600); };
@@ -6362,17 +6408,18 @@
   function runUpdateLayer() {
     const t = activeTab() || S.tabs[0];
     if (!t) { ghost(T('Connection lost')); return; }
-    closeModal();
     S.updating = 'all';
-    S.updateProgress = { pct: 0, step: 'update', line: '' };
+    S.updateProgress = { pct: 1, step: 'prepare', line: '' };
     renderUpdateEntry();
     renderHeader();
+    refreshUpdateModalProgress();
     ghost(T('Updating…'));
     if (t.send({ type: 'update_run', layer: 'all' }) === false) {
       S.updating = '';
       S.updateProgress = null;
       renderUpdateEntry();
       renderHeader();
+      refreshUpdateModalProgress();
       ghost(T('Connection lost'));
     }
   }
@@ -6380,6 +6427,7 @@
   // One unified update: core omp + omp-custom (config/extensions/skills) +
   // omp-web binary are installed and running instances are restarted together.
   function renderUpdateBody() {
+    if (S.updating) return renderUpdateRunning();
     const u = S.update;
     const current = (u && u.current) || '—';
     const latest = (u && u.latest) || '';

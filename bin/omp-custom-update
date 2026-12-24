@@ -7,6 +7,7 @@
 #   omp-custom-update --check       kiểm tra bản hiện tại / bản trên main
 #   omp-custom-update --quiet       chỉ in lỗi (web UI dùng)
 #   omp-custom-update --no-restart  cập nhật nhưng không khởi động lại omp-web
+#   omp-custom-update --progress    in dòng OMP_PROGRESS cho web bridge
 set -eu
 
 RAW="https://raw.githubusercontent.com/quangtiss/omp-custom/main"
@@ -14,6 +15,7 @@ AGENT_DIR="${OMP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}}"
 BIN_DIR="${OMP_CUSTOM_BIN_DIR:-$HOME/.local/bin}"
 STAMP="$AGENT_DIR/.omp-custom.json"
 QUIET=0
+PROGRESS=0
 CHECK_ONLY=0
 RESTART_INSTANCES=1
 
@@ -29,6 +31,10 @@ say() {
 }
 err() {
   printf '%s\n' "$*" >&2
+}
+progress() {
+  [ "$PROGRESS" = 1 ] || return 0
+  printf 'OMP_PROGRESS\t%s\t%s\t%s\n' "$1" "$2" "${3:-}" >&2
 }
 
 installed_version() {
@@ -87,11 +93,17 @@ web_binary() {
 # otherwise downloaded prebuilt for this platform).
 update_custom_web() {
   say "Đang cập nhật omp-custom + omp-web (config, extensions, skills, web server)…"
+  progress 5 prepare "omp-custom + omp-web"
   if [ "$QUIET" = 1 ]; then
-    fetch "$RAW/install.sh" | sh >/dev/null
+    if ! fetch "$RAW/install.sh" | sh >/dev/null; then
+      return 1
+    fi
   else
-    fetch "$RAW/install.sh" | sh
+    if ! fetch "$RAW/install.sh" | sh; then
+      return 1
+    fi
   fi
+  progress 84 custom ""
 }
 
 update_engine() {
@@ -100,11 +112,17 @@ update_engine() {
     return 1
   fi
   say "Đang cập nhật engine omp…"
+  progress 86 engine ""
   if [ "$QUIET" = 1 ]; then
-    omp update >/dev/null
+    if ! omp update >/dev/null; then
+      return 1
+    fi
   else
-    omp update
+    if ! omp update; then
+      return 1
+    fi
   fi
+  progress 92 engine ""
 }
 
 restart_web() {
@@ -128,6 +146,7 @@ restart_web() {
     fi
     if [ "$restart_any" = 0 ]; then
       say "Đang khởi động lại omp-web…"
+      progress 94 restart ""
       restart_any=1
     fi
     saved_cwd=$(sed -n 's/^cwd=//p' "$f" | head -n 1)
@@ -139,6 +158,9 @@ restart_web() {
     # `err` because the web UI calls with --quiet and needs the truthful reason.
     err "Có $busy_skipped phiên omp đang chạy — không khởi động lại để không dừng lượt đang chạy."
     err "Bản mới có hiệu lực ở lần khởi động lại kế tiếp: omp-web restart"
+  fi
+  if [ "$restart_any" = 1 ]; then
+    progress 98 restart ""
   fi
   return 0
 }
@@ -178,6 +200,7 @@ check_all() {
 for arg in "$@"; do
   case "$arg" in
     --quiet|-q) QUIET=1 ;;
+    --progress) PROGRESS=1 ;;
     --no-restart) RESTART_INSTANCES=0 ;;
     --check|check) CHECK_ONLY=1 ;;
     -h|--help) ;;
@@ -195,12 +218,13 @@ if [ $# -gt 0 ]; then
   case "$1" in
     -h|--help)
       cat <<'EOF'
-Dùng: omp-custom-update [--check|--quiet|--no-restart]
+Dùng: omp-custom-update [--check|--quiet|--progress|--no-restart]
 
   (không tham số)  cập nhật engine omp, omp-custom (config/extensions/skills)
                    và omp-web (binary + restart instance đang chạy) trong một lệnh
   --check          kiểm tra bản hiện tại / bản mới trên main
   --quiet          chỉ in lỗi (web UI dùng)
+  --progress       in tiến trình OMP_PROGRESS trên stderr (web bridge dùng)
   --no-restart     cập nhật nhưng không khởi động lại omp-web
 
 Biến môi trường:
@@ -214,14 +238,24 @@ EOF
   esac
 fi
 
+if [ "${OMP_UPDATE_PROGRESS:-}" = 1 ]; then
+  PROGRESS=1
+fi
+
 if [ "$CHECK_ONLY" = 1 ]; then
   check_all
   exit $?
 fi
 
+if [ "$PROGRESS" = 1 ]; then
+  OMP_UPDATE_PROGRESS=1
+  export OMP_UPDATE_PROGRESS
+fi
+
 # One update covers everything. The install step also installs omp if missing and
 # installs/updates omp-web-server without requiring cargo on the machine.
 failed=0
+progress 2 prepare ""
 if update_custom_web; then
  :
 else
