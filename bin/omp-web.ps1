@@ -154,7 +154,8 @@ function Next-Port {
 }
 
 $cmd = if ($args.Count -gt 0) { $args[0] } else { "" }
-$rest = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }
+$rest = @()
+if ($args.Count -gt 1) { $rest = @($args[1..($args.Count - 1)]) }
 switch ($cmd) {
     "" { Start-Instance $DefaultPort (Get-Location).Path $true }
     "start" {
