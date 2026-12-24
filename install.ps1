@@ -191,10 +191,15 @@ try {
     Write-UpdateProgress 10 "prepare" "repository ready"
 
     if (-not (Get-Command omp -ErrorAction SilentlyContinue)) {
-        Write-Host "omp not found; installing from https://omp.sh/install.ps1 ..."
+        $ompInstallUrl = if ($env:OMP_CUSTOM_OMP_INSTALL_URL) { $env:OMP_CUSTOM_OMP_INSTALL_URL } else { "https://omp.sh/install.ps1" }
+        Write-Host "omp not found; installing from $ompInstallUrl ..."
         Write-UpdateProgress 14 "engine" "installing omp"
-        Invoke-Expression (Invoke-RestMethod "https://omp.sh/install.ps1")
-        $env:Path = "$env:LOCALAPPDATA\omp;$env:Path"
+        if (Test-Path $ompInstallUrl) {
+            Invoke-Expression (Get-Content -Path $ompInstallUrl -Raw)
+        } else {
+            Invoke-Expression (Invoke-RestMethod $ompInstallUrl)
+        }
+        $env:Path = "$InstallDir;$env:LOCALAPPDATA\omp;$env:Path"
     }
     Write-UpdateProgress 18 "engine" "omp ready"
 

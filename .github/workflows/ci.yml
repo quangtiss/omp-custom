@@ -136,3 +136,35 @@ jobs:
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
           Write-Host "windows smoke passed"
+      - name: Fresh Windows machine without omp bootstraps from one command
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path $env:RUNNER_TEMP ("omp-fresh-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $freshInstall = Join-Path $tmp "install"
+          $freshAgent = Join-Path $tmp "agent"
+          $fakeInstaller = Join-Path $tmp "fake-omp-install.ps1"
+          @'
+          $dir = $env:OMP_INSTALL_DIR
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Set-Content -Path (Join-Path $dir "omp.cmd") -Value "@echo off`r`nif `"%1`"==`"--version`" echo omp/19.8.2`r`nexit /b 0`r`n" -Encoding ASCII
+          '@ | Set-Content -Path $fakeInstaller -Encoding ASCII
+
+          $env:OMP_CUSTOM_DIR = (Get-Location).Path
+          $env:OMP_AGENT_DIR = $freshAgent
+          $env:OMP_INSTALL_DIR = $freshInstall
+          $env:OMP_CUSTOM_OMP_INSTALL_URL = $fakeInstaller
+          $env:OMP_CUSTOM_SKIP_DEPS = "1"
+          $env:OMP_UPDATE_PROGRESS = "1"
+          $env:OMP_WEB_BINARY_URL = (Resolve-Path "apps/omp-web/target/release/omp-web.exe").Path
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "fresh install.ps1 failed" }
+          if ($out -notmatch "OMP_PROGRESS`t14`tengine") { throw "fresh install did not report installing omp" }
+          if ($out -match "Building omp-web from source") { throw "fresh Windows install attempted source build" }
+          foreach ($f in @("omp.cmd", "omp-web-server.exe", "omp-web.cmd", "omp-custom-update.cmd")) {
+            if (-not (Test-Path (Join-Path $freshInstall $f))) { throw "fresh install missing $f" }
+          }
+          Write-Host "fresh Windows bootstrap passed"

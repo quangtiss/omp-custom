@@ -42,12 +42,25 @@ printf 'fake omp-web server\n'
 EOF
 chmod +x "$TMP/omp-web-fake"
 
+cat > "$TMP/omp-install.sh" <<EOF
+#!/bin/sh
+mkdir -p "\$HOME/.local/bin"
+cat > "\$HOME/.local/bin/omp" <<'OMP'
+#!/bin/sh
+if [ "\${1:-}" = "--version" ]; then printf 'omp/19.8.2\n'; fi
+exit 0
+OMP
+chmod +x "\$HOME/.local/bin/omp"
+EOF
+chmod +x "$TMP/omp-install.sh"
+
 cat > "$FAKEBIN/curl" <<EOF
 #!/bin/sh
 url=""
 for a in "\$@"; do url="\$a"; done
 case "\$url" in
   */install.sh) cat "$ROOT/install.sh" ;;
+  */install) cat "$TMP/omp-install.sh" ;;
   */VERSION) cat "$ROOT/VERSION" ;;
   *) exit 22 ;;
 esac
@@ -116,6 +129,27 @@ env -i HOME="$HOME_DIR" PATH="$FAKEBIN:$HOME_DIR/.local/bin:/usr/bin:/bin:/usr/s
   "$HOME_DIR/.local/bin/omp-custom-update" web --quiet >/dev/null 2>&1
 grep -q '^omp update$' "$TMP/omp.log"
 echo "ok legacy layer argument still updates engine + custom + web"
+
+# Fresh machine: no omp, no omp-custom, no cargo. Pipe install (the exact path
+# used by old omp-custom < 0.8 "custom" updater too) must bootstrap omp + web.
+FRESH_HOME="$TMP/fresh-home"
+FRESH_AGENT="$TMP/fresh-agent"
+FRESH_BIN="$TMP/fresh-bin"
+mkdir -p "$FRESH_HOME" "$FRESH_AGENT" "$FRESH_BIN"
+cp "$FAKEBIN/curl" "$FRESH_BIN/curl"
+chmod +x "$FRESH_BIN/curl"
+env -i HOME="$FRESH_HOME" PATH="$FRESH_BIN:/usr/bin:/bin:/usr/sbin:/sbin" \
+  OMP_AGENT_DIR="$FRESH_AGENT" OMP_CUSTOM_DIR="$ROOT" \
+  OMP_CUSTOM_SKIP_DEPS=1 OMP_CUSTOM_SKIP_TOOLS=1 \
+  OMP_WEB_BINARY_URL="$TMP/omp-web-fake" \
+  sh -c 'curl -fsSL https://raw.githubusercontent.com/quangtiss/omp-custom/main/install.sh | sh' \
+  > "$TMP/fresh.out" 2> "$TMP/fresh.err"
+test -x "$FRESH_HOME/.local/bin/omp"
+test -x "$FRESH_HOME/.local/bin/omp-web-server"
+test -x "$FRESH_HOME/.local/bin/omp-web"
+test -x "$FRESH_HOME/.local/bin/omp-custom-update"
+grep -q '"version":"'"$(tr -d '[:space:]' < "$ROOT/VERSION")"'"' "$FRESH_AGENT/.omp-custom.json"
+echo "ok fresh machine without omp (and legacy custom update path) bootstraps omp + omp-web + runner"
 
 # Real no-cargo machine check: PATH used by install.sh was empty of cargo.
 env -i PATH="$NO_CARGO_PATH" sh -c '! command -v cargo >/dev/null 2>&1' || {

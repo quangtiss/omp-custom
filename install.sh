@@ -182,10 +182,11 @@ fi
 # 2. Cài omp nếu máy chưa có.
 progress 8 prepare "repository ready"
 if ! command -v omp >/dev/null 2>&1; then
-  echo "Chưa có omp, đang cài từ https://omp.sh/install ..."
+  omp_install_url="${OMP_CUSTOM_OMP_INSTALL_URL:-https://omp.sh/install}"
+  echo "Chưa có omp, đang cài từ $omp_install_url ..."
   progress 14 engine "installing omp"
-  fetch https://omp.sh/install | sh
-  PATH="$BIN_DIR:$HOME/bin:/usr/local/bin:$PATH"
+  fetch "$omp_install_url" | sh
+  PATH="$BIN_DIR:$HOME/.local/bin:$HOME/bin:$HOME/.omp/bin:/usr/local/bin:$PATH"
   export PATH
 fi
 
