@@ -14,7 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          # Build both macOS targets on the Intel runner: Apple clang cross-compiles
+          # arm64 from the SDK, while arm64 runner capacity can queue indefinitely.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             asset: omp-web-darwin-arm64
             linker: ""
