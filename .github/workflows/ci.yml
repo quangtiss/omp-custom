@@ -170,7 +170,9 @@ jobs:
           $statusOut = & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") status 2>&1 | Out-String
           Write-Host $statusOut
           if ($LASTEXITCODE -ne 0 -or $statusOut -notmatch "18996") { throw "wrapper status did not list port 18996" }
-          $url = (($statusOut -split "`n" | Where-Object { $_ -match "18996" } | Select-Object -First 1) -split "\s+")[-1]
+          $statusLine = (($statusOut -split "`r?`n" | Where-Object { $_ -match "18996" } | Select-Object -First 1))
+          $url = ($statusLine.Trim() -split "\s+")[-1]
+          if ($url -notmatch "^http://127\.0\.0\.1:18996/") { throw "could not extract URL from status: $statusLine" }
           $body = (Invoke-WebRequest -UseBasicParsing -Uri $url).Content
           if ($body -notmatch "<!doctype html>") { throw "wrapper-started server did not serve HTML" }
           & (Join-Path $env:OMP_INSTALL_DIR "omp-web.cmd") stop 18996 | Out-Null
