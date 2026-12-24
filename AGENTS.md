@@ -45,6 +45,13 @@ các nguyên tắc dưới đây, sửa thiết kế trước, đừng vá tạm
   - Không reintroduce `omp-custom-update web|engine|custom` như đường cập nhật riêng;
     tham số cũ chỉ được map về cùng lệnh all để tương thích.
   - Windows: `bin/omp-custom-update.ps1` giữ cùng hành vi; `install.ps1` cài wrapper `.cmd`.
+  - **Tương thích bản cũ / máy trắng:** máy chưa có `omp` hoặc chưa từng cài repo này phải cài được bằng một lệnh
+    (installer tự cài `omp` khi thiếu); máy đang dùng bản `omp-custom` cũ phải nâng cấp được bằng đường
+    `omp-custom-update`/installer một lần (giữ map `web|engine|custom|all` về all, env
+    `OMP_UPDATE_PROGRESS`, không bắt flag mới). README phải có mục “Máy trắng hoặc đang dùng bản cũ”
+    giải thích vì sao bản `<0.8.0` có thể fail ở Update all (`Thiếu cargo`/checkout) và cách nâng cấp.
+    Test bắt buộc: `tests/install-update.sh` chạy fresh-no-omp pipe install + legacy custom path + legacy args;
+    CI Windows chạy fresh-no-omp installer. Không được bỏ các test này.
 - Một nguồn version duy nhất: `VERSION`. Mọi artifact/CLI/web đọc cùng số này.
   Mỗi lần phát hành: tăng `VERSION`, tag `vX.Y.Z`; CI `.github/workflows/release.yml`
   build prebuilt `omp-web-server` cho macOS/Linux/Windows lên Release `v*` + rolling

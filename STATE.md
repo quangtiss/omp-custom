@@ -4,6 +4,22 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Tương thích máy trắng & bản omp-custom cũ (2026-12-24)
+
+- Installer Unix/Windows tự cài `omp` khi máy chưa có (kiểm tra lại PATH sau khi
+  cài, gồm cả `~/.local/bin` khi `OMP_CUSTOM_BIN_DIR` khác mặc định); hỗ trợ
+  `OMP_CUSTOM_OMP_INSTALL_URL` để test offline.
+- Máy đang dùng bản cũ (<0.8.0) có thể fail **Update all** vì bản cũ đòi `cargo`
+  hoặc checkout ở bước web (`Thiếu cargo`, `Không thấy .../apps/omp-web`). README có
+  mục “Máy trắng hoặc đang dùng bản cũ”: chạy lại lệnh cài một lần / updater custom
+  / `omp-custom-update` để thay cả bộ; updater mới giữ map tham số tầng cũ và env
+  `OMP_UPDATE_PROGRESS`, server mới dùng env thay vì flag mới.
+- Test: `tests/install-update.sh` thêm case máy trắng không `omp`/không cargo chạy
+  pipe install (đúng đường custom của updater cũ) tạo `omp` + `omp-web-server` +
+  wrapper; CI Windows thêm bước fresh-no-omp bootstrap; `tests/spirit-check.sh`
+  bắt buộc README/AGENTS/test có đường nâng cấp này.
+- `VERSION` bump `0.8.8`.
+
 ## Update progress sống + chốt tinh thần dự án (2026-12-24)
 
 - Updater + `install.sh`/`install.ps1` phát `OMP_PROGRESS\t<pct>\t<step>\t<detail>`

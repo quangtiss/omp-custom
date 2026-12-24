@@ -64,6 +64,16 @@ Về `omp-web` 📦:
 
 `install.sh` từ chối chạy trong Git Bash/MSYS2/Cygwin và chỉ sang `install.ps1`. Không có đường dẫn tuyệt đối hay `~` nào trong cấu hình, nên cùng một bộ file dùng được cho cả ba hệ.
 
+## 🧓 Máy trắng hoặc đang dùng bản cũ
+
+- **Máy chưa từng cài gì / chưa có `omp`:** chạy lệnh cài một lần ở trên. Installer tự cài `omp` từ nguồn chính thức nếu thiếu, rồi cài luôn `omp-web-server` — không cần `cargo`, không cần clone repo trước.
+- **Máy đang dùng bản `omp-custom` cũ (trước `0.8.0`):** bản cũ đó khi bấm **Update all** có thể báo `Thiếu cargo — cài Rust...` hoặc `Không thấy .../apps/omp-web` vì bản cũ đòi `cargo`/checkout cho bước web. Không phải hỏng bản mới — bản cũ chưa có cơ chế prebuilt. Để lên bản mới chỉ cần **một lần**:
+  - chạy lại lệnh cài một lệnh (macOS/Linux/WSL hoặc Windows) ở trên — nó thay cả updater, wrapper và `omp-web`; hoặc
+  - nếu UI cũ có dòng cập nhật riêng cho `omp-custom` (config/extensions/skills), bấm dòng đó thay vì nút **Update all**; hoặc
+  - chạy `omp-custom-update` trong terminal (không tham số).
+  Sau lần nâng cấp đó, updater mới dùng một lệnh thống nhất và nút Cập nhật trong web chạy trơn tru cho các bản sau.
+- Tương thích ngược: updater mới vẫn nhận tham số tầng cũ (`web|engine|custom|all`) và biến `OMP_UPDATE_PROGRESS`; server mới dùng biến môi trường thay vì flag mới để bản updater cũ vẫn cập nhật được.
+
 ## 🌐 Web UI — mở là dùng
 
 Web UI nằm trong `apps/omp-web` và **được cài luôn trong một lệnh cài đặt** dưới dạng binary `omp-web-server` (không cần cargo trên máy đích):

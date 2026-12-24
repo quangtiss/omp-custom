@@ -41,6 +41,17 @@ else
   fail 'README còn mô tả modal 3 nút'
 fi
 
+# 1b. Máy trắng / bản cũ phải có đường nâng cấp rõ ràng và được test.
+need_grep 'Máy trắng hoặc đang dùng bản cũ' README.md 'README có mục máy trắng / bản cũ'
+need_grep 'chưa có `omp`' README.md 'README nói máy chưa có omp vẫn cài một lệnh'
+need_grep 'Thiếu cargo' README.md 'README giải thích lỗi Update all của bản cũ'
+need_grep 'OMP_CUSTOM_OMP_INSTALL_URL' install.sh 'install.sh cài omp khi máy trắng (có URL override)'
+need_grep 'OMP_CUSTOM_OMP_INSTALL_URL' install.ps1 'install.ps1 cài omp khi máy trắng (có URL override)'
+need_grep 'fresh machine without omp' tests/install-update.sh 'test cài máy trắng/không omp'
+need_grep 'Fresh Windows machine without omp' .github/workflows/ci.yml 'CI test cài Windows máy trắng'
+need_grep 'bản cũ' AGENTS.md 'AGENTS quy định tương thích bản cũ/máy trắng'
+need_grep 'chưa có `omp`' AGENTS.md 'AGENTS quy định máy chưa có omp'
+
 # 2. Bộ cài/update giữ một lệnh và luôn có omp-web prebuilt.
 need_grep 'releases/download/web-main' install.sh 'install.sh hiểu prebuilt web-main'
 need_grep 'releases/download/web-main' install.ps1 'install.ps1 hiểu prebuilt web-main'
