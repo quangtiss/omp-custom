@@ -51,7 +51,7 @@ Web UI là source trong `apps/omp-web` và **được cài luôn trong một l�
 omp-web                 # start instance mặc định nếu chưa chạy rồi mở browser
 ```
 
-`install.sh`/`install.ps1` đặt lệnh quản lý `omp-web` vào `~/.local/bin` (Windows: `%LOCALAPPDATA%\omp\omp-web.cmd`):
+`install.sh`/`install.ps1` đặt lệnh quản lý `omp-web` vào `~/.local/bin` (Unix; đổi bằng `OMP_CUSTOM_BIN_DIR`) và `%LOCALAPPDATA%\omp\omp-web.cmd` (Windows):
 
 ```sh
 omp-web                 # mở instance mặc định (tự start nếu chưa chạy)
@@ -79,7 +79,7 @@ omp-custom-update --check  # kiểm tra bản hiện tại / bản mới; exit 1
 ```
 
 - **CLI**: extension `update-check.ts` kiểm tra `VERSION` tối đa 12 giờ/lần; `/update` chạy `omp-custom-update`.
-- **Web UI**: một nút **Cập nhật** duy nhất (pill khi có bản mới); chạy cùng lệnh trên, báo tiến trình và tự restart instance khi không có lượt đang chạy. Nếu có phiên đang chạy thì báo rõ bản mới sẽ có hiệu lực sau `omp-web restart`.
+- **Web UI**: một nút **Cập nhật** duy nhất (pill khi có bản mới); chạy cùng lệnh trên, báo tiến trình và tự restart instance khi không có lượt đang chạy (macOS/Linux/WSL). Trên Windows, Web UI cập nhật xong sẽ nhắc chạy `omp-web restart`; lệnh `omp-custom-update` tự restart. Nếu có phiên đang chạy thì báo rõ bản mới sẽ có hiệu lực sau `omp-web restart`.
 - Tắt kiểm tra: `OMP_CUSTOM_NO_UPDATE_CHECK=1`.
 
 ## Sau khi cài
@@ -196,3 +196,4 @@ Mặc định là static scan (`--no-llm`). Finding có thể false positive v�
 - `extensions/herdr-omp-agent-state.ts` chỉ hoạt động khi chạy trong herdr; không dùng herdr thì bỏ qua được.
 - `install.sh` chỉ dùng POSIX sh + lệnh chuẩn (không cần bash/zsh/brew); `models.yml` chỉ override tên hiển thị nên không phụ thuộc OS.
 - `install.sh`/`install.ps1` không yêu cầu cargo: ưu tiên build source nếu máy có Rust, còn lại tải prebuilt `omp-web-server` từ GitHub Releases.
+- Không hardcode đường dẫn máy dev: Unix dùng `$HOME/.local/bin` + `OMP_CUSTOM_BIN_DIR` / `OMP_WEB_STATE_DIR`; Windows dùng `%LOCALAPPDATA%\omp` + `%LOCALAPPDATA%\omp-web`; state/log của server suy ra theo biến môi trường chuẩn của từng OS (`HOME`/`USERPROFILE`/`LOCALAPPDATA`), không phụ thuộc `cargo`, `brew`, `open`, `xdg-open`, hay `pgrep`.

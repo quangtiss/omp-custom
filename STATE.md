@@ -4,6 +4,21 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Cross-platform hardening (2026-12-24)
+
+- Server `home()` trên Windows dùng `USERPROFILE` (rồi `HOMEDRIVE`+`HOMEPATH`),
+  Unix dùng `HOME`; tránh biến `HOME` kiểu MSYS (`/c/Users/...`) làm hỏng đường dẫn.
+- `state_dir()` mặc định Windows `%LOCALAPPDATA%\omp-web`, Unix `.local/share/omp-web`;
+  wrapper PowerShell export `OMP_WEB_STATE_DIR` cho server và token lưu theo state dir.
+- `omp_bin()` tìm `omp.exe` trên Windows (`PATH`, `%LOCALAPPDATA%\omp`, `~/.local/bin`),
+  Unix giữ các fallback chuẩn; bỏ hardcode checkout `~/Projects/omp-custom` khỏi wrapper.
+- `bin/omp-web` (Unix): fallback `ps` nếu thiếu `pgrep`, tự in URL nếu thiếu `xdg-open`,
+  hỗ trợ `OMP_CUSTOM_BIN_DIR`/`OMP_WEB_STATE_DIR`; `install.sh` cũng dùng
+  `OMP_CUSTOM_BIN_DIR` và không khuyên `brew` trên Linux.
+- `/update` fallback dùng `curl` hoặc `wget`; Windows ưu tiên `%LOCALAPPDATA%\omp\
+  omp-custom-update.ps1`; file test fixture bỏ đường dẫn máy dev.
+- `VERSION` bump `0.8.2`; prebuilt release được CI build lại cho mọi nền tảng.
+
 ## Cài đặt & cập nhật một lệnh (2026-12-24)
 
 - `install.sh`/`install.ps1` cài trọn bộ: omp (nếu thiếu) + config/extensions/skills +
