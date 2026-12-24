@@ -39,7 +39,7 @@ Một lệnh cài **trọn bộ**: script tự cài omp từ nguồn chính th�
 | WSL | `install.sh` | như Linux |
 | Windows | `install.ps1` (PowerShell 5.1+) | không cần Rust/cargo; dùng `winget` nếu có để cài `rtk` |
 
-Nếu máy có `cargo`, installer build `apps/omp-web` từ checkout; nếu không, nó tải binary `omp-web-server` dựng sẵn cho macOS (arm64/x64), Linux (x64/arm64) hoặc Windows (x64) từ GitHub Releases (`web-main` rolling, hoặc release `v<VERSION>`).
+Nếu máy có `cargo`, installer build `apps/omp-web` từ checkout; nếu không, nó tải binary `omp-web-server` dựng sẵn cho macOS (arm64/x64), Linux (x64/arm64, link tĩnh) hoặc Windows (x64) từ GitHub Releases (`web-main` rolling, hoặc release `v<VERSION>`).
 
 `install.sh` từ chối chạy trong Git Bash/MSYS2/Cygwin và chỉ sang `install.ps1`. Không có đường dẫn tuyệt đối hay `~` nào trong cấu hình, nên cùng một bộ file dùng được cho cả ba hệ.
 

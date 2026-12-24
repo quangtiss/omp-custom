@@ -20,24 +20,31 @@ jobs:
             target: aarch64-apple-darwin
             asset: omp-web-darwin-arm64
             linker: ""
+            rustflags: ""
           - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: omp-web-darwin-x64
             linker: ""
+            rustflags: ""
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             asset: omp-web-linux-x64
             linker: musl-gcc
             apt: musl-tools
+            # Static musl binary runs on both glibc and musl (Alpine) distros.
+            rustflags: "-C target-feature=+crt-static"
           - os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             asset: omp-web-linux-arm64
             linker: aarch64-linux-gnu-gcc
             apt: gcc-aarch64-linux-gnu
+            # Static link avoids depending on the runner's glibc version.
+            rustflags: "-C target-feature=+crt-static"
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: omp-web-windows-x64.exe
             linker: ""
+            rustflags: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +61,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           LINKER: ${{ matrix.linker }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           cd apps/omp-web
           if [ -n "$LINKER" ]; then
@@ -65,11 +73,19 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           ASSET: ${{ matrix.asset }}
+          LINKER: ${{ matrix.linker }}
         run: |
           src="apps/omp-web/target/$TARGET/release/omp-web"
           [ -f "$src.exe" ] && src="$src.exe"
           cp "$src" "$ASSET"
           ls -lh "$ASSET"
+          file "$ASSET"
+          if [ "$LINKER" != "" ] && [ "$TARGET" != "x86_64-pc-windows-msvc" ] && [ -n "$(echo "$TARGET" | grep linux)" ]; then
+            file "$ASSET" | grep -q "statically linked\|static-pie linked" || {
+              echo "expected a statically linked Linux binary" >&2
+              exit 1
+            }
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
