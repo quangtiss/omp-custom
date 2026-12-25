@@ -111,7 +111,7 @@ omp-custom-update --check  # kiểm tra bản hiện tại / bản mới; exit 1
 
 - **CLI**: extension `update-check.ts` kiểm tra `VERSION` tối đa 12 giờ/lần; `/update` chạy `omp-custom-update`.
 - **Web UI**: chỉ một nút **Cập nhật**. Khi bắt đầu, hộp thoại **ở lại** và cập nhật trực tiếp % + bước đang chạy (chuẩn bị → cài omp-custom → tải/build omp-web → cập nhật engine → restart). Đóng hộp thoại vẫn cập nhật tiếp; bấm lại vào pill tiến trình ở sidebar để mở lại đúng màn hình tiến trình.
-- Tự restart instance khi không có lượt đang chạy (macOS/Linux/WSL). Trên Windows, Web UI cập nhật xong sẽ nhắc `omp-web restart`; lệnh `omp-custom-update` tự restart. Nếu có phiên đang chạy thì báo rõ bản mới sẽ có hiệu lực sau `omp-web restart`.
+- Tự restart instance khi không có lượt đang chạy (macOS, Linux, WSL và Windows; Windows cài binary mới cạnh bản cũ rồi wrapper restart theo pointer). Nếu đang có phiên chạy, Web UI giữ nút **Khởi động lại omp-web** trên rail/topbar thay vì toast mờ; bấm lại sau khi lượt xong để nhận bản mới (hoặc chạy `omp-web restart`).
 - Tắt kiểm tra: `OMP_CUSTOM_NO_UPDATE_CHECK=1`.
 
 ## ✅ Sau khi cài

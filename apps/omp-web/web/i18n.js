@@ -527,6 +527,11 @@
     'not installed': 'chưa cài',
     'Update failed': 'Cập nhật thất bại',
     'Updated — restart omp-web to use the new version': 'Đã cập nhật — khởi động lại omp-web để dùng bản mới',
+    'Restart omp-web': 'Khởi động lại omp-web',
+    'Restart to apply the update': 'Khởi động lại để nhận bản cập nhật',
+    'Could not restart omp-web right now.': 'Chưa thể khởi động lại omp-web lúc này.',
+    'omp-web was updated, but a session was running. Restart omp-web to load the new version.':
+      'omp-web đã được cập nhật nhưng đang có phiên chạy nên chưa tự khởi động lại. Khởi động lại omp-web để dùng bản mới.',
     'Updated — restart omp-web and omp to use the new version': 'Đã cập nhật — khởi động lại omp-web và omp để dùng bản mới',
     'Updates the omp engine, omp-custom (config, extensions, skills) and omp-web in one run.': 'Cập nhật engine omp, omp-custom (config, extensions, skills) và omp-web trong một lần.',
     'Updating omp, omp-custom and omp-web…': 'Đang cập nhật omp, omp-custom và omp-web…',

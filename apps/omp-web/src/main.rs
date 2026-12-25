@@ -1080,6 +1080,18 @@ async fn handle_command(
         }
         "update_check" => check_update(tx),
         "update_run" => run_update(v["layer"].as_str().unwrap_or_default(), app.port, app.turns.clone(), tx),
+        "restart_server" => {
+            if app.turns.any() {
+                let _ = tx.send(json!({
+                    "type": "restart_result",
+                    "ok": false,
+                    "detail": "Có phiên omp đang chạy — đợi lượt xong rồi bấm Khởi động lại omp-web.",
+                }));
+            } else {
+                let _ = tx.send(json!({"type": "restart_result", "ok": true}));
+                spawn_restart(app.port);
+            }
+        }
         _ => {}
     }
 }
@@ -3645,13 +3657,10 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
         let mut restart = false;
         if ok {
             if turns.any() {
-                detail = "Có phiên omp đang chạy — không khởi động lại để không dừng lượt đang chạy. Bản mới có hiệu lực ở lần khởi động lại kế tiếp: omp-web restart".into();
+                detail = "Có phiên omp đang chạy — không khởi động lại để không dừng lượt đang chạy. Bản mới có hiệu lực sau khi bấm Khởi động lại omp-web hoặc chạy: omp-web restart".into();
             } else {
-                #[cfg(not(windows))]
-                {
-                    restart = true;
-                    let _ = tx.send(json!({"type": "update_progress", "pct": 97, "step": "restart"}));
-                }
+                restart = true;
+                let _ = tx.send(json!({"type": "update_progress", "pct": 97, "step": "restart"}));
             }
             let _ = tx.send(json!({"type": "update_progress", "pct": 100, "step": "done"}));
         }
@@ -3660,17 +3669,63 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
         }));
         // Answer first, then swap the process: stop/start runs after a beat so
         // the page receives update_result and knows to reload on reconnect.
-        #[cfg(not(windows))]
         if restart {
             spawn_restart(port);
         }
-        #[cfg(windows)]
-        let _ = (port, restart);
     });
 }
 
 // Detached so `omp-web stop` (which kills every child of this server) cannot
 // take the restarter down with the process it is replacing.
+#[cfg(windows)]
+fn spawn_restart(port: u16) {
+    // The running .exe is locked on Windows; install.ps1 installs the new build
+    // beside it and updates omp-web-server.path, so a fresh wrapper start picks
+    // it up. `start /B` launches the helper from cmd that exits immediately, so
+    // the wrapper's taskkill /T of this server does not take the helper down.
+    let candidates = [
+        std::env::var_os("OMP_CUSTOM_BIN_DIR")
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(s).join("omp-web.ps1")),
+        std::env::var_os("OMP_INSTALL_DIR")
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(s).join("omp-web.ps1")),
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|s| !s.is_empty())
+            .map(|s| PathBuf::from(s).join("omp").join("omp-web.ps1")),
+    ];
+    let wrapper = candidates.into_iter().flatten().find(|p| p.is_file());
+    let script = windows_restart_script(port, wrapper.as_deref());
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let _ = Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("")
+        .arg("/B")
+        .arg("powershell")
+        .arg("-NoProfile")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-WindowStyle")
+        .arg("Hidden")
+        .arg("-EncodedCommand")
+        .arg(&encoded)
+        .spawn();
+}
+
+#[cfg(any(windows, test))]
+fn windows_restart_script(port: u16, wrapper: Option<&Path>) -> String {
+    if let Some(wrapper) = wrapper {
+        let p = wrapper.to_string_lossy().replace('\'', "''");
+        format!(
+            "Start-Sleep -Milliseconds 1200; & powershell -NoProfile -ExecutionPolicy Bypass -File '{p}' restart {port}"
+        )
+    } else {
+        format!("Start-Sleep -Milliseconds 1200; & omp-web restart {port}")
+    }
+}
+
 #[cfg(not(windows))]
 fn spawn_restart(port: u16) {
     let state_file = state_dir().join(format!("{port}.state"));
@@ -4523,6 +4578,13 @@ mod tests {
             normalize_windows_path(r"\\?\UNC\server\share\s.jsonl"),
             r"\\server\share\s.jsonl"
         );
+    }
+
+    #[test]
+    fn windows_restart_helper_quotes_wrapper_and_keeps_port() {
+        let script = windows_restart_script(8787, Some(Path::new("C:\\Users\\O'Brien\\omp-web.ps1")));
+        assert!(script.contains("'C:\\Users\\O''Brien\\omp-web.ps1' restart 8787"));
+        assert_eq!(windows_restart_script(9000, None), "Start-Sleep -Milliseconds 1200; & omp-web restart 9000");
     }
 
     #[test]

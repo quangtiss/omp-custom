@@ -4,6 +4,24 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Update tự restart cả Windows + nút Restart khi có lượt chạy (2026-12-25)
+
+- Trước đây `run_update` chỉ tự restart trên macOS/Linux (`#[cfg(not(windows))]`);
+  Windows luôn trả `restart:false` rồi kết thúc, nên phải `omp-web restart` tay dù
+  idle. Giờ idle là tự restart trên mọi OS: Windows dùng helper
+  `cmd /C start "" /B powershell -EncodedCommand`, sống ngoài cây process của
+  server, chờ 1.2s rồi gọi `omp-web.ps1 restart <port>`; wrapper đọc
+  `omp-web-server.path` (install.ps1 cài bản mới cạnh exe đang bị lock) để chạy
+  binary mới. Unix giữ `spawn_restart` wrapper như cũ.
+- Khi có lượt đang chạy: server vẫn không kill lượt; client giữ trạng thái
+  `S.updateRestart` và hiện nút **Khởi động lại omp-web** ở rail + topbar, modal
+  update cũng có nút. Bấm gửi RPC `restart_server`; server kiểm tra `turns.any()`
+  và từ chối nếu còn lượt, idle thì trả `restart_result ok` rồi spawn restart;
+  client nhận `ok` bật `pendingReload` và tự reload khi reconnect.
+- Test: Rust unit kiểm tra script helper Windows quote path + port; e2e thêm case
+  update khi có turn đang chạy: nút xuất hiện, click khi còn busy bị từ chối,
+  approve xong click thì nút ẩn; `VERSION` bump `0.8.14`.
+
 ## Chat code thay path cho URL + định danh chat bằng UUID (2026-12-25)
 
 - Highlight rail vẫn mất trên Windows sau 0.8.12 vì Node/RPC và scan đĩa có

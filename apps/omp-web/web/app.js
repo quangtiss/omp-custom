@@ -163,6 +163,7 @@
     update: null,
     updateProgress: null,
     updateChecked: false,
+    updateRestart: false,
     pendingReload: false,
     dirs: null,
     folderPath: '',
@@ -1841,6 +1842,7 @@
           // The run reports its position from the server; the rail owns the bar
           // and the modal shows the live step/percent while it is open.
           if (!S.updating) S.updating = 'all';
+          S.updateRestart = false;
           S.updateProgress = {
             pct: Math.max(0, Math.min(100, Number(v.pct) || 0)),
             step: String(v.step || ''),
@@ -1856,18 +1858,18 @@
           S.updateProgress = null;
           if (v.ok) {
             if (S.update) S.update = { ...S.update, available: false };
+            S.updateRestart = !v.restart;
             if (v.restart) S.pendingReload = true;
           }
           renderUpdateEntry();
           renderHeader();
           if (v.ok) {
-            // The updater refuses to restart while a session is open (that would kill
-            // a running turn) and says so on stderr, which the bridge returns as
-            // `detail`. Reporting a restart that did not happen is worse than noise.
+            // A restart skipped because a turn is still open leaves an explicit
+            // button instead of a toast the reader can miss.
             const detail = String(v.detail || '').trim();
             ghost(detail || (v.restart
               ? T('Updated — omp-web was restarted')
-              : T('Updated — restart omp-web and omp to use the new version')));
+              : T('Updated — restart omp-web to use the new version')));
             // Ask again so "update available" cannot stay on screen after the update
             // it was reporting: the badge and the modal must show the new state.
             const tab = activeTab() || S.tabs[0];
@@ -1875,6 +1877,21 @@
           } else {
             const detail = String(v.detail || '').trim().replace(/^Update failed:\s*/i, '');
             ghost(`${T('Update failed')}${detail ? `: ${detail}` : ''}`);
+          }
+          break;
+        }
+        case 'restart_result': {
+          if (v.ok) {
+            S.pendingReload = true;
+            S.updateRestart = false;
+            S.updating = '';
+            S.updateProgress = null;
+            if (S.modalKind === 'update') closeModal();
+            renderUpdateEntry();
+            renderHeader();
+            ghost(T('Restarting omp-web…'));
+          } else {
+            ghost(String(v.detail || T('Could not restart omp-web right now.')));
           }
           break;
         }
@@ -2537,8 +2554,11 @@
     $('ctxText').textContent = t.window ? `${fmt(t.tokens)} / ${fmt(t.window)}` : '';
     // An update runs for a minute (custom) with no other sign of life; keep the
     // badge on screen saying so until update_result lands.
-    $('updateBadge').classList.toggle('hidden', !S.updating && !(S.update && S.update.available));
+    const restartNeeded = !S.updating && !!S.updateRestart;
+    $('updateBadge').classList.toggle('hidden', !S.updating && !restartNeeded && !(S.update && S.update.available));
+    $('updateBadge').title = restartNeeded ? T('Restart to apply the update') : T('Update available');
     if (S.updating) $('updateText').textContent = S.updateProgress ? `${S.updateProgress.pct}%` : T('Updating…');
+    else if (restartNeeded) $('updateText').textContent = T('Restart omp-web');
     else if (S.update && S.update.latest) $('updateText').textContent = `v${S.update.latest}`;
     $('factCwd').textContent = basename(t.cwd);
     $('factCwd').title = t.cwd || '';
@@ -6421,15 +6441,18 @@
     const p = S.updateProgress;
     const text = $('railUpdateText');
     const bar = $('railUpdateBar');
+    const restartNeeded = !S.updating && !!S.updateRestart;
     // Keep the entry clickable while running: clicking it must open the live
     // progress dialog instead of a dead disabled control.
     btn.disabled = false;
     btn.classList.toggle('running', !!S.updating);
     // No pending update and nothing running: no entry at all. "Check for
     // updates" lives in the palette/settings when there is nothing to show.
-    btn.classList.toggle('hidden', !S.updating && !(u && u.available));
-    btn.classList.toggle('available', !!(u && u.available));
+    btn.classList.toggle('hidden', !S.updating && !restartNeeded && !(u && u.available));
+    btn.classList.toggle('available', !!(u && u.available) || restartNeeded);
+    btn.title = restartNeeded ? T('Restart to apply the update') : T('Update omp-custom, omp-web and the omp engine');
     if (S.updating) text.textContent = p ? `${p.pct}%` : T('Updating…');
+    else if (restartNeeded) text.textContent = T('Restart omp-web');
     else if (u && u.available && u.latest) text.textContent = `v${u.latest}`;
     else text.textContent = T('Update');
     const active = !!(S.updating || p);
@@ -6488,13 +6511,24 @@
         document.querySelectorAll('#modalRoot [data-update-run]').forEach((b) => {
           b.onclick = () => runUpdateLayer(b.dataset.updateRun);
         });
+        document.querySelectorAll('#modalRoot [data-update-restart]').forEach((b) => {
+          b.onclick = () => restartServer();
+        });
       },
     });
+  }
+
+  function restartServer() {
+    const t = activeTab() || S.tabs[0];
+    if (!t) { ghost(T('Connection lost')); return; }
+    if (t.send({ type: 'restart_server' }) === false) { ghost(T('Connection lost')); return; }
+    ghost(T('Restarting omp-web…'));
   }
 
   function runUpdateLayer() {
     const t = activeTab() || S.tabs[0];
     if (!t) { ghost(T('Connection lost')); return; }
+    S.updateRestart = false;
     S.updating = 'all';
     S.updateProgress = { pct: 1, step: 'prepare', line: '' };
     renderUpdateEntry();
@@ -6524,10 +6558,14 @@
       : u.available
         ? T('A new version is available: {0}', { 0: `${current} → ${latest}` })
         : T('You are on the latest version ({0}).', { 0: current });
+    const action = S.updateRestart
+      ? `<p class="muted">${T('omp-web was updated, but a session was running. Restart omp-web to load the new version.')}</p>
+         <button class="btn primary" type="button" data-update-restart="1">${T('Restart omp-web')}</button>`
+      : `<button class="btn primary" type="button" data-update-run="all" ${S.updating ? 'disabled' : ''}>${T('Update')}</button>`;
     return `<div class="update-all">
       <div class="update-facts muted"><span>${T('omp-custom')}: ${esc(current)}${latest && u?.available ? ` → ${esc(latest)}` : ''}</span><span>${T('omp engine')}: ${esc(engine)}</span></div>
       <p class="muted">${status}</p>
-      <button class="btn primary" type="button" data-update-run="all" ${S.updating ? 'disabled' : ''}>${T('Update')}</button>
+      ${action}
       <p class="muted">${T('Updates the omp engine, omp-custom (config, extensions, skills) and omp-web in one run.')}</p>
     </div>`;
   }
@@ -7287,8 +7325,14 @@
   $('folderBtn').addEventListener('click', openFolderModal);
   $('modelBtn').addEventListener('click', openModelPicker);
   $('effortBtn').addEventListener('click', openEffortPicker);
-  $('updateBadge').addEventListener('click', openUpdateModal);
-  $('railUpdateBtn').addEventListener('click', openUpdateModal);
+  $('updateBadge').addEventListener('click', () => {
+    if (S.updateRestart && !S.updating) restartServer();
+    else openUpdateModal();
+  });
+  $('railUpdateBtn').addEventListener('click', () => {
+    if (S.updateRestart && !S.updating) restartServer();
+    else openUpdateModal();
+  });
   renderUpdateEntry();
   $('send').addEventListener('click', () => sendPrompt(false));
   $('stop').addEventListener('click', abortTurn);

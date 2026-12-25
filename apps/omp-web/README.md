@@ -125,9 +125,11 @@ omp-custom-update --check  # report installed/latest; exit 10 when an update exi
 The web update pill/modal uses the same run: one button. The dialog stays open
 with live percent, current step and detail (`OMP_PROGRESS` lines from the
 updater/installer); closing it keeps the update running, and clicking the rail
-progress pill reopens the live progress view. If a chat is still replying, the
-updater reports the busy session and leaves restart to the next `omp-web restart`
-instead of killing the turn.
+progress pill reopens the live progress view. An idle instance restarts itself on
+all platforms (Windows installs the new exe beside the locked one and the wrapper
+restarts through its pointer). If a chat is still replying, automatic restart is
+skipped instead of killing the turn, and a visible **Restart omp-web** button stays
+in the rail/topbar until you click it (it refuses while a turn is still running).
 
 ## Limits
 

@@ -1317,6 +1317,66 @@ const check = (name, ok, detail) => {
     ).then(() => true).catch(() => false);
     check('the update entry disappears once the update finishes', updateHidden);
 
+    // While another chat has a running turn, the automatic restart is skipped;
+    // keep a visible Restart button, refuse it until the turn ends, then apply it.
+    {
+      const busyPage = await browser.newPage();
+      await busyPage.goto(url);
+      await busyPage.waitForSelector('#input', { timeout: 15000 });
+      await busyPage.fill('#input', 'approve please');
+      await busyPage.click('#send');
+      await busyPage.waitForSelector('.ui-prompt', { timeout: 15000 });
+      const updPage = await browser.newPage();
+      await updPage.goto(url);
+      await updPage.waitForSelector('#input', { timeout: 15000 });
+      await updPage.evaluate(() => document.getElementById('railUpdateBtn').click());
+      await updPage.waitForSelector('#modalRoot [data-update-run="all"]', { timeout: 8000 });
+      await updPage.evaluate(() => document.querySelector('#modalRoot [data-update-run="all"]').click());
+      const restartShown = await updPage.waitForFunction(
+        () => {
+          const b = document.getElementById('railUpdateBtn');
+          return b && !b.classList.contains('hidden')
+            && /Restart|Khởi động lại/.test(document.getElementById('railUpdateText').textContent || '');
+        },
+        null,
+        { timeout: 8000 },
+      ).then(() => true).catch(() => false);
+      const restartUi = await updPage.evaluate(() => ({
+        rail: document.getElementById('railUpdateText')?.textContent || '',
+        badge: document.getElementById('updateBadge')?.textContent || '',
+      }));
+      check('a skipped restart shows a restart button',
+        restartShown && /Khởi động lại|Restart/.test(restartUi.rail) && /Khởi động lại|Restart/.test(restartUi.badge),
+        JSON.stringify(restartUi));
+      await updPage.evaluate(() => document.getElementById('railUpdateBtn').click());
+      await updPage.waitForTimeout(300);
+      const refused = await updPage.evaluate(() => ({
+        visible: !document.getElementById('railUpdateBtn').classList.contains('hidden'),
+        text: document.getElementById('railUpdateText')?.textContent || '',
+      }));
+      check('restart is refused while a session is running',
+        refused.visible && /Khởi động lại|Restart/.test(refused.text), JSON.stringify(refused));
+      await busyPage.evaluate(() => {
+        const el = document.querySelector('.ui-prompt');
+        const b = el && [...el.querySelectorAll('.btn')].find((x) => x.textContent.trim() === 'Approve');
+        b?.click();
+      });
+      await busyPage.waitForFunction(
+        () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 },
+      ).catch(() => {});
+      await busyPage.close();
+      await updPage.waitForTimeout(300);
+      await updPage.evaluate(() => document.getElementById('railUpdateBtn').click());
+      const restartHidden = await updPage.waitForFunction(
+        () => document.getElementById('railUpdateBtn').classList.contains('hidden')
+          && document.getElementById('updateBadge').classList.contains('hidden'),
+        null,
+        { timeout: 3000 },
+      ).then(() => true).catch(() => false);
+      check('the restart button applies the update once idle', restartHidden);
+      await updPage.close();
+    }
+
     await page.evaluate(() => document.getElementById('newBtn').click());
     await page.waitForTimeout(400);
     await page.fill('#input', 'long many tools please');
