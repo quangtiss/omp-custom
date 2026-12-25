@@ -4,6 +4,24 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Sidebar active focus + thời gian response xong (2026-12-25)
+
+- Lỗi sidebar mất highlight trên Windows khi lướt chat: đường dẫn session từ RPC
+  (Node) và scan store (Rust) có thể khác `/` vs `\\` hoặc hoa/thường drive.
+  Server chuẩn hoá bằng `display_path` (Windows canonicalize + unify separator +
+  uppercase drive, strip `\\?\`); client thêm `Format.pathKey/samePath`
+  (Windows drive path so sánh không phân biệt hoa thường, Unix giữ phân biệt),
+  dùng cho active row, knownPaths/lost scan, rename/trash/createTab/hash.
+- Sidebar age trước đây lấy mtime session file, nên mở/resume (session_activation)
+  reset về "now" dù không có response mới. Giờ server đọc record assistant cuối
+  cùng có `stopReason != toolUse`, lấy `completedAt` (hoặc timestamp fallback);
+  gửi `finished` epoch ms và `age` tính từ đó. Client tự tick `relativeAge` mỗi
+  30s tại chỗ (không rebuild rail) và i18n `now` -> "vừa xong".
+- Test: unit `Format.pathKey/samePath/relativeAge`, Rust test normalize Windows
+  path + `last_response_finished_ms` (bỏ qua toolUse/session_activation), e2e kiểm
+  tra active row trước/sau scroll và `data-finished` lấy từ response hoàn tất.
+- `VERSION` bump `0.8.11`.
+
 ## Fix update Windows 0.8.8 (Expand-Archive/.NET cũ + BOM) (2026-12-24)
 
 - Nguyên nhân lỗi `Cannot find an overload for "ExtractToDirectory" and the

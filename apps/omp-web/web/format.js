@@ -24,5 +24,31 @@
     return (seen || []).filter((p) => p && !onDisk.has(p));
   }
 
-  return { duration, lostAfterScan };
+  // Session paths come from Node (omp RPC) and Rust (store scan) on Windows;
+  // one may use "/" or "\\" and drive casing can differ. Unix paths stay
+  // case-sensitive, Windows drive paths compare case-insensitively.
+  function pathKey(p) {
+    let s = String(p || '').replace(/\\/g, '/');
+    if (/^[A-Za-z]:\//.test(s)) s = s.toLowerCase();
+    return s;
+  }
+
+  function samePath(a, b) {
+    return pathKey(a) === pathKey(b);
+  }
+
+  // Relative age of a completed response, in the same compact units the rail
+  // has always used. `now` means under a minute.
+  function relativeAge(ms, now = Date.now()) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value <= 0) return '';
+    const m = Math.floor(Math.max(0, now - value) / 60000);
+    if (m < 1) return 'now';
+    if (m < 60) return `${m}m`;
+    if (m < 1440) return `${Math.floor(m / 60)}h`;
+    if (m < 10080) return `${Math.floor(m / 1440)}d`;
+    return `${Math.floor(m / 10080)}w`;
+  }
+
+  return { duration, lostAfterScan, pathKey, samePath, relativeAge };
 });

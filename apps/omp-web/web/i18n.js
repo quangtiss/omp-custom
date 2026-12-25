@@ -531,6 +531,7 @@
     'Updates the omp engine, omp-custom (config, extensions, skills) and omp-web in one run.': 'Cập nhật engine omp, omp-custom (config, extensions, skills) và omp-web trong một lần.',
     'Updating omp, omp-custom and omp-web…': 'Đang cập nhật omp, omp-custom và omp-web…',
     'Preparing update…': 'Đang chuẩn bị cập nhật…',
+    'now': 'vừa xong',
     'Installing omp-custom (config, extensions, skills)…': 'Đang cài omp-custom (config, extensions, skills)…',
     'Installing omp-web server…': 'Đang cài omp-web server…',
     'Building omp-web from source…': 'Đang build omp-web từ source…',

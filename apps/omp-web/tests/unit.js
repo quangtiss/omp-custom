@@ -96,7 +96,7 @@ t('trailing blank lines still commit the block above', () => {
 });
 
 // Duration label: one unit, no decimals, escalates s -> m -> h -> d.
-const { duration, lostAfterScan } = require('../web/format.js');
+const { duration, lostAfterScan, pathKey, samePath, relativeAge } = require('../web/format.js');
 t('duration under a minute shows seconds', () => {
   assert.strictEqual(duration(0), '0s');
   assert.strictEqual(duration(999), '0s');
@@ -114,6 +114,21 @@ t('duration escalates to minutes, hours, days', () => {
 
 // A live chat whose file vanished must still be reported, but an unreadable store
 // knows nothing and must never mark every open chat as unsaved.
+t('samePath matches Windows separators/drive casing but keeps Unix case', () => {
+  assert.strictEqual(samePath('C:\\Users\\Me\\.omp\\s.jsonl', 'c:/users/me/.omp/s.jsonl'), true);
+  assert.strictEqual(samePath('C:\\Users\\Me\\a.jsonl', 'C:\\Users\\Me\\b.jsonl'), false);
+  assert.notStrictEqual(pathKey('/Users/Me'), pathKey('/users/me'));
+  assert.strictEqual(samePath('/Users/Me/a.jsonl', '/Users/Me/a.jsonl'), true);
+});
+t('relativeAge reports time from last response completion', () => {
+  const now = 1_800_000_000_000;
+  assert.strictEqual(relativeAge(now - 20_000, now), 'now');
+  assert.strictEqual(relativeAge(now - 5 * 60_000, now), '5m');
+  assert.strictEqual(relativeAge(now - 3 * 3600_000, now), '3h');
+  assert.strictEqual(relativeAge(now - 2 * 86400_000, now), '2d');
+  assert.strictEqual(relativeAge(now - 10 * 604800_000, now), '10w');
+  assert.strictEqual(relativeAge(0, now), '');
+});
 t('lostAfterScan flags only chats missing from a complete scan', () => {
   const items = [{ path: '/s/a.jsonl' }, { path: '/s/b.jsonl' }];
   assert.deepStrictEqual(lostAfterScan(['/s/a.jsonl', '/s/b.jsonl'], items, true), []);

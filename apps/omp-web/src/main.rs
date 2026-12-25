@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -582,6 +582,8 @@ async fn handle_command(
                 // instead of handing the page a socket that never speaks again.
                 drop(s);
             }
+            let normalized_path = display_path(Path::new(path));
+            let path = normalized_path.as_str();
             let p = PathBuf::from(path);
             // Refuse what omp cannot resume, with the actual cause: a missing
             // file is an untouched chat, not a corrupt one.
@@ -997,7 +999,9 @@ async fn handle_command(
         }
         "list_dirs" => list_dirs(v["path"].as_str().unwrap_or_default(), tx),
         "rename" => {
-            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
+            let Some(raw_path) = v["path"].as_str().filter(|p| inside_sessions(p)) else { return };
+            let path = display_path(Path::new(raw_path));
+            let path = path.as_str();
             let title = v["title"].as_str().unwrap_or_default().trim().to_string();
             if title.is_empty() {
                 return;
@@ -1032,12 +1036,13 @@ async fn handle_command(
             }
         }
         "trash" => {
-            let Some(path) = v["path"].as_str().filter(|p| inside_sessions(p)).map(str::to_string) else {
+            let Some(raw_path) = v["path"].as_str().filter(|p| inside_sessions(p)) else {
                 let owner = upload_owner(session.as_ref(), conn);
                 cleanup_upload_owner(&owner);
                 let _ = tx.send(json!({"type": "trashed", "path": v["path"].clone()}));
                 return;
             };
+            let path = display_path(Path::new(raw_path));
             match trash_session(Path::new(&path)) {
                 Ok(target) => {
                     cleanup_session_uploads(&target, &path);
@@ -1511,14 +1516,15 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 .unwrap_or_default();
             session.efforts_known = d["thinkingLevels"].is_array();
             if let Some(p) = d["sessionFile"].as_str().filter(|p| !p.is_empty()) {
-                if session.upload_owner != p {
+                let p_norm = display_path(Path::new(p));
+                if session.upload_owner != p_norm {
                     // Files already written keep their original path (the page
                     // holds that path for prompts and the X button); record the
                     // old owner as an alias so deleting the chat clears both.
-                    record_upload_alias(&session.upload_owner, p);
-                    session.upload_owner = p.to_string();
+                    record_upload_alias(&session.upload_owner, &p_norm);
+                    session.upload_owner = p_norm.clone();
                 }
-                session.path = Some(p.to_string());
+                session.path = Some(p_norm);
                 session.claim(&session_owner_key(Path::new(p)));
                 let t = session_label(Path::new(p));
                 if !t.trim().is_empty() {
@@ -2025,6 +2031,40 @@ fn home() -> PathBuf {
     PathBuf::from("/")
 }
 
+#[cfg(any(windows, test))]
+fn normalize_windows_path(text: &str) -> String {
+    let mut s = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    };
+    s = s.replace('/', "\\");
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
+        let mut out = String::with_capacity(s.len());
+        out.push((bytes[0] as char).to_ascii_uppercase());
+        out.push_str(&s[1..]);
+        s = out;
+    }
+    s
+}
+
+fn display_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let canon = std::fs::canonicalize(path).ok();
+        let chosen = canon.as_deref().unwrap_or(path);
+        return normalize_windows_path(&chosen.to_string_lossy());
+    }
+    #[cfg(not(windows))]
+    {
+        // Unix already has one separator and case-sensitive paths.
+        path.display().to_string()
+    }
+}
+
 fn sessions_root() -> PathBuf {
     // Tests and preview servers can point at their own store; two servers sharing
     // one store could otherwise park/resume the same chat at once.
@@ -2156,8 +2196,75 @@ fn session_created(path: &Path) -> Option<SystemTime> {
     Some(SystemTime::UNIX_EPOCH + Duration::from_millis((secs * 1000 + ms) as u64))
 }
 
+fn system_time_ms(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+fn age_label_ms(ms: i64) -> String {
+    let diff = (system_time_ms(SystemTime::now()) - ms).max(0) / 1000;
+    let m = diff / 60;
+    if m < 1 {
+        "now".to_string()
+    } else if m < 60 {
+        format!("{m}m")
+    } else if m < 1440 {
+        format!("{}h", m / 60)
+    } else if m < 10080 {
+        format!("{}d", m / 1440)
+    } else {
+        format!("{}w", m / 10080)
+    }
+}
+
+// The rail age means "when did the latest final response complete", not when the
+// file was last touched: resuming/opening a session appends activation records and
+// bumps mtime even though no answer happened. The final assistant record sits at
+// the tail (or behind a few small activation records), so a bounded tail scan is
+// enough; active turns without a final response yet fall back to mtime.
+fn last_response_finished_ms(path: &Path) -> Option<i64> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(256 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut data).ok()?;
+    let slice = if start > 0 {
+        let nl = data.iter().position(|&b| b == b'\n')?;
+        &data[nl + 1..]
+    } else {
+        &data[..]
+    };
+    for raw in slice.split(|&b| b == b'\n').rev() {
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(raw) else { continue };
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if v["type"] != "message" || v["message"]["role"] != "assistant" {
+            continue;
+        }
+        if v["message"]["stopReason"].as_str() == Some("toolUse") {
+            continue;
+        }
+        let ms = v["message"]["completedAt"].as_i64()
+            .or_else(|| v["message"]["timestamp"].as_i64())
+            .or_else(|| v["message"]["timestamp"].as_str().and_then(iso_ms))
+            .or_else(|| v["timestamp"].as_str().and_then(iso_ms));
+        if let Some(ms) = ms.filter(|m| *m > 0) {
+            return Some(ms);
+        }
+    }
+    None
+}
+
 fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Option<Vec<Value>> {
-    // (created, modified, row): created orders the rail, modified only labels the age.
+    // (created, modified, row): created orders the rail, finished labels the age.
     let mut rows: Vec<(SystemTime, SystemTime, Value)> = Vec::new();
     let mut memo = cache.lock().unwrap();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -2180,7 +2287,9 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Opt
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let stamp = (
-                modified.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                modified.duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+                    .unwrap_or(0),
                 meta.len(),
             );
             seen.insert(path.clone());
@@ -2196,19 +2305,23 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Opt
                     let title = if title.is_empty() { "Untitled".to_string() } else { title };
                     let parent = session_parent(&path);
                     let row = json!({
-                        "path": path.display().to_string(),
+                        "path": display_path(&path),
                         "title": title,
                         "cwd": session_cwd(&path),
                         "thread": session_thread(&path),
                         "parent": parent,
                         "fork": parent.is_some(),
+                        "finished": last_response_finished_ms(&path)
+                            .unwrap_or_else(|| system_time_ms(modified)),
                     });
                     memo.insert(path.clone(), (stamp.0, stamp.1, row.clone()));
                     row
                 }
             };
             let mut row = entry;
-            row["age"] = json!(age_label(modified));
+            let finished_ms = row["finished"].as_i64().unwrap_or_else(|| system_time_ms(modified));
+            row["finished"] = json!(finished_ms);
+            row["age"] = json!(age_label_ms(finished_ms));
             row["started"] = json!(session_created(&path)
                 .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
@@ -2223,25 +2336,6 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Opt
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     Some(rows.into_iter().map(|(_, _, row)| row).collect())
 }
-
-fn age_label(modified: SystemTime) -> String {
-    let Ok(d) = SystemTime::now().duration_since(modified) else {
-        return String::new();
-    };
-    let m = d.as_secs() / 60;
-    if m < 1 {
-        "now".to_string()
-    } else if m < 60 {
-        format!("{m}m")
-    } else if m < 1440 {
-        format!("{}h", m / 60)
-    } else if m < 10080 {
-        format!("{}d", m / 1440)
-    } else {
-        format!("{}w", m / 10080)
-    }
-}
-
 
 // -- workspace panel ---------------------------------------------------
 fn panel_reply(req: &Value) -> Value {
@@ -4406,6 +4500,38 @@ mod tests {
         assert_eq!(custom_version_from_stamp(r#"{"version":"0.8.10"}"#).as_deref(), Some("0.8.10"));
         assert_eq!(custom_version_from_stamp("\u{feff}{\"version\":\"0.8.8\"}").as_deref(), Some("0.8.8"));
         assert_eq!(custom_version_from_stamp("not json"), None);
+    }
+
+    #[test]
+    fn windows_session_paths_are_normalized_for_matching() {
+        assert_eq!(
+            normalize_windows_path(r"\\?\C:\Users\Me\sessions\s.jsonl"),
+            r"C:\Users\Me\sessions\s.jsonl"
+        );
+        assert_eq!(
+            normalize_windows_path("c:/Users/Me/sessions/s.jsonl"),
+            r"C:\Users\Me\sessions\s.jsonl"
+        );
+        assert_eq!(
+            normalize_windows_path(r"\\?\UNC\server\share\s.jsonl"),
+            r"\\server\share\s.jsonl"
+        );
+    }
+
+    #[test]
+    fn last_response_time_uses_final_completed_assistant_record() {
+        let path = std::env::temp_dir().join(format!("omp-web-last-response-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let lines = [
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"assistant","stopReason":"toolUse","completedAt":1000,"content":[]}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","stopReason":"stop","completedAt":5000,"content":[]}}"#,
+            r#"{"type":"custom","customType":"session_activation","timestamp":"2026-01-01T00:01:00.000Z"}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(last_response_finished_ms(&path), Some(5000));
+        std::fs::write(&path, format!("{}\n", lines[0])).unwrap();
+        assert_eq!(last_response_finished_ms(&path), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

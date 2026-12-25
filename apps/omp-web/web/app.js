@@ -3,6 +3,12 @@
 
   const $ = (id) => document.getElementById(id);
   const T = (key, vars) => window.I18N ? window.I18N.t(key, vars) : key;
+  const pathKey = (p) => window.Format ? window.Format.pathKey(p) : String(p || '');
+  const samePath = (a, b) => pathKey(a) === pathKey(b);
+  function ageText(ms) {
+    const s = window.Format ? window.Format.relativeAge(ms) : '';
+    return s === 'now' ? T('now') : s;
+  }
 
   // Default titles come from omp and must follow the UI language; real titles are user content.
   function titleText(title, path) {
@@ -233,9 +239,9 @@
       // boot resume a missing file and silently start a new chat instead.
       const active = activeTab();
       const keep = active && !active.lost ? active.path : null;
-      const paths = S.tabs
-        .filter((t) => t.path && !t.lost && (t.path === keep || t.busy || t.pending.length))
-        .map((t) => t.path);
+    const paths = S.tabs
+      .filter((t) => t.path && !t.lost && (samePath(t.path, keep) || t.busy || t.pending.length))
+      .map((t) => t.path);
       // `known` is every path this page has seen in a scan. A later scan that no
       // longer lists one of them means the file disappeared mid-session; a path
       // that was never listed is just a chat whose file omp has not written yet.
@@ -1069,15 +1075,16 @@
             // Only a path the store listed before may be called lost: a new chat
             // whose file omp has not written yet is simply not listed yet.
             const seen = [...S.knownPaths];
-            const gone = new Set(window.Format.lostAfterScan(seen, S.sessions, v.complete));
+            const onDisk = S.sessions.map((s) => ({ ...s, path: pathKey(s && s.path) }));
+            const gone = new Set(window.Format.lostAfterScan(seen, onDisk, v.complete));
             if (v.complete !== false) {
-              for (const s of S.sessions) if (s && s.path) S.knownPaths.add(s.path);
+              for (const s of S.sessions) if (s && s.path) S.knownPaths.add(pathKey(s.path));
             }
             // A tab whose file the store no longer lists is still usable: the child
             // holds the transcript in memory and keeps appending. Mark it so the
             // rail warns instead of hiding it.
             for (const t of S.tabs) {
-              if (!t.path || t.lost || !gone.has(t.path)) continue;
+              if (!t.path || t.lost || !gone.has(pathKey(t.path))) continue;
               t.lost = true;
               // Say it in the chat too: the rail badge is easy to miss and this is
               // the only warning before a restart takes the transcript.
@@ -1261,7 +1268,7 @@
               liveSteered: Number(v.queue.liveSteered) || 0,
             };
           }
-          if (this.path && !S.sessions.some((s) => s.path === this.path)) this.send({ type: 'list' });
+          if (this.path && !S.sessions.some((s) => samePath(s.path, this.path))) this.send({ type: 'list' });
           if (this === activeTab()) { renderHeader(); renderActivity(); renderQueue(); renderGoal(); }
           if (metaChanged) { renderChrome(); renderSessions(); }
           break;
@@ -1845,15 +1852,15 @@
           break;
         }
         case 'renamed':
-          S.sessions = S.sessions.map((s) => s.path === v.path ? { ...s, title: v.title } : s);
+          S.sessions = S.sessions.map((s) => samePath(s.path, v.path) ? { ...s, title: v.title } : s);
           // The reply lands on whichever socket sent the rename; apply it to the
           // tab that owns that path, never to the connection's active chat.
           for (const t of S.tabs) {
-            if (t.path !== v.path) continue;
+            if (!samePath(t.path, v.path)) continue;
             if (v.title) { t.title = v.title; t._titleLock = v.title; }
             t.pendingTitle = '';
           }
-          if (this.path === v.path) {
+          if (samePath(this.path, v.path)) {
             if (v.title) { this.title = v.title; this._titleLock = v.title; }
             this.pendingTitle = '';
           }
@@ -1863,8 +1870,8 @@
           this.send({ type: 'list' });
           break;
         case 'trashed':
-          S.sessions = S.sessions.filter((s) => s.path !== v.path);
-          const hit = S.tabs.find((t) => t.path === v.path);
+          S.sessions = S.sessions.filter((s) => !samePath(s.path, v.path));
+          const hit = S.tabs.find((t) => samePath(t.path, v.path));
           if (hit) closeTab(hit.id, true);
           renderSessions();
           break;
@@ -1981,7 +1988,7 @@
   let booting = false;
 
   function createTab(opts = {}) {
-    const existing = opts.path && S.tabs.find((t) => t.path === opts.path);
+    const existing = opts.path && S.tabs.find((t) => samePath(t.path, opts.path));
     if (existing) { activateTab(existing.id); return existing; }
     if (!opts.path && !opts.flags) opts = { ...opts, flags: sessionFlags() };
     const t = new ChatTab(opts);
@@ -2488,7 +2495,7 @@
   }
 
   function sameSession(t, s) {
-    return !!t && !!s && t.path === s.path;
+    return !!t && !!s && samePath(t.path, s.path);
   }
 
   // A fresh chat gets its path only once omp writes the session; until then the rail
@@ -2536,7 +2543,7 @@
     // chat is replying, or a file that disappeared mid-session (`lost`).
     const synthetic = S.tabs
       .filter((t) => (t.path
-        ? !S.sessions.some((s) => s.path === t.path) && (t.busy || t.lost)
+        ? !S.sessions.some((s) => samePath(s.path, t.path)) && (t.busy || t.lost)
         : !t.isUntouched()))
       .map((t) => ({
         // Keyed by tab whenever the scan has no row for it: `tabForSynthetic`
@@ -2668,6 +2675,13 @@
     }
   }
 
+  function refreshSessionAges() {
+    for (const sub of document.querySelectorAll('.session-sub[data-finished]')) {
+      const ms = Number(sub.dataset.finished);
+      if (ms > 0) sub.textContent = `${ageText(ms)}${sub.dataset.tail || ''}`;
+    }
+  }
+
   function sessionRow(s, isArchived, archived) {
     const b = document.createElement('div');
     b.className = 'session';
@@ -2682,12 +2696,14 @@
     // The open tab knows the name the reader just typed; the store scan only learns
     // it after the file is rewritten, so prefer the tab while it is on screen.
     const shown = (openTab && openTab.title) || s.title;
+    const finishedMs = Number(s.finished) || 0;
+    const age = finishedMs > 0 ? ageText(finishedMs) : (s.age || '');
     b.title = `${titleText(shown, s.path)} · ${kind}`;
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'session-main';
     main.title = b.title;
-    main.setAttribute('aria-label', `${titleText(shown, s.path)} — ${s.age || ''} ${basename(s.cwd)} ${kind}`.trim());
+    main.setAttribute('aria-label', `${titleText(shown, s.path)} — ${age} ${basename(s.cwd)} ${kind}`.trim());
     const dot = document.createElement('span');
     dot.className = 'status-dot';
     const body = document.createElement('span');
@@ -2707,7 +2723,10 @@
     const folderHint = isArchived && s.cwd ? ` · ${basename(s.cwd)}` : '';
     const forkHint = s.fork ? ' · fork' : '';
     const lostHint = s.lost ? ' · ' + T('not saved — memory only') : '';
-    sub.textContent = `${s.age || ''}${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}${lostHint}`;
+    const tail = `${folderHint}${forkHint}${replying ? ' · ' + T('replying') : ''}${lostHint}`;
+    sub.textContent = `${age}${tail}`;
+    sub.dataset.finished = String(finishedMs);
+    sub.dataset.tail = tail;
     sub.classList.toggle('live', replying);
     if (s.lost) {
       b.classList.add('lost');
@@ -7237,6 +7256,9 @@
     if (t && t.busy) updatePending();
     if (t && isLiveTurn(t)) saveLiveTurn(t);
   }, 1000);
+  // Relative ages tick in place; rebuilding the rail every minute would disturb
+  // focus, hover and scroll state.
+  setInterval(() => { if (!document.hidden) refreshSessionAges(); }, 30000);
   // Page unload is the last synchronous chance to preserve the current live
   // turn. sessionStorage survives a reload, unlike the in-memory rows.
   window.addEventListener('pagehide', saveAllLiveTurns);
@@ -7246,7 +7268,7 @@
   });
   const savedTabs = loadTabs();
   const liveTabs = loadLiveTabs();
-  for (const p of savedTabs.known) S.knownPaths.add(p);
+  for (const p of savedTabs.known) S.knownPaths.add(pathKey(p));
   booting = true;
   const linked = chatFromHash();
   if (savedTabs.paths.length || linked || liveTabs.length) {
@@ -7281,7 +7303,7 @@
     const want = chatFromHash();
     if (!want) return;
     const t = activeTab();
-    if (t && t.path === want) return;
+    if (t && samePath(t.path, want)) return;
     createTab({ path: want });
   });
 })();

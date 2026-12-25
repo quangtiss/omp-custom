@@ -211,6 +211,34 @@ const check = (name, ok, detail) => {
     });
     check('rail shows no running session after the turn', railState.mine > 0 && railState.running === 0 && railState.dots === 0, JSON.stringify(railState));
 
+    // Sidebar age means "when the latest response completed" (stored as an epoch
+    // timestamp), and the active chat row stays highlighted while the reader
+    // scrolls the transcript.
+    const railAge = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.session')].find((r) => /list markdown please/.test(r.textContent));
+      const sub = row?.querySelector('.session-sub');
+      return {
+        active: !!row?.classList.contains('active'),
+        finished: Number(sub?.dataset.finished || 0),
+        text: sub?.textContent || '',
+      };
+    });
+    check('sidebar age records the last response completion',
+      railAge.finished > Date.now() - 120000 && /vừa xong|now/.test(railAge.text),
+      JSON.stringify({ age: railAge }));
+    check('the active chat starts highlighted in the rail', railAge.active, JSON.stringify(railAge));
+    await page.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      tr.scrollTop = 0;
+      tr.dispatchEvent(new Event('scroll'));
+    });
+    await page.waitForTimeout(200);
+    const activeAfterScroll = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.session')].find((r) => /list markdown please/.test(r.textContent));
+      return !!row?.classList.contains('active');
+    });
+    check('scrolling up keeps the active chat highlighted', activeAfterScroll);
+
     // Segment cards: a running turn shows its newest card open and the rest folded.
     const cards = await page.evaluate(() => [...document.querySelectorAll('.turn-activity')].map(b => ({
       open: b.open,
