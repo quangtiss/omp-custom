@@ -4,7 +4,8 @@
   const $ = (id) => document.getElementById(id);
   const T = (key, vars) => window.I18N ? window.I18N.t(key, vars) : key;
   const pathKey = (p) => window.Format ? window.Format.pathKey(p) : String(p || '');
-  const samePath = (a, b) => pathKey(a) === pathKey(b);
+  const samePath = (a, b) => window.Format ? window.Format.samePath(a, b) : pathKey(a) === pathKey(b);
+  const chatId = (p) => window.Format ? window.Format.chatId(p) : pathKey(p);
   function ageText(ms) {
     const s = window.Format ? window.Format.relativeAge(ms) : '';
     return s === 'now' ? T('now') : s;
@@ -209,19 +210,49 @@
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(S.prefs)); } catch {}
   }
 
-  // Each chat gets its own link: the fragment names its session file, so a
-  // bookmark or a pasted link opens that chat. The fragment never reaches the
-  // server, and the query token is left untouched.
+  // Each chat gets its own short link: a session UUID (or a short path hash for
+  // test/synthetic files), never the long filesystem path. Old path links still
+  // open; switching rewrites them to the compact form. The fragment never reaches
+  // the server, and the query token is left untouched.
+  let pendingHash = '';
   function chatFromHash() {
     const m = /(?:^#|&)chat=([^&]+)/.exec(location.hash || '');
     if (!m) return '';
     try { return decodeURIComponent(m[1]); } catch { return ''; }
   }
 
+  function isPathHash(value) {
+    const s = String(value || '');
+    return /^[A-Za-z]:[\\/]/.test(s) || s.startsWith('/') || s.startsWith('\\\\');
+  }
+
+  function pathByChatId(id) {
+    const want = String(id || '').toLowerCase();
+    if (!want) return '';
+    let saved = { paths: [], known: [] };
+    try { saved = loadTabs(); } catch {}
+    const pools = [
+      S.tabs.map((t) => t.path),
+      S.sessions.map((s) => s.path),
+      [...S.knownPaths],
+      saved.paths || [],
+      saved.known || [],
+    ];
+    for (const p of pools.flat()) {
+      if (p && chatId(p).toLowerCase() === want) return p;
+    }
+    return '';
+  }
+
   function syncHash() {
-    const t = activeTab();
     const have = chatFromHash();
-    const want = (t && t.path) || '';
+    // Keep a linked hash intact while the first store scan resolves its UUID.
+    if (pendingHash) {
+      if (have.toLowerCase() === pendingHash.toLowerCase()) return;
+      pendingHash = '';
+    }
+    const t = activeTab();
+    const want = (t && t.path) ? chatId(t.path) : '';
     if (have === want) return;
     const frag = want ? `#chat=${encodeURIComponent(want)}` : '';
     // replaceState: switching chats must not fill the back stack with states that
@@ -253,7 +284,7 @@
       // draft, cwd and parked child on reload instead of dropping the queue.
       const active = activeTab();
       const live = S.tabs
-        .filter((t) => !t.lost && !t.path && (t === active || t.busy || t.pending.length || t.draft || t.attachments.length || t.serverId))
+        .filter((t) => !t.lost && !t.path && !t.probe && (t === active || t.busy || t.pending.length || t.draft || t.attachments.length || t.serverId))
         .map((t) => ({
           key: t.unsavedKey,
           cwd: t.cwd || '',
@@ -766,6 +797,9 @@
       this.serverId = opts.serverId || null;
       this.cwd = opts.cwd || S.prefs.lastFolder || S.helloCwd || '';
       this.path = opts.path || null;
+      // A linked chat code is resolved from the first store scan; wait for it
+      // without spawning a throwaway `new` child that would race the resume.
+      this.probe = !!opts.probe;
       this.flags = Array.isArray(opts.flags) ? opts.flags.slice() : [];
       this.thread = opts.thread || null;
       // Set when the tab's own file is confirmed gone from the store (the rail
@@ -872,7 +906,7 @@
         if (S.pendingReload) { location.reload(); return; }
         this.connected = true;
         if (this.path) this.send({ type: 'resume', path: this.path });
-        else this.send({ type: 'new', cwd: this.cwd, args: this.flags, parkedId: this.serverId || null });
+        else if (!this.probe) this.send({ type: 'new', cwd: this.cwd, args: this.flags, parkedId: this.serverId || null });
         if (!S.updateChecked) { S.updateChecked = true; this.send({ type: 'update_check' }); }
         this.send({ type: 'commands' });
         renderAll();
@@ -918,6 +952,7 @@
     load(path, cwd, title) {
       const oldQueueKey = this._queueKey;
       clearLiveTurn(this);
+      this.probe = false;
       this.path = path;
       this.pending = loadQueue(path);
       this._queueKey = path;
@@ -1074,17 +1109,17 @@
           {
             // Only a path the store listed before may be called lost: a new chat
             // whose file omp has not written yet is simply not listed yet.
-            const seen = [...S.knownPaths];
-            const onDisk = S.sessions.map((s) => ({ ...s, path: pathKey(s && s.path) }));
+            const seen = [...S.knownPaths].map((p) => chatId(p));
+            const onDisk = S.sessions.map((s) => ({ ...s, path: chatId(s && s.path) }));
             const gone = new Set(window.Format.lostAfterScan(seen, onDisk, v.complete));
             if (v.complete !== false) {
-              for (const s of S.sessions) if (s && s.path) S.knownPaths.add(pathKey(s.path));
+              for (const s of S.sessions) if (s && s.path) S.knownPaths.add(s.path);
             }
             // A tab whose file the store no longer lists is still usable: the child
             // holds the transcript in memory and keeps appending. Mark it so the
             // rail warns instead of hiding it.
             for (const t of S.tabs) {
-              if (!t.path || t.lost || !gone.has(pathKey(t.path))) continue;
+              if (!t.path || t.lost || !gone.has(chatId(t.path))) continue;
               t.lost = true;
               // Say it in the chat too: the rail badge is easy to miss and this is
               // the only warning before a restart takes the transcript.
@@ -1093,6 +1128,35 @@
               }
             }
             saveTabs();
+          }
+          if (pendingHash) {
+            const pending = pendingHash;
+            const target = S.sessions.find((s) => s.path && chatId(s.path).toLowerCase() === pending.toLowerCase());
+            if (target) {
+              pendingHash = '';
+              const open = S.tabs.find((t) => t.path && samePath(t.path, target.path));
+              if (open) activateTab(open.id);
+              else {
+                const cur = activeTab();
+                if (cur && (cur.isUntouched() || cur.probe)) {
+                  cur.load(target.path, target.cwd, target.title);
+                  renderAll();
+                  syncHash();
+                } else {
+                  createTab({ path: target.path, cwd: target.cwd, title: target.title });
+                }
+              }
+            } else if (v.complete !== false) {
+              pendingHash = '';
+              const cur = activeTab();
+              if (cur && cur.probe) {
+                cur.probe = false;
+                cur.send({ type: 'new', cwd: cur.cwd, args: cur.flags, parkedId: cur.serverId || null });
+                saveTabs();
+                renderAll();
+              }
+              syncHash();
+            }
           }
           renderSessions();
           break;
@@ -1988,6 +2052,7 @@
   let booting = false;
 
   function createTab(opts = {}) {
+    if (!booting && pendingHash) pendingHash = '';
     const existing = opts.path && S.tabs.find((t) => samePath(t.path, opts.path));
     if (existing) { activateTab(existing.id); return existing; }
     if (!opts.path && !opts.flags) opts = { ...opts, flags: sessionFlags() };
@@ -2029,6 +2094,7 @@
   }
 
   function activateTab(id, focusComposer = true) {
+    pendingHash = '';
     if (S.activeId === id) return;
     S.activeId = id;
     const t = activeTab();
@@ -2063,6 +2129,7 @@
   }
 
   function openSession(s) {
+    pendingHash = '';
     closeMobileRail();
     // A synthetic rail row belongs to a tab with no scannable file (no name yet,
     // a file not listed while replying, or one that disappeared). Opening it must
@@ -7268,9 +7335,17 @@
   });
   const savedTabs = loadTabs();
   const liveTabs = loadLiveTabs();
-  for (const p of savedTabs.known) S.knownPaths.add(pathKey(p));
+  for (const p of savedTabs.known) S.knownPaths.add(p);
   booting = true;
-  const linked = chatFromHash();
+  const wanted = chatFromHash();
+  let linked = '';
+  if (wanted) {
+    if (isPathHash(wanted)) linked = wanted;
+    else {
+      linked = pathByChatId(wanted);
+      if (!linked) pendingHash = wanted;
+    }
+  }
   if (savedTabs.paths.length || linked || liveTabs.length) {
     // The visible chat goes last so it starts out active: the others are chats
     // that were still replying, kept alive in the background. A chat named in the
@@ -7291,6 +7366,8 @@
     for (const d of liveOthers) createLive(d);
     if (keepPath) createTab({ path: keepPath });
     else if (liveKeep) createLive(liveKeep);
+  } else if (pendingHash) {
+    createTab({ cwd: S.prefs.lastFolder || '', probe: true });
   } else {
     createTab({ cwd: S.prefs.lastFolder || '' });
   }
@@ -7303,7 +7380,15 @@
     const want = chatFromHash();
     if (!want) return;
     const t = activeTab();
-    if (t && samePath(t.path, want)) return;
-    createTab({ path: want });
+    if (t && t.path && chatId(t.path).toLowerCase() === want.toLowerCase()) return;
+    const target = isPathHash(want) ? want : pathByChatId(want);
+    pendingHash = '';
+    if (!target) {
+      pendingHash = want;
+      refreshSessions();
+      return;
+    }
+    if (t && t.path && samePath(t.path, target)) return;
+    createTab({ path: target });
   });
 })();

@@ -35,8 +35,29 @@
     return s;
   }
 
+  function sessionUuid(path) {
+    const base = String(path || '').replace(/\\/g, '/').split('/').pop() || '';
+    const m = /_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(base);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  // Stable, readable identity for a chat. Real session filenames carry the
+  // session UUID; anything else gets a short path-key hash. Used in the URL
+  // fragment and to pair a live tab with its scanned row even when Windows
+  // reports the same file through two path spellings.
+  function chatId(path) {
+    if (!path) return '';
+    const uuid = sessionUuid(path);
+    if (uuid) return uuid;
+    let h = 0x811c9dc5;
+    for (const ch of pathKey(path)) h = Math.imul(h ^ ch.codePointAt(0), 0x01000193);
+    return `p${(h >>> 0).toString(16).padStart(8, '0')}`;
+  }
+
   function samePath(a, b) {
-    return pathKey(a) === pathKey(b);
+    if (pathKey(a) === pathKey(b)) return true;
+    const ua = sessionUuid(a), ub = sessionUuid(b);
+    return !!ua && ua === ub;
   }
 
   // Relative age of a completed response, in the same compact units the rail
@@ -52,5 +73,5 @@
     return `${Math.floor(m / 10080)}w`;
   }
 
-  return { duration, lostAfterScan, pathKey, samePath, relativeAge };
+  return { duration, lostAfterScan, pathKey, samePath, chatId, relativeAge };
 });

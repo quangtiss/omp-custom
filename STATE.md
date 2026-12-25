@@ -4,6 +4,23 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Chat code thay path cho URL + định danh chat bằng UUID (2026-12-25)
+
+- Highlight rail vẫn mất trên Windows sau 0.8.12 vì Node/RPC và scan đĩa có
+  thể trả cùng một session qua hai cách viết đường dẫn khác nhau (junction,
+  casing thư mục, prefix). `Format.chatId` lấy UUID trong tên file
+  `<stamp>_<uuid>.jsonl`; `samePath` coi hai path cùng UUID là cùng chat. Active
+  row, lọc synthetic, lost-scan và tab lookup dùng định danh này nên không còn
+  phụ thuộc cách viết path.
+- URL fragment không còn chứa đường dẫn dài: `syncHash` ghi
+  `#chat=<uuid>` (file không có UUID dùng hash ngắn `p<8hex>`); link cũ
+  `#chat=<encoded path>` vẫn mở và được rút gọn khi mở. Reload/bookmark/pasted
+  link tìm path theo UUID trong tab/scan/known; link code chưa có trong local
+  state sẽ chờ scan đầu tiên (probe tab không spawn `new`) rồi resume.
+- Test: unit `chatId`/UUID `samePath`; e2e kiểm tra hash ngắn dạng
+  `#chat=<uuid|p8hex>`, reload, pasted link, và mở link code trong browser
+  context mới không có localStorage. `VERSION` bump `0.8.13`.
+
 ## Sidebar active focus + thời gian response xong (2026-12-25)
 
 - Lỗi sidebar mất highlight trên Windows khi lướt chat: đường dẫn session từ RPC

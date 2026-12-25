@@ -1718,12 +1718,15 @@ const check = (name, ok, detail) => {
       await readPage.close();
     }
 
-    // Each chat has its own link: the fragment names its session file.
+    // Each chat has its own short link: the fragment carries its session UUID
+    // (or a short path hash for a fake session), never the filesystem path.
     const link1 = await page.evaluate(() => ({
       hash: location.hash,
       users: document.querySelectorAll('.msg.user').length,
     }));
-    check('a chat is linked in the url', /^#chat=/.test(link1.hash) && link1.users > 0, JSON.stringify(link1));
+    const compactHash = /^#chat=(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|p[0-9a-f]{8})$/i;
+    check('a chat is linked in the url with a short chat code',
+      compactHash.test(link1.hash) && link1.users > 0, JSON.stringify(link1));
     await page.reload();
     await page.waitForSelector('#input', { timeout: 15000 });
     await page.waitForTimeout(1200);
@@ -1744,6 +1747,26 @@ const check = (name, ok, detail) => {
     const linked = await page.evaluate(() => ({ hash: location.hash, users: document.querySelectorAll('.msg.user').length }));
     check('a pasted link opens that chat',
       linked.hash === link1.hash && linked.users === link1.users, JSON.stringify({ link1, linked }));
+    // A fresh browser has no saved tabs: the first scan must resolve the hash code.
+    // Release the original tab's session lease first; two windows cannot own the
+    // same live child at once.
+    await page.click('#newBtn');
+    await page.waitForTimeout(600);
+    const freshLinkPage = await browser.newPage();
+    await freshLinkPage.goto(url + link1.hash);
+    await freshLinkPage.waitForSelector('#input', { timeout: 15000 });
+    await freshLinkPage.waitForFunction(
+      (n) => document.querySelectorAll('.msg.user').length === n, link1.users, { timeout: 15000 },
+    ).catch(() => {});
+    const freshLinked = await freshLinkPage.evaluate(() => ({ hash: location.hash, users: document.querySelectorAll('.msg.user').length }));
+    check('a pasted short link opens that chat in a fresh browser',
+      freshLinked.hash === link1.hash && freshLinked.users === link1.users, JSON.stringify({ link1, freshLinked }));
+    await freshLinkPage.close();
+    await page.goto(url + link1.hash);
+    await page.waitForSelector('#input', { timeout: 15000 });
+    await page.waitForFunction(
+      (n) => document.querySelectorAll('.msg.user').length === n, link1.users, { timeout: 15000 },
+    ).catch(() => {});
 
     check('a reload rebuilds one plan card per turn at the same turn bottom',
       !!placedReload && placedReload.cards.length === placedLive.cards.length

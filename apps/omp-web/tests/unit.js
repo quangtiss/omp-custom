@@ -96,7 +96,7 @@ t('trailing blank lines still commit the block above', () => {
 });
 
 // Duration label: one unit, no decimals, escalates s -> m -> h -> d.
-const { duration, lostAfterScan, pathKey, samePath, relativeAge } = require('../web/format.js');
+const { duration, lostAfterScan, pathKey, samePath, chatId, relativeAge } = require('../web/format.js');
 t('duration under a minute shows seconds', () => {
   assert.strictEqual(duration(0), '0s');
   assert.strictEqual(duration(999), '0s');
@@ -121,6 +121,17 @@ t('samePath matches Windows separators/drive casing but keeps Unix case', () => 
   assert.strictEqual(samePath('\\\\?\\UNC\\Server\\Share\\s.jsonl', '//server/share/s.jsonl'), true);
   assert.notStrictEqual(pathKey('/Users/Me'), pathKey('/users/me'));
   assert.strictEqual(samePath('/Users/Me/a.jsonl', '/Users/Me/a.jsonl'), true);
+});
+t('chatId uses the session UUID and pairs mismatched Windows path spellings', () => {
+  const a = 'C:\\Users\\Me\\.omp\\sessions\\proj\\2026-12-24T08-10-14-776Z_01a2a719-c978-7595-ad3a-6b43fda82430.jsonl';
+  const b = 'c:/users/me/.omp/sessions/proj/2026-12-24T08-10-14-776Z_01A2A719-C978-7595-AD3A-6B43FDA82430.jsonl';
+  assert.strictEqual(chatId(a), '01a2a719-c978-7595-ad3a-6b43fda82430');
+  assert.strictEqual(chatId(b), chatId(a));
+  assert.strictEqual(samePath(a, b), true);
+  assert.strictEqual(samePath(a, a.replace('c978-7595', 'c978-7596')), false);
+  assert.match(chatId('/tmp/plain.jsonl'), /^p[0-9a-f]{8}$/);
+  assert.notStrictEqual(chatId('/tmp/a.jsonl'), chatId('/tmp/b.jsonl'));
+  assert.strictEqual(chatId(''), '');
 });
 t('relativeAge reports time from last response completion', () => {
   const now = 1_800_000_000_000;
