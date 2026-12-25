@@ -117,6 +117,8 @@ t('duration escalates to minutes, hours, days', () => {
 t('samePath matches Windows separators/drive casing but keeps Unix case', () => {
   assert.strictEqual(samePath('C:\\Users\\Me\\.omp\\s.jsonl', 'c:/users/me/.omp/s.jsonl'), true);
   assert.strictEqual(samePath('C:\\Users\\Me\\a.jsonl', 'C:\\Users\\Me\\b.jsonl'), false);
+  assert.strictEqual(samePath('\\\\?\\C:\\Users\\Me\\.omp\\s.jsonl', 'C:\\Users\\Me\\.omp\\s.jsonl'), true);
+  assert.strictEqual(samePath('\\\\?\\UNC\\Server\\Share\\s.jsonl', '//server/share/s.jsonl'), true);
   assert.notStrictEqual(pathKey('/Users/Me'), pathKey('/users/me'));
   assert.strictEqual(samePath('/Users/Me/a.jsonl', '/Users/Me/a.jsonl'), true);
 });

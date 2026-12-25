@@ -21,6 +21,10 @@ Cập nhật: 2026-12-24.
   path + `last_response_finished_ms` (bỏ qua toolUse/session_activation), e2e kiểm
   tra active row trước/sau scroll và `data-finished` lấy từ response hoàn tất.
 - `VERSION` bump `0.8.11`.
+- Củng cố thêm cho báo trùng 2 chat trên Windows: `Format.pathKey` strip prefix
+  `\\?\` / `\\?\UNC\` và so sánh UNC không phân biệt hoa thường; server
+  `display_path` canonicalize parent khi file session chưa kịp ghi để path lúc
+  tạo chat khớp row quét đĩa sau đó. `VERSION` bump `0.8.12`.
 
 ## Fix update Windows 0.8.8 (Expand-Archive/.NET cũ + BOM) (2026-12-24)
 

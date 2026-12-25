@@ -2054,7 +2054,14 @@ fn normalize_windows_path(text: &str) -> String {
 fn display_path(path: &Path) -> String {
     #[cfg(windows)]
     {
-        let canon = std::fs::canonicalize(path).ok();
+        // A chat that has not written its file yet still gets a stable path:
+        // canonicalize the parent so drive/casing/8.3 differences match the row
+        // the first store scan creates later.
+        let canon = std::fs::canonicalize(path).ok().or_else(|| {
+            let parent = path.parent()?;
+            let file = path.file_name()?;
+            Some(std::fs::canonicalize(parent).ok()?.join(file))
+        });
         let chosen = canon.as_deref().unwrap_or(path);
         return normalize_windows_path(&chosen.to_string_lossy());
     }

@@ -29,7 +29,9 @@
   // case-sensitive, Windows drive paths compare case-insensitively.
   function pathKey(p) {
     let s = String(p || '').replace(/\\/g, '/');
-    if (/^[A-Za-z]:\//.test(s)) s = s.toLowerCase();
+    if (/^\/\/\?\/unc\//i.test(s)) s = `//${s.slice(8)}`;
+    else if (s.startsWith('//?/')) s = s.slice(4);
+    if (/^[A-Za-z]:\//.test(s) || s.startsWith('//')) s = s.toLowerCase();
     return s;
   }
 
