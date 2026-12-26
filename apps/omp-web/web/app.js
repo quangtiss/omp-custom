@@ -3121,6 +3121,7 @@
       else root.appendChild(done);
     }
     paintMsg(m);
+    if (m.role === 'user') setupUserFold(m, el);
     if ((m.role === 'thinking' || m.role === 'tool') && t) t.follow(false);
     return el;
   }
@@ -3315,6 +3316,39 @@
     return frag;
   }
 
+  const USER_FOLD_HEIGHT = 260;
+  function setupUserFold(m, el) {
+    const col = el.querySelector('.user-col');
+    const text = el.querySelector('.bubble-text');
+    const toggle = el.querySelector('.bubble-toggle');
+    if (!col || !text || !toggle || text.scrollHeight <= USER_FOLD_HEIGHT) return;
+    col.classList.add('foldable');
+    toggle.hidden = false;
+    const paint = (open) => {
+      col.classList.toggle('collapsed', !open);
+      toggle.setAttribute('aria-expanded', String(open));
+      const label = toggle.querySelector('.bubble-toggle-label');
+      if (label) label.textContent = open ? T('Show less') : T('Show more');
+      toggle.title = open ? T('Collapse message') : T('Expand message');
+    };
+    paint(m.userExpanded === true);
+    toggle.addEventListener('click', () => {
+      const open = col.classList.contains('collapsed');
+      m.userExpanded = open;
+      paint(open);
+      const t = activeTab();
+      // Expanding or collapsing is deliberate reading: stop the auto-follow so a
+      // growing bubble (or the compacted one) does not yank the view to the bottom.
+      if (t) {
+        t.stick = false;
+        t._pinTurn = false;
+        t._userScrollAt = performance.now();
+      }
+      if (!open) el.scrollIntoView({ block: 'start' });
+      updateJump();
+    });
+  }
+
   function makeMsgEl(m) {
     const live = !!m._live;
     if (m.role === 'user') {
@@ -3328,7 +3362,19 @@
       const hasPreview = (m.attachments || []).some((a) => !!attachmentPreview(a, cwd));
       const shownText = m.text === '[image]' && hasPreview ? '' : (m.text || '');
       const copyValue = shownText;
-      bubble.replaceChildren(linkify(shownText));
+      if (shownText.length > 260 || shownText.split('\n').length > 5) {
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'bubble-toggle';
+        toggle.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.innerHTML = `${icon('chevron-down', 'bubble-toggle-icon')}<span class="bubble-toggle-label"></span>`;
+        col.appendChild(toggle);
+      }
+      const textBox = document.createElement('div');
+      textBox.className = 'bubble-text';
+      textBox.replaceChildren(linkify(shownText));
+      bubble.appendChild(textBox);
       if (m.attachments && m.attachments.length) {
         const strip = document.createElement('div');
         strip.className = 'bubble-attachments';

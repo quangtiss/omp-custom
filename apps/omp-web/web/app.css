@@ -211,6 +211,10 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .ctx { color: var(--dim); font-size: calc(10.5px * var(--font-scale)); white-space: nowrap; min-width: 82px; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ── transcript ───────────────────────────────────────────────── */
+/* The floating Latest pill belongs to the transcript viewport, not to the
+   window: when the composer grows, the wrapper shrinks so the pill rides above
+   the bar instead of covering it. */
+.transcript-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .transcript { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 32px 30px; overflow-anchor: none; }
 /* A reserved scrollbar gutter made the message column 10px narrower than the
    composer. Hide the transcript scrollbar; wheel, keys and the jump button remain. */
@@ -234,6 +238,28 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
   max-width: 78%; padding: 9px 13px; border-radius: 12px 12px 3px 12px;
   background: var(--accent-dim); border: 1px solid #35305c; color: var(--text);
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(13.4px * var(--font-scale));
+}
+.bubble-text { min-width: 0; }
+.bubble-text:empty { display: none; }
+.bubble-text:empty + .bubble-attachments { margin-top: 0; }
+.user-col .bubble-toggle {
+  position: sticky; top: 8px; z-index: 4; align-self: flex-end;
+  display: inline-flex; align-items: center; gap: 4px;
+  margin: 0 0 5px; padding: 2px 8px;
+  border: 1px solid var(--border-muted); border-radius: 99px;
+  background: var(--elev); color: var(--dim);
+  font-size: calc(10.5px * var(--font-scale)); line-height: 1.5;
+  box-shadow: 0 4px 12px rgba(0,0,0,.18); cursor: pointer;
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
+}
+.user-col .bubble-toggle[hidden] { display: none; }
+.user-col .bubble-toggle:hover { color: var(--text2); border-color: var(--border-strong); background: var(--bg3); }
+.user-col .bubble-toggle-icon { display: block; flex: 0 0 12px; width: 12px; height: 12px; transition: transform .16s ease; }
+.user-col:not(.collapsed) .bubble-toggle-icon { transform: rotate(180deg); }
+.user-col.collapsed .bubble-text {
+  max-height: 208px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
 }
 .avatar { flex: 0 0 26px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: var(--bg3); border: 1px solid var(--border-muted); color: var(--accent-bright); font-size: calc(13px * var(--font-scale)); margin-top: 1px; }
 .msg .body { min-width: 0; flex: 1; }
@@ -367,7 +393,7 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .turn-status.done .ts-time { color: var(--dim); }
 .turn-status.done .ts-step { display: none; }
 
-.jump { position: fixed; left: 50%; transform: translateX(-50%); bottom: 118px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 99px; background: var(--elev); color: var(--text2); font-size: calc(11px * var(--font-scale)); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
+.jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: 99px; background: var(--elev); color: var(--text2); font-size: calc(11px * var(--font-scale)); box-shadow: 0 6px 20px rgba(0,0,0,.3); }
 
 /* ── composer ─────────────────────────────────────────────────── */
 .composer-wrap { flex: 0 0 auto; padding: 8px 32px 10px; background: linear-gradient(to top, var(--bg) 62%, transparent); }

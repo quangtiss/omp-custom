@@ -4,6 +4,23 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Tin nhắn dài thu gọn + Latest không đè composer (2026-12-26)
+
+- `#jump` (Latest) chuyển vào `.transcript-wrap` (`position: relative; flex: 1 1 auto;
+  min-height: 0; display: flex; flex-direction: column`) và dùng `position: absolute;
+  bottom: 12px`. Khi composer phình lên, wrapper co lại nên pill luôn nằm trên
+  `composer-wrap`, không còn fixed `bottom: 118px` đè lên thanh chat.
+- Tin nhắn user dài (>260 ký tự hoặc >5 dòng, đo `.bubble-text.scrollHeight > 260px`)
+  mặc định gập `.bubble-text` max-height 208px + mask fade; nút `Mở rộng` phía trên
+  bubble. Expand đổi thành `Thu gọn`; nút `position: sticky; top: 8px` trong
+  `.user-col` nên bám đầu transcript khi lướt qua tin nhắn dài. Collapse set
+  `t.stick=false`, `t._pinTurn=false` và `scrollIntoView({block:'start'})` để trả
+  người đọc về tin nhắn gọn; expand/collapse đều dừng auto-follow tránh bị kéo xuống
+  đáy. `m.userExpanded` giữ trạng thái khi re-render DOM, mặc định gập khi reload.
+- Test cũ về prompt cao hơn viewport chuyển sang kỳ vọng prompt dài tự gập; e2e mới
+  kiểm tra gập/mở, nút sticky khi lướt, collapse đưa về đầu tin nhắn, và Latest
+  không đè composer khi composer cao >200px. `VERSION` bump `0.8.15`.
+
 ## Update tự restart cả Windows + nút Restart khi có lượt chạy (2026-12-25)
 
 - Trước đây `run_update` chỉ tự restart trên macOS/Linux (`#[cfg(not(windows))]`);

@@ -62,16 +62,18 @@
       </div>
     </header>
 
-    <div class="transcript" id="transcript" tabindex="0" aria-label="Transcript" data-i18n-aria="Transcript">
-      <div class="empty" id="empty">
-        <div class="empty-mark" data-icon="hex"></div>
-        <h1 data-i18n="Start chatting with omp">Start chatting with omp</h1>
-        <p data-i18n="Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.">Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.</p>
-        <p class="empty-hint" data-i18n="Type / for commands · pick a project folder · paste or drop files">Type / for commands · pick a project folder · paste or drop files</p>
-        <div class="starters" id="starters"></div>
+    <div class="transcript-wrap" id="transcriptWrap">
+      <div class="transcript" id="transcript" tabindex="0" aria-label="Transcript" data-i18n-aria="Transcript">
+        <div class="empty" id="empty">
+          <div class="empty-mark" data-icon="hex"></div>
+          <h1 data-i18n="Start chatting with omp">Start chatting with omp</h1>
+          <p data-i18n="Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.">Ask about the project, edit code, run commands — tool calls, plans and Markdown appear here.</p>
+          <p class="empty-hint" data-i18n="Type / for commands · pick a project folder · paste or drop files">Type / for commands · pick a project folder · paste or drop files</p>
+          <div class="starters" id="starters"></div>
+        </div>
       </div>
+      <button class="jump hidden" id="jump" type="button" title="Jump to latest" data-i18n-title="Jump to latest"><span data-icon="arrow-down"></span> <span data-i18n="Latest">Latest</span></button>
     </div>
-    <button class="jump hidden" id="jump" type="button" title="Jump to latest" data-i18n-title="Jump to latest"><span data-icon="arrow-down"></span> <span data-i18n="Latest">Latest</span></button>
 
     <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
       <div class="drop-card">

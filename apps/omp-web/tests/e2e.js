@@ -769,17 +769,20 @@ const check = (name, ok, detail) => {
       const user = [...document.querySelectorAll('.msg.user')].pop();
       const card = [...document.querySelectorAll('.turn-activity')].pop();
       const head = card && card.querySelector('.ta-head');
+      const toggle = user && user.querySelector('.bubble-toggle');
       const uh = user ? user.getBoundingClientRect().height : 0;
       const r = head && head.getBoundingClientRect();
       return {
+        folded: !!user?.querySelector('.user-col.collapsed') && !!toggle && !toggle.hidden,
         promptTallerThanView: uh > tr.clientHeight,
         statusVisible: !!r && r.top >= 0 && r.top < innerHeight - 40,
         spacer: document.getElementById('turnSpacer')?.style.height || '0px',
       };
     });
-    check('a prompt taller than the viewport keeps the status visible',
-      tallStart.promptTallerThanView && tallStart.statusVisible, JSON.stringify(tallStart));
-    check('a tall prompt reserves no reply spacer', parseFloat(tallStart.spacer) === 0,
+    check('a long pasted prompt folds so the live status stays visible',
+      tallStart.folded && !tallStart.promptTallerThanView && tallStart.statusVisible,
+      JSON.stringify(tallStart));
+    check('a folded long prompt pins with room for the reply', parseFloat(tallStart.spacer) > 0,
       JSON.stringify(tallStart));
     // A short prompt must still pin at its top with room reserved below it.
     await page.waitForFunction(
@@ -2335,6 +2338,143 @@ const check = (name, ok, detail) => {
     check('a fresh session does not clear or strand a restored queue', seededRan);
     await seedCtx.close();
     fs.rmSync(NO_PATH, { force: true });
+
+    // Long prompts fold with an always-reachable sticky collapse control; the
+    // Latest pill lives inside the transcript viewport so a growing composer
+    // never shares its space.
+    const uiCtx = await browser.newContext();
+    const uiPage = await uiCtx.newPage();
+    const uiErrors = [];
+    uiPage.on('pageerror', (e) => uiErrors.push(e.message));
+    await uiPage.goto(url);
+    await uiPage.waitForSelector('#input', { timeout: 15000 });
+    const longPrompt = Array.from(
+      { length: 90 },
+      (_, i) => `Line ${String(i + 1).padStart(2, '0')}: ${'long prompt text '.repeat(5)}`,
+    ).join('\n');
+    await uiPage.fill('#input', longPrompt);
+    await uiPage.click('#send');
+    await uiPage.waitForSelector('.msg.user .bubble-text', { timeout: 15000 });
+    await uiPage.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 },
+    ).catch(() => {});
+    const folded = await uiPage.evaluate(() => {
+      const col = document.querySelector('.msg.user .user-col');
+      const text = col?.querySelector('.bubble-text');
+      const toggle = col?.querySelector('.bubble-toggle');
+      return {
+        collapsed: !!col?.classList.contains('collapsed'),
+        height: Math.round(text?.getBoundingClientRect().height || 0),
+        natural: Math.round(text?.scrollHeight || 0),
+        toggleHidden: !!toggle?.hidden,
+        label: toggle?.textContent.trim() || '',
+      };
+    });
+    check('a long prompt starts folded with an expand control',
+      folded.collapsed && folded.natural > 600 && folded.height <= 210 && !folded.toggleHidden
+        && /Mở rộng|Show more/.test(folded.label),
+      JSON.stringify(folded));
+    await uiPage.click('.msg.user .bubble-toggle');
+    const expanded = await uiPage.evaluate(() => {
+      const col = document.querySelector('.msg.user .user-col');
+      const text = col?.querySelector('.bubble-text');
+      const toggle = col?.querySelector('.bubble-toggle');
+      return {
+        collapsed: !!col?.classList.contains('collapsed'),
+        height: Math.round(text?.getBoundingClientRect().height || 0),
+        expanded: toggle?.getAttribute('aria-expanded') || '',
+        label: toggle?.textContent.trim() || '',
+      };
+    });
+    check('the expand control opens the full prompt',
+      !expanded.collapsed && expanded.height > 600 && expanded.expanded === 'true'
+        && /Thu gọn|Show less/.test(expanded.label),
+      JSON.stringify(expanded));
+    await uiPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const msg = document.querySelector('.msg.user');
+      const top = msg.getBoundingClientRect().top - tr.getBoundingClientRect().top + tr.scrollTop;
+      tr.scrollTop = top + 500;
+      tr.dispatchEvent(new Event('scroll'));
+    });
+    await uiPage.waitForTimeout(150);
+    const pinnedState = await uiPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const msg = document.querySelector('.msg.user');
+      const toggle = document.querySelector('.msg.user .bubble-toggle');
+      const trr = tr.getBoundingClientRect();
+      const mr = msg.getBoundingClientRect();
+      const br = toggle.getBoundingClientRect();
+      return {
+        scrolledIntoMessage: mr.top < trr.top - 100,
+        pinnedNearTop: br.top >= trr.top - 1 && br.top <= trr.top + 40 && br.bottom > trr.top,
+        toggleText: toggle.textContent.trim(),
+        rects: {
+          trTop: Math.round(trr.top), trScroll: Math.round(tr.scrollTop),
+          msgTop: Math.round(mr.top), msgH: Math.round(mr.height),
+          toggleTop: Math.round(br.top), toggleBottom: Math.round(br.bottom),
+          colH: Math.round(document.querySelector('.msg.user .user-col')?.getBoundingClientRect().height || 0),
+        },
+      };
+    });
+    check('the collapse control stays pinned while scrolling an expanded prompt',
+      pinnedState.scrolledIntoMessage && pinnedState.pinnedNearTop && /Thu gọn|Show less/.test(pinnedState.toggleText),
+      JSON.stringify(pinnedState));
+    await uiPage.click('.msg.user .bubble-toggle');
+    await uiPage.waitForTimeout(700);
+    const compactAgain = await uiPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const msg = document.querySelector('.msg.user');
+      const text = msg?.querySelector('.bubble-text');
+      const toggle = msg?.querySelector('.bubble-toggle');
+      const trr = tr.getBoundingClientRect();
+      const mr = msg.getBoundingClientRect();
+      const br = toggle.getBoundingClientRect();
+      return {
+        collapsed: !!msg?.querySelector('.user-col')?.classList.contains('collapsed'),
+        height: Math.round(text?.getBoundingClientRect().height || 0),
+        toggleVisible: br.top >= trr.top - 1 && br.bottom <= trr.bottom + 1,
+        label: toggle?.textContent.trim() || '',
+        topInView: mr.top >= trr.top - 1 && mr.top < trr.top + 120,
+        rects: {
+          trTop: Math.round(trr.top), msgTop: Math.round(mr.top),
+          toggleTop: Math.round(br.top), scroll: Math.round(tr.scrollTop),
+        },
+      };
+    });
+    check('collapsing lands on the compact message with the control in view',
+      compactAgain.collapsed && compactAgain.height <= 210 && compactAgain.toggleVisible
+        && compactAgain.topInView && /Mở rộng|Show more/.test(compactAgain.label),
+      JSON.stringify(compactAgain));
+    await uiPage.click('.msg.user .bubble-toggle');
+    await uiPage.fill('#input', Array.from({ length: 26 }, (_, i) => `composer line ${i + 1}`).join('\n'));
+    await uiPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      tr.scrollTop = 0;
+      tr.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
+    });
+    await uiPage.waitForTimeout(120);
+    const jumpLayout = await uiPage.evaluate(() => {
+      const jump = document.getElementById('jump');
+      const composer = document.getElementById('composer');
+      const wrap = document.getElementById('composerWrap');
+      const jr = jump.getBoundingClientRect();
+      const cr = composer.getBoundingClientRect();
+      const wr = wrap.getBoundingClientRect();
+      return {
+        hidden: jump.classList.contains('hidden'),
+        jumpBottom: Math.round(jr.bottom),
+        composerTop: Math.round(cr.top),
+        composerHeight: Math.round(cr.height),
+        wrapTop: Math.round(wr.top),
+      };
+    });
+    check('the Latest pill stays above a grown composer',
+      !jumpLayout.hidden && jumpLayout.composerHeight > 200
+        && jumpLayout.jumpBottom <= jumpLayout.composerTop + 1,
+      JSON.stringify(jumpLayout));
+    check('no page errors in the long-message and Latest layout pass', uiErrors.length === 0, uiErrors.join('; '));
+    await uiCtx.close();
 
   } finally {
     fs.rmSync(path.join(SESSION_DIR, '.no-session-file'), { force: true });
