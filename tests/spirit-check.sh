@@ -112,6 +112,9 @@ rm -f /tmp/omp-spirit-nonascii.txt
 
 # 6. CI phải chạy các chốt này để không phụ thuộc người dùng báo lỗi.
 need_grep 'tests/install-update.sh' .github/workflows/ci.yml 'CI chạy test cài/update một lệnh'
+need_grep 'todo-progress.test.mjs' .github/workflows/ci.yml 'CI chạy test workflow plan/todo'
+need_grep 'Overall:' extensions/todo-progress.ts 'extension lấy kết quả todo làm chuẩn'
+need_grep 'NO_PLAN_AFTER' extensions/todo-progress.ts 'extension nhắc tạo plan khi chưa có'
 need_grep 'tests/spirit-check.sh' .github/workflows/ci.yml 'CI chạy spirit check'
 need_grep 'OMP_PROGRESS' AGENTS.md 'AGENTS quy định protocol progress update'
 

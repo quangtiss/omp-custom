@@ -155,7 +155,8 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `config/config.yml` | `<agent-dir>/config.yml` | Theme, status line, model roles, computer use, approval mode, TUI; không có entry extension vì auto-discovery |
 | `config/models.yml` | `<agent-dir>/models.yml` | Override tên model hiển thị thành `provider/id` |
 | `config/mcp.json` | `<agent-dir>/mcp.json` | MCP servers: `rea` (stdio, `REA_MCP_TOOL_CATALOG_PROFILE=hot-cold` để chỉ nạp 5 tool, còn lại qua `discover_tools`; cần CLI `rea` trong PATH) |
-| `extensions/*.ts` | `<agent-dir>/extensions/` | `cliproxy`, `rtk`, `herdr` |
+| `extensions/*.ts` | `<agent-dir>/extensions/` | `cliproxy`, `rtk`, `herdr`, `update-check`, `announce-continue`, `todo-progress` |
+| `extensions/todo-progress.ts` | `<agent-dir>/extensions/` | Nudge model cập nhật `todo` (done/start/append, array/JSON task, resume) để Plan card omp-web theo đúng tiến độ; nhắc tạo plan khi chạy nhiều tool mà chưa có |
 | `extensions/cli-anything/` | `<agent-dir>/extensions/cli-anything/` | CLI-Anything plugin + assets |
 | `skills/graphify/` | `<agent-dir>/skills/graphify/` | Graphify skill |
 | `skills/desktop-input/` | `<agent-dir>/skills/desktop-input/` | Skill gõ từng phím + OCR toạ độ (macOS) |
@@ -168,6 +169,7 @@ Phiên bản/commit đã pin: xem [VERSIONS.md](VERSIONS.md). Đây là bản ve
 | `.github/workflows/ci.yml` | — | Smoke test cài/update/wrapper/server thật trên Linux + Windows |
 | `tests/install-update.sh` | — | Test offline cài/update một lệnh không cần cargo + progress stream |
 | `tests/spirit-check.sh` | — | Kiểm tra repo còn đúng tinh thần dự án (một lệnh, không hardcode OS, progress UI, README/ảnh) |
+| `tests/todo-progress.test.mjs` | — | Test workflow plan/todo: array/JSON `done`, append fallback, resume từ session file, nudge khi chưa có plan |
 | `docs/screenshots/` | — | Ảnh chụp omp-web dùng trong README |
 | `extensions/ponytail/` | `<agent-dir>/extensions/ponytail/` | Ponytail plugin + skill (bản rút gọn) |
 | `themes/dark-github-user-highlight-custom.json` | `<agent-dir>/themes/` | Theme tùy chỉnh |

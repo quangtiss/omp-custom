@@ -4,6 +4,31 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Workflow plan/todo: đọc kết quả todo làm chuẩn + nudge init + test (2026-12-26)
+
+- Bằng chứng từ session thật (`~/.omp/agent/sessions`): `todo done` nhận `task`
+  dạng **array** (6 lần) hoặc **JSON-string array** (1 lần), và có `todo append`
+  phase mới. Extension cũ `norm(input.task)` biến array thành chuỗi nối nên không
+  match/chỉ match 1 task, và bỏ qua `append`, dẫn tới bộ đếm/nhắc sai; resume
+  session cũ reset tasks nên không nhắc tiếp; session không gọi `todo init` thì
+  extension không nhắc gì (Plan trống).
+- `extensions/todo-progress.ts` viết lại:
+  - Đọc kết quả `todo` (`tool_execution_end.result` hoặc toolResult trong session
+    file) làm chuẩn: parse `Overall: X/Y done, Z open`, phase listing
+    `- [X]/[ ]` và "Next open task"; nhờ đó array/JSON done, append, rm, drop,
+    resume đều đúng.
+  - Input parser fallback vẫn xử lý array/JSON array `task`, `append` phase/items,
+    `rm` array, giữ nguyên case gốc để hiển thị next task.
+  - `session_start`/`session_switch` đọc session JSONL tìm toolResult `todo` cuối
+    cùng; `agent_start` khôi phục nếu extension reload giữa chừng.
+  - Có plan đang mở: nhắc sau 3 tool call không cập nhật todo (như cũ, kèm
+    `Next open task`). Chưa từng có plan trong turn: nhắc `todo init` sau 6 tool
+    call; plan đã xong/drop trong turn thì không nhắc nữa.
+- Test mới `tests/todo-progress.test.mjs` (load đúng source extension dưới Node
+  thuần): array/JSON done, append fallback, resume từ session file, no-plan nudge,
+  send lỗi không nuốt mất window nhắc. CI Linux + Windows chạy test; spirit-check
+  chặn thiếu test/parse Overall/NO_PLAN_AFTER. `VERSION` bump `0.8.17`.
+
 ## Chuẩn hoá fold tin nhắn cũ/mới + collapse không nhảy scroll (2026-12-26)
 
 - Bỏ heuristic tạo toggle theo độ dài ký tự; mọi tin nhắn user (lịch sử lẫn mới)

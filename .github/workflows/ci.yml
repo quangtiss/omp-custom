@@ -18,6 +18,7 @@ jobs:
           node --check apps/omp-web/web/app.js
           node --check apps/omp-web/web/i18n.js
           node --check apps/omp-web/tests/e2e.js
+          node --check tests/todo-progress.test.mjs
       - name: Project spirit checks
         run: sh tests/spirit-check.sh
       - name: Unit and Rust tests
@@ -26,6 +27,8 @@ jobs:
           node tests/unit.js
           cargo test --locked --quiet
           cargo build --release --locked --quiet
+      - name: Plan/todo progress extension tests
+        run: node tests/todo-progress.test.mjs
       - name: Installer/updater without cargo in PATH
         run: ./tests/install-update.sh
       - name: Start omp-web wrapper and fetch the UI
@@ -67,6 +70,8 @@ jobs:
         run: |
           cd apps/omp-web
           cargo build --release --locked --quiet
+      - name: Plan/todo progress extension tests
+        run: node tests/todo-progress.test.mjs
       - name: Run one-command installer and wrappers on Windows
         shell: pwsh
         run: |

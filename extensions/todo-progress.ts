@@ -1,145 +1,343 @@
 // Keep the omp-web Plan card moving while a turn runs.
 //
-// Engine todoPhases only change when the model calls the `todo` tool. A model
-// that calls `todo init` and then works for 100 tools without calling
-// start/done leaves the Plan card stuck on step 1 forever (see STATE.md
-// "plan đứng ở bước 1", 2026-12-09 and 2026-12-16). Prompt rules alone are not
-// enough. This watches tool activity and steers one short reminder into the
-// running turn after a few tool calls without a todo update. No model call,
-// no blocking, no extra session rows (display: false).
+// Engine todoPhases only change when the model calls the `todo` tool. Models
+// often mark several tasks at once with an array or JSON-string `task`, append
+// a new phase, or resume a session with an old unfinished plan. Tracking only
+// the input arguments got those calls wrong, so this extension reads the todo
+// tool result (the engine's full plan listing with `Overall: X/Y done`) as the
+// source of truth, with the input parser kept as a fallback.
+//
+// It also nudges a session that runs many tools without ever creating a plan:
+// prompt rules alone did not make every model call `todo init`.
+// No model call, no blocking, no extra session rows (display: false).
+//
+// Kept plain JS-compatible TypeScript so tests/todo-progress.test.mjs can load
+// the exact source under plain Node without a TypeScript dependency.
+import { readFile } from "node:fs/promises";
+
 const REMIND_AFTER = 3;
+const NO_PLAN_AFTER = 6;
+const MAX_NEXT_TASK = 140;
 
-type TaskItem = { content?: unknown; status?: unknown };
-type TodoInput = { op?: unknown; task?: unknown; list?: unknown };
-type PiApi = {
-  on(event: string, handler: (event: unknown) => unknown): void;
-  sendMessage(message: unknown, options: { deliverAs: string; triggerTurn?: boolean }): Promise<unknown>;
-};
-
-function norm(value: unknown): string {
-  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+function norm(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-function itemsOf(list: unknown): TaskItem[] {
+function taskStrings(value) {
+  if (Array.isArray(value)) return value.flatMap(taskStrings);
+  if (typeof value === "string") {
+    const s = value.trim();
+    if (!s) return [];
+    if (s.startsWith("[") && s.endsWith("]")) {
+      try {
+        const arr = JSON.parse(s);
+        if (Array.isArray(arr)) return arr.flatMap(taskStrings);
+      } catch {}
+    }
+    return [s];
+  }
+  if (value && typeof value === "object" && "content" in value) return taskStrings(value.content);
+  return [];
+}
+
+function itemsOf(list) {
   if (!Array.isArray(list)) return [];
-  const out: TaskItem[] = [];
+  const out = [];
   for (const phase of list) {
-    if (!phase || typeof phase !== 'object' || !('items' in phase) || !Array.isArray(phase.items)) continue;
-    for (const item of phase.items) {
-      if (typeof item === 'string') {
+    if (typeof phase === "string") {
+      out.push({ content: phase });
+      continue;
+    }
+    if (!phase || typeof phase !== "object") continue;
+    const bucket = Array.isArray(phase.items) ? phase.items : (Array.isArray(phase.tasks) ? phase.tasks : null);
+    if (!bucket) continue;
+    for (const item of bucket) {
+      if (typeof item === "string") {
         out.push({ content: item });
         continue;
       }
-      if (!item || typeof item !== 'object') continue;
-      const task: TaskItem = {};
-      if ('content' in item) task.content = item.content;
-      if ('status' in item) task.status = item.status;
-      out.push(task);
+      if (!item || typeof item !== "object") continue;
+      out.push({ content: item.content, status: item.status });
     }
   }
   return out;
 }
 
-function todoInput(value: unknown): TodoInput {
-  if (!value || typeof value !== 'object') return {};
-  const input: TodoInput = {};
-  if ('op' in value) input.op = value.op;
-  if ('task' in value) input.task = value.task;
-  if ('list' in value) input.list = value.list;
-  return input;
+function itemsFromAppend(input) {
+  const out = [];
+  if (Array.isArray(input.items)) out.push(...itemsOf([{ items: input.items }]));
+  if (Array.isArray(input.tasks)) out.push(...itemsOf([{ items: input.tasks }]));
+  if (Array.isArray(input.list)) out.push(...itemsOf(input.list));
+  return out;
 }
 
-export default function todoProgress(pi: PiApi) {
-  let plan = false;
-  let tasks: string[] = [];
-  let completed = new Set<number>();
+function partText(part) {
+  if (typeof part === "string") return part;
+  if (!part || typeof part !== "object") return "";
+  return typeof part.text === "string" ? part.text : "";
+}
+
+function resultText(result) {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  if (Array.isArray(result)) return result.map(partText).join("\n");
+  if (Array.isArray(result.content)) return result.content.map(partText).join("\n");
+  if (typeof result.text === "string") return result.text;
+  if (typeof result.output === "string") return result.output;
+  if (typeof result.result === "string") return result.result;
+  if (result.result) return resultText(result.result);
+  return "";
+}
+
+function parseOverall(text) {
+  const m = /Overall:\s*(\d+)\s*\/\s*(\d+)\s+done,\s*(\d+)\s+open/i.exec(text || "");
+  if (!m) return null;
+  return { done: Number(m[1]), total: Number(m[2]), open: Number(m[3]) };
+}
+
+function phaseItems(text) {
+  const out = [];
+  for (const raw of String(text || "").split("\n")) {
+    const m = /^\s{2,}-\s+\[([ xX])\]\s+(.+?)\s*$/.exec(raw);
+    if (!m) continue;
+    const content = m[2].replace(/\s*\(in progress\)\s*$/i, "").trim();
+    if (content) out.push({ content, done: m[1].trim().toLowerCase() === "x" });
+  }
+  return out;
+}
+
+function nextOpenTask(text) {
+  const lines = String(text || "").split("\n");
+  for (const raw of lines) {
+    const m = /^\s{2,}-\s+\[([ xX])\]\s+(.+?)\s*$/.exec(raw);
+    if (!m || m[1].trim().toLowerCase() === "x") continue;
+    const content = m[2].replace(/\s*\(in progress\)\s*$/i, "").trim();
+    if (content) return content;
+  }
+  for (const raw of lines) {
+    const m = /^\s*-\s+(.+?)\s+\[(pending|in_progress|abandoned)\]\s+\([^)]*\)\s*$/.exec(raw);
+    if (m) return m[1].trim();
+  }
+  return "";
+}
+
+function shortTask(text) {
+  const s = String(text || "").trim();
+  return s.length > MAX_NEXT_TASK ? `${s.slice(0, MAX_NEXT_TASK - 3)}...` : s;
+}
+
+export default function todoProgress(pi) {
+  let tasks = [];
+  let completed = new Set();
+  let authoritative = null;
+  let turnHadPlan = false;
   let stale = 0;
   let steering = false;
+  let sessionInitTried = false;
 
-  const refreshPlan = () => {
-    plan = tasks.length > 0 && completed.size < tasks.length;
-  };
+  function planActive() {
+    if (authoritative) return authoritative.total > 0 && authoritative.open > 0;
+    return tasks.length > 0 && completed.size < tasks.length;
+  }
 
-  const reset = () => {
-    plan = false;
+  function leftCount() {
+    if (authoritative) return `${authoritative.done}/${authoritative.total}`;
+    return `${completed.size}/${tasks.length}`;
+  }
+
+  function nextOpen() {
+    if (authoritative && authoritative.next) return authoritative.next;
+    for (let i = 0; i < tasks.length; i += 1) {
+      if (!completed.has(i)) return tasks[i];
+    }
+    return "";
+  }
+
+  function reset() {
     tasks = [];
     completed = new Set();
+    authoritative = null;
+    turnHadPlan = false;
     stale = 0;
     steering = false;
-  };
+    sessionInitTried = false;
+  }
 
-  pi.on('session_start', reset);
-  pi.on('session_switch', reset);
+  function applyInput(input) {
+    const op = String(input.op || "");
+    if (op === "init") {
+      const items = itemsOf(input.list);
+      tasks = items.map((item) => String(item.content ?? "").trim());
+      completed = new Set(
+        items
+          .map((item, index) => (String(item.status || "").toLowerCase() === "completed" ? index : -1))
+          .filter((index) => index >= 0),
+      );
+      authoritative = null;
+      if (tasks.length) turnHadPlan = true;
+    } else if (op === "append") {
+      const items = itemsFromAppend(input);
+      if (items.length) {
+        const base = tasks.length;
+        for (const [index, item] of items.entries()) {
+          tasks.push(String(item.content ?? "").trim());
+          if (String(item.status || "").toLowerCase() === "completed") completed.add(base + index);
+        }
+        authoritative = null;
+        turnHadPlan = true;
+      }
+    } else if (op === "done") {
+      for (const raw of taskStrings(input.task ?? input.tasks)) {
+        const needle = norm(raw);
+        if (!needle) continue;
+        let index = tasks.map(norm).indexOf(needle);
+        if (index < 0) {
+          index = tasks.findIndex((task) => {
+            const value = norm(task);
+            return value && (value.includes(needle) || needle.includes(value));
+          });
+        }
+        if (index >= 0) completed.add(index);
+      }
+      authoritative = null;
+    } else if (op === "rm") {
+      const remove = new Set();
+      for (const raw of taskStrings(input.task ?? input.tasks)) {
+        const needle = norm(raw);
+        if (!needle) continue;
+        for (let i = 0; i < tasks.length; i += 1) {
+          const task = norm(tasks[i]);
+          if (!task) continue;
+          if (task === needle || task.includes(needle) || needle.includes(task)) remove.add(i);
+        }
+      }
+      if (remove.size) {
+        const nextTasks = [];
+        const oldToNew = new Map();
+        let at = 0;
+        for (let i = 0; i < tasks.length; i += 1) {
+          if (remove.has(i)) continue;
+          oldToNew.set(i, at);
+          at += 1;
+          nextTasks.push(tasks[i]);
+        }
+        completed = new Set([...completed].filter((i) => oldToNew.has(i)).map((i) => oldToNew.get(i)));
+        tasks = nextTasks;
+        authoritative = null;
+      }
+    } else if (op === "drop") {
+      tasks = [];
+      completed = new Set();
+      authoritative = null;
+      turnHadPlan = true;
+    }
+  }
 
-  pi.on('tool_call', (raw) => {
-    if (!raw || typeof raw !== 'object') return;
-    const toolName = 'toolName' in raw ? String(raw.toolName || '') : '';
-    if (toolName !== 'todo') {
+  function applyResult(text) {
+    const parsed = parseOverall(text);
+    if (!parsed) return false;
+    const items = phaseItems(text);
+    if (items.length) {
+      tasks = items.map((item) => String(item.content ?? "").trim());
+      completed = new Set(items.map((item, index) => (item.done ? index : -1)).filter((index) => index >= 0));
+    }
+    authoritative = { ...parsed, next: nextOpenTask(text) };
+    if (parsed.total > 0) turnHadPlan = true;
+    return true;
+  }
+
+  async function loadSessionPlan(ctx) {
+    if (sessionInitTried) return;
+    sessionInitTried = true;
+    let file = "";
+    try {
+      file = ctx?.sessionManager?.getSessionFile?.() || "";
+      if (!file) return;
+      const raw = await readFile(file, "utf8");
+      const lines = raw.split("\n");
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i];
+        if (!line || (!line.includes('"toolName":"todo"') && !line.includes('"toolName": "todo"'))) continue;
+        let row;
+        try { row = JSON.parse(line); } catch { continue; }
+        const message = row?.message || row;
+        if (!message || message.role !== "toolResult" || message.toolName !== "todo") continue;
+        if (applyResult(resultText(message.content))) return;
+      }
+    } catch {}
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    reset();
+    await loadSessionPlan(ctx);
+  });
+  pi.on("session_switch", async (_event, ctx) => {
+    reset();
+    await loadSessionPlan(ctx);
+  });
+  pi.on("agent_start", async (_event, ctx) => {
+    await loadSessionPlan(ctx);
+    turnHadPlan = false;
+    stale = 0;
+  });
+
+  pi.on("tool_call", (raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const toolName = "toolName" in raw ? String(raw.toolName || "") : "";
+    if (toolName !== "todo") {
       // `ask` waits on the user; it is not work progress to nudge about.
-      if (plan && toolName !== 'ask') stale += 1;
+      if (toolName !== "ask") stale += 1;
       return;
     }
     stale = 0;
-    const input = 'input' in raw ? todoInput(raw.input) : {};
-    const op = String(input.op || '');
-    if (op === 'init') {
-      const items = itemsOf(input.list);
-      tasks = items.map((item) => norm(item.content ?? item));
-      completed = new Set(
-        items
-          .map((item, index) => (String(item.status || '') === 'completed' ? index : -1))
-          .filter((index) => index >= 0),
-      );
-      refreshPlan();
-    } else if (op === 'done') {
-      const needle = norm(input.task);
-      if (needle) {
-        const exact = tasks.indexOf(needle);
-        const index = exact >= 0
-          ? exact
-          : tasks.findIndex((task) => task && (task.includes(needle) || needle.includes(task)));
-        if (index >= 0) completed.add(index);
-      }
-      refreshPlan();
-    } else if (op === 'drop') {
-      reset();
-    } else if (op === 'rm') {
-      const needle = norm(input.task);
-      if (needle) {
-        const index = tasks.findIndex((task) => task === needle || (task && (task.includes(needle) || needle.includes(task))));
-        if (index >= 0) {
-          tasks.splice(index, 1);
-          completed = new Set([...completed].map((i) => (i > index ? i - 1 : i)).filter((i) => i !== index));
-        }
-      }
-      refreshPlan();
-    }
+    const input = "input" in raw && raw.input && typeof raw.input === "object" ? raw.input : {};
+    applyInput(input);
   });
 
-  pi.on('tool_execution_end', async (raw) => {
-    if (!raw || typeof raw !== 'object') return;
-    const toolName = 'toolName' in raw ? String(raw.toolName || '') : '';
-    if (!plan || steering || stale < REMIND_AFTER) return;
-    if (toolName === 'todo') return;
+  pi.on("tool_execution_end", async (raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const toolName = "toolName" in raw ? String(raw.toolName || "") : "";
+    if (toolName === "todo") {
+      stale = 0;
+      applyResult(resultText(raw.result));
+      return;
+    }
+    if (toolName === "ask" || steering) return;
+    const calls = stale;
+    let text = "";
+    if (!planActive()) {
+      // A plan finished or was dropped in this turn: do not nag until the next
+      // user turn. If this turn never had one, nudge a multi-step run to init.
+      if (turnHadPlan) return;
+      if (calls < NO_PLAN_AFTER) return;
+      text =
+        `[omp-web plan] You have run ${calls} tool calls without a todo plan. ` +
+        `If this work has 3+ steps, call \`todo init\` now with the remaining steps, ` +
+        `then mark each step with \`todo start\` / \`todo done\` so the Plan card in omp-web follows progress. ` +
+        `If it is a small task, continue.`;
+    } else {
+      if (calls < REMIND_AFTER) return;
+      const next = nextOpen();
+      const nextLine = next ? ` Next open task: "${shortTask(next)}".` : "";
+      text =
+        `[omp-web plan] You have run ${REMIND_AFTER} tool calls since the last todo update, and the plan is still at ${leftCount()} tasks done.${nextLine} ` +
+        `Call the todo tool now: \`todo done <finished task>\`, then \`todo start <next task>\` (match the task text in the plan), ` +
+        `so the Plan card in omp-web moves to the current step. Then continue the work.`;
+    }
     steering = true;
-    stale = 0;
-    const left = `${completed.size}/${tasks.length}`;
+    let sent = false;
     try {
       await pi.sendMessage(
         {
-          customType: 'todo-progress-reminder',
+          customType: "todo-progress-reminder",
           display: false,
-          content: [{
-            type: 'text',
-            text:
-              `[omp-web plan] You have run ${REMIND_AFTER} tool calls since the last todo update, and the plan is still at ${left} tasks done. ` +
-              `Call the todo tool now: \`todo done <finished task>\`, then \`todo start <next task>\` (match the task text in the plan), ` +
-              `so the Plan card in omp-web moves to the current step. Then continue the work.`,
-          }],
+          content: [{ type: "text", text }],
         },
-        { deliverAs: 'steer', triggerTurn: false },
+        { deliverAs: "steer", triggerTurn: false },
       );
+      sent = true;
     } catch {}
     steering = false;
+    stale = sent ? 0 : calls;
   });
 }
