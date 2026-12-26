@@ -4,6 +4,21 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Chuẩn hoá fold tin nhắn cũ/mới + collapse không nhảy scroll (2026-12-26)
+
+- Bỏ heuristic tạo toggle theo độ dài ký tự; mọi tin nhắn user (lịch sử lẫn mới)
+  luôn tạo toggle và được đo lại bằng `applyUserFold` (kể cả khi đổi `fontScale`
+  trong `applyPrefs` hoặc window resize). Rule gập: rendered text >160px, hoặc
+  >120px và >500 ký tự / >7 dòng; CSS collapsed đổi còn max-height 112px + fade
+  28px. Tin nhắn cũ trong history/reload và tin nhắn mới gửi dùng cùng rule, tránh
+  cảnh hai đoạn dài gần nhau một cái gập một cái không.
+- Bỏ `scrollIntoView({block:'start'})` khi collapse (trước đây kéo màn hình về đầu
+  tin nhắn); expand/collapse chỉ dừng auto-follow và giữ nguyên `scrollTop` hiện
+  tại. E2E kiểm tra scroll không đổi sau collapse, và prompt dài trong history sau
+  reload vẫn gập đúng.
+- Cập nhật test e2e cũ (prompt cao hơn viewport giờ tự gập), thêm check reload
+  history fold. `VERSION` bump `0.8.16`.
+
 ## Tin nhắn dài thu gọn + Latest không đè composer (2026-12-26)
 
 - `#jump` (Latest) chuyển vào `.transcript-wrap` (`position: relative; flex: 1 1 auto;

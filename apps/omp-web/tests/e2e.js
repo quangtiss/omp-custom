@@ -2371,7 +2371,7 @@ const check = (name, ok, detail) => {
       };
     });
     check('a long prompt starts folded with an expand control',
-      folded.collapsed && folded.natural > 600 && folded.height <= 210 && !folded.toggleHidden
+      folded.collapsed && folded.natural > 600 && folded.height <= 140 && !folded.toggleHidden
         && /Mở rộng|Show more/.test(folded.label),
       JSON.stringify(folded));
     await uiPage.click('.msg.user .bubble-toggle');
@@ -2420,32 +2420,26 @@ const check = (name, ok, detail) => {
     check('the collapse control stays pinned while scrolling an expanded prompt',
       pinnedState.scrolledIntoMessage && pinnedState.pinnedNearTop && /Thu gọn|Show less/.test(pinnedState.toggleText),
       JSON.stringify(pinnedState));
+    const scrollBeforeCollapse = pinnedState.rects.trScroll;
     await uiPage.click('.msg.user .bubble-toggle');
-    await uiPage.waitForTimeout(700);
+    await uiPage.waitForTimeout(200);
     const compactAgain = await uiPage.evaluate(() => {
       const tr = document.getElementById('transcript');
       const msg = document.querySelector('.msg.user');
       const text = msg?.querySelector('.bubble-text');
       const toggle = msg?.querySelector('.bubble-toggle');
-      const trr = tr.getBoundingClientRect();
-      const mr = msg.getBoundingClientRect();
-      const br = toggle.getBoundingClientRect();
       return {
         collapsed: !!msg?.querySelector('.user-col')?.classList.contains('collapsed'),
         height: Math.round(text?.getBoundingClientRect().height || 0),
-        toggleVisible: br.top >= trr.top - 1 && br.bottom <= trr.bottom + 1,
         label: toggle?.textContent.trim() || '',
-        topInView: mr.top >= trr.top - 1 && mr.top < trr.top + 120,
-        rects: {
-          trTop: Math.round(trr.top), msgTop: Math.round(mr.top),
-          toggleTop: Math.round(br.top), scroll: Math.round(tr.scrollTop),
-        },
+        scroll: Math.round(tr.scrollTop),
       };
     });
-    check('collapsing lands on the compact message with the control in view',
-      compactAgain.collapsed && compactAgain.height <= 210 && compactAgain.toggleVisible
-        && compactAgain.topInView && /Mở rộng|Show more/.test(compactAgain.label),
-      JSON.stringify(compactAgain));
+    check('collapsing keeps the scroll position instead of jumping to the message top',
+      compactAgain.collapsed && compactAgain.height <= 140
+        && Math.abs(compactAgain.scroll - scrollBeforeCollapse) <= 1
+        && /Mở rộng|Show more/.test(compactAgain.label),
+      JSON.stringify({ scrollBeforeCollapse, compactAgain }));
     await uiPage.click('.msg.user .bubble-toggle');
     await uiPage.fill('#input', Array.from({ length: 26 }, (_, i) => `composer line ${i + 1}`).join('\n'));
     await uiPage.evaluate(() => {
@@ -2473,6 +2467,22 @@ const check = (name, ok, detail) => {
       !jumpLayout.hidden && jumpLayout.composerHeight > 200
         && jumpLayout.jumpBottom <= jumpLayout.composerTop + 1,
       JSON.stringify(jumpLayout));
+    await uiPage.reload();
+    await uiPage.waitForSelector('.msg.user .bubble-text', { timeout: 20000 });
+    await uiPage.waitForTimeout(300);
+    const reloadFold = await uiPage.evaluate(() => {
+      const col = document.querySelector('.msg.user .user-col');
+      const text = col?.querySelector('.bubble-text');
+      const toggle = col?.querySelector('.bubble-toggle');
+      return {
+        collapsed: !!col?.classList.contains('collapsed'),
+        height: Math.round(text?.getBoundingClientRect().height || 0),
+        toggleHidden: !!toggle?.hidden,
+      };
+    });
+    check('a reloaded history prompt uses the same fold rule',
+      reloadFold.collapsed && reloadFold.height <= 140 && !reloadFold.toggleHidden,
+      JSON.stringify(reloadFold));
     check('no page errors in the long-message and Latest layout pass', uiErrors.length === 0, uiErrors.join('; '));
     await uiCtx.close();
 

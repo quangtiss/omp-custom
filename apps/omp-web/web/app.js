@@ -601,6 +601,7 @@
     document.documentElement.style.setProperty('--activity-w', `${p.activityWidth}px`);
     app.classList.toggle('rail-hidden', !p.showRail);
     app.classList.toggle('activity-hidden', !p.showActivity);
+    refreshUserFolds();
   }
 
   const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
@@ -3316,14 +3317,27 @@
     return frag;
   }
 
-  const USER_FOLD_HEIGHT = 260;
-  function setupUserFold(m, el) {
+  const USER_FOLD_HEIGHT = 160;
+  const USER_FOLD_CHARS = 500;
+  const USER_FOLD_LINES = 7;
+  const USER_FOLD_MIN_HEIGHT = 120;
+
+  // One rule for old history and freshly sent prompts: any message whose rendered
+  // text passes the height limit, or is long by characters/source lines and tall
+  // enough to actually be cut, folds. Always create the toggle and re-evaluate on
+  // resize/font changes so history rows cannot miss it due to an early heuristic.
+  function applyUserFold(m, el) {
     const col = el.querySelector('.user-col');
     const text = el.querySelector('.bubble-text');
     const toggle = el.querySelector('.bubble-toggle');
-    if (!col || !text || !toggle || text.scrollHeight <= USER_FOLD_HEIGHT) return;
-    col.classList.add('foldable');
-    toggle.hidden = false;
+    if (!col || !text || !toggle) return;
+    const natural = text.scrollHeight;
+    const content = text.textContent || '';
+    const long = content.length > USER_FOLD_CHARS || content.split('\n').length > USER_FOLD_LINES;
+    const foldable = natural > USER_FOLD_HEIGHT
+      || (natural > USER_FOLD_MIN_HEIGHT && long);
+    col.classList.toggle('foldable', foldable);
+    toggle.hidden = !foldable;
     const paint = (open) => {
       col.classList.toggle('collapsed', !open);
       toggle.setAttribute('aria-expanded', String(open));
@@ -3331,22 +3345,40 @@
       if (label) label.textContent = open ? T('Show less') : T('Show more');
       toggle.title = open ? T('Collapse message') : T('Expand message');
     };
+    if (!foldable) {
+      col.classList.remove('collapsed');
+      toggle.setAttribute('aria-expanded', 'false');
+      return;
+    }
     paint(m.userExpanded === true);
+  }
+
+  function refreshUserFolds() {
+    for (const el of document.querySelectorAll('.msg.user')) {
+      if (el._msg) applyUserFold(el._msg, el);
+    }
+  }
+
+  function setupUserFold(m, el) {
+    const toggle = el.querySelector('.bubble-toggle');
+    if (!toggle) return;
     toggle.addEventListener('click', () => {
-      const open = col.classList.contains('collapsed');
+      if (toggle.hidden) return;
+      const col = el.querySelector('.user-col');
+      const open = col && col.classList.contains('collapsed');
       m.userExpanded = open;
-      paint(open);
+      applyUserFold(m, el);
       const t = activeTab();
-      // Expanding or collapsing is deliberate reading: stop the auto-follow so a
-      // growing bubble (or the compacted one) does not yank the view to the bottom.
+      // Expanding or collapsing is deliberate reading: stop auto-follow so the
+      // viewport does not jump to the bottom or snap the message to the top.
       if (t) {
         t.stick = false;
         t._pinTurn = false;
         t._userScrollAt = performance.now();
       }
-      if (!open) el.scrollIntoView({ block: 'start' });
       updateJump();
     });
+    applyUserFold(m, el);
   }
 
   function makeMsgEl(m) {
@@ -3362,15 +3394,13 @@
       const hasPreview = (m.attachments || []).some((a) => !!attachmentPreview(a, cwd));
       const shownText = m.text === '[image]' && hasPreview ? '' : (m.text || '');
       const copyValue = shownText;
-      if (shownText.length > 260 || shownText.split('\n').length > 5) {
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = 'bubble-toggle';
-        toggle.hidden = true;
-        toggle.setAttribute('aria-expanded', 'false');
-        toggle.innerHTML = `${icon('chevron-down', 'bubble-toggle-icon')}<span class="bubble-toggle-label"></span>`;
-        col.appendChild(toggle);
-      }
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'bubble-toggle';
+      toggle.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.innerHTML = `${icon('chevron-down', 'bubble-toggle-icon')}<span class="bubble-toggle-label"></span>`;
+      col.appendChild(toggle);
       const textBox = document.createElement('div');
       textBox.className = 'bubble-text';
       textBox.replaceChildren(linkify(shownText));
@@ -7010,6 +7040,7 @@
     e.preventDefault();
     addFiles(files);
   });
+  window.addEventListener('resize', refreshUserFolds);
 
   // Image preview: click a thumbnail anywhere to look at it full size, with
   // zoom controls and a Reveal in Finder action when the image has a local file.

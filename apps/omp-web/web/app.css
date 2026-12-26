@@ -257,9 +257,9 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 .user-col .bubble-toggle-icon { display: block; flex: 0 0 12px; width: 12px; height: 12px; transition: transform .16s ease; }
 .user-col:not(.collapsed) .bubble-toggle-icon { transform: rotate(180deg); }
 .user-col.collapsed .bubble-text {
-  max-height: 208px; overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 34px), transparent);
+  max-height: 112px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
 }
 .avatar { flex: 0 0 26px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: var(--bg3); border: 1px solid var(--border-muted); color: var(--accent-bright); font-size: calc(13px * var(--font-scale)); margin-top: 1px; }
 .msg .body { min-width: 0; flex: 1; }
