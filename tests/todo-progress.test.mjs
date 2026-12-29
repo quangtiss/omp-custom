@@ -145,6 +145,29 @@ async function todo(h, input, output, isError = false) {
 }
 
 {
+  // Ending a turn while the plan is still open gets one steered correction,
+  // never a loop, and the next plan is eligible again after completion.
+  const h = harness();
+  await h.emit("session_start", {}, { sessionManager: { getSessionFile: () => "" } });
+  await todo(h, { op: "init", list: [{ phase: "P", items: ["Finish A", "Finish B"] }] }, exactOutput(["Finish A", "Finish B"], 0));
+  await work(h);
+  await h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [] }] });
+  assert.equal(h.messages.length, 1);
+  assert.match(reminderText(h.messages, 0), /still at 0\/2 tasks done/);
+  assert.match(reminderText(h.messages, 0), /Next open task: "Finish A"/);
+  assert.equal(h.messages[0].options.triggerTurn, true);
+  await work(h);
+  await h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [] }] });
+  assert.equal(h.messages.length, 1, "one end-of-turn correction per plan");
+  await todo(h, { op: "done", task: ["Finish A", "Finish B"] }, exactOutput(["Finish A", "Finish B"], 2));
+  await todo(h, { op: "init", list: [{ phase: "P2", items: ["Next thing"] }] }, exactOutput(["Next thing"], 0));
+  await work(h);
+  await h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop", content: [] }] });
+  assert.equal(h.messages.length, 2);
+  assert.match(reminderText(h.messages, 1), /0\/1 tasks done/);
+}
+
+{
   // A failed send must not swallow the reminder window permanently.
   const h = harness({ failSend: true });
   await h.emit("session_start", {}, { sessionManager: { getSessionFile: () => "" } });
@@ -153,4 +176,4 @@ async function todo(h, input, output, isError = false) {
   assert.equal(h.messages.length, 0);
 }
 
-console.log("ok   todo-progress: arrays/JSON tasks, append fallback, resume, no-plan nudge");
+console.log("ok   todo-progress: arrays/JSON tasks, append fallback, resume, no-plan nudge, end-of-turn correction");

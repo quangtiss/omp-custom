@@ -133,6 +133,7 @@ export default function todoProgress(pi) {
   let turnHadPlan = false;
   let stale = 0;
   let steering = false;
+  let endNudged = false;
   let sessionInitTried = false;
 
   function planActive() {
@@ -160,6 +161,7 @@ export default function todoProgress(pi) {
     turnHadPlan = false;
     stale = 0;
     steering = false;
+    endNudged = false;
     sessionInitTried = false;
   }
 
@@ -174,6 +176,7 @@ export default function todoProgress(pi) {
           .filter((index) => index >= 0),
       );
       authoritative = null;
+      endNudged = false;
       if (tasks.length) turnHadPlan = true;
     } else if (op === "append") {
       const items = itemsFromAppend(input);
@@ -243,6 +246,7 @@ export default function todoProgress(pi) {
     }
     authoritative = { ...parsed, next: nextOpenTask(text) };
     if (parsed.total > 0) turnHadPlan = true;
+    if (parsed.open === 0 || parsed.total === 0) endNudged = false;
     return true;
   }
 
@@ -292,6 +296,41 @@ export default function todoProgress(pi) {
     stale = 0;
     const input = "input" in raw && raw.input && typeof raw.input === "object" ? raw.input : {};
     applyInput(input);
+  });
+
+  // A run can end with the plan still open: the model wrote the final answer but
+  // skipped the last todo updates (or a reminder fell between tool calls). Give it
+  // one steered correction per plan so the Plan card matches what was actually done.
+  pi.on("agent_end", async (event) => {
+    if (endNudged || steering || stale <= 0 || !planActive()) return;
+    const messages = Array.isArray(event?.messages) ? event.messages : [];
+    const last = [...messages].reverse().find((m) => m && m.role === "assistant");
+    if (!last || last.stopReason !== "stop") return;
+    endNudged = true;
+    const calls = stale;
+    stale = 0;
+    const next = nextOpen();
+    const nextLine = next ? ` Next open task: "${shortTask(next)}".` : "";
+    const text =
+      `[omp-web plan] You are ending the turn but the plan is still at ${leftCount()} tasks done.${nextLine} ` +
+      `Before the final answer, call the todo tool: mark every finished task with \`todo done\`, start the next one with \`todo start\`, ` +
+      `or call \`todo drop\` if the plan is abandoned, so the omp-web Plan card matches what was actually done.`;
+    let sent = false;
+    try {
+      await pi.sendMessage(
+        {
+          customType: "todo-progress-reminder",
+          display: false,
+          content: [{ type: "text", text }],
+        },
+        { deliverAs: "steer", triggerTurn: true },
+      );
+      sent = true;
+    } catch {}
+    if (!sent) {
+      endNudged = false;
+      stale = calls;
+    }
   });
 
   pi.on("tool_execution_end", async (raw) => {

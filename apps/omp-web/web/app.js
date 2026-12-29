@@ -3432,6 +3432,12 @@
   function asyncResultTitle(clean) {
     for (const raw of String(clean || '').split(/\r?\n/)) {
       const line = raw.trim();
+      const words = line.split(/\s+/).filter(Boolean);
+      if (words.length >= 4 && /^\d+$/.test(words[0]) && words[1] === 'background'
+        && (words[2] === 'jobs' || words[2] === 'job') && (words[3] === 'have' || words[3] === 'has')) {
+        const count = Number(words[0]) || 1;
+        return `${count} background job${count === 1 ? '' : 's'} completed`;
+      }
       if (!line.startsWith('Background job ')) continue;
       const end = line.indexOf(' has completed.');
       if (end < 0) continue;
@@ -3772,7 +3778,7 @@
       const meta = document.createElement('div');
       meta.className = 'goal-msg-meta';
       const parts = [];
-      if (m.status) parts.push(m.status);
+      if (m.status) parts.push(goalStatusLabel(m.status));
       if (m.tokensUsed) parts.push(`${fmt(m.tokensUsed)} tok${m.tokenBudget ? ` / ${fmt(m.tokenBudget)}` : ''}`);
       if (m.timeUsedSeconds) parts.push(Format.duration(m.timeUsedSeconds * 1000));
       meta.textContent = parts.join(' · ');
@@ -5007,6 +5013,18 @@
   }
 
   // ── goal mode (RPC goal controller) ──────────────────────────────
+  function goalStatusLabel(status) {
+    const s = String(status || '').toLowerCase();
+    return {
+      active: T('Active'),
+      paused: T('Paused'),
+      'budget-limited': T('Budget reached'),
+      completed: T('Completed'),
+      stopped: T('Stopped'),
+      dropped: T('Dropped'),
+    }[s] || (status ? String(status) : '');
+  }
+
   function normalizedGoal(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const g = raw.goal && typeof raw.goal === 'object' ? raw.goal : raw;
@@ -5028,7 +5046,7 @@
     bar.classList.toggle('hidden', !g);
     if (!g) return;
     $('goalObjective').textContent = g.objective || T('(untitled goal)');
-    const parts = [g.status];
+    const parts = [goalStatusLabel(g.status)];
     if (g.tokenBudget) parts.push(`${fmt(g.tokensUsed || 0)} / ${fmt(g.tokenBudget)} tok`);
     else if (g.tokensUsed) parts.push(`${fmt(g.tokensUsed)} tok`);
     if (g.timeUsedSeconds) parts.push(Format.duration((g.timeUsedSeconds || 0) * 1000));
@@ -5121,7 +5139,7 @@
       title: T('Goal'),
       kind: 'goal',
       small: true,
-      body: `<div class="goal-modal-current"><div class="goal-modal-status">${esc(g.status)}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`,
+      body: `<div class="goal-modal-current"><div class="goal-modal-status">${esc(goalStatusLabel(g.status))}</div><div class="goal-modal-objective">${esc(g.objective)}</div></div>`,
       footer: `<button class="btn" id="goalCancel">${T('Cancel')}</button>${g.status === 'paused' ? '<button class="btn primary" id="goalResumeGo">Resume</button>' : '<button class="btn" id="goalPauseGo">Pause</button>'}<button class="btn danger" id="goalDrop">${T('Drop goal')}</button>`,
       onMount: () => {
         $('goalCancel').onclick = closeModal;
@@ -6844,7 +6862,7 @@
 
   const UPDATE_STEP = {
     prepare: 'Preparing update…',
-    custom: 'Installing omp-custom (config, extensions, skills)…',
+    custom: 'Installing omp-custom…',
     web: 'Installing omp-web server…',
     web_build: 'Building omp-web from source…',
     web_download: 'Downloading prebuilt omp-web…',
@@ -6905,7 +6923,7 @@
       <div class="update-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(T('Update progress'))}">
         <i id="updateFill" style="width:${pct}%"></i>
       </div>
-      <p class="update-current" id="updateDetail">${esc(detail ? `${label} · ${detail}` : label)}</p>
+      <p class="update-current" id="updateDetail">${esc(detail || label)}</p>
       <p class="muted">${T('You can close this dialog; the update keeps running in the background.')}</p>
     </div>`;
   }

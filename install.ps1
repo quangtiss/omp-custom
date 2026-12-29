@@ -39,7 +39,7 @@ function Get-RepoDir {
     if ($zipSource -and (Test-Path $zipSource)) {
         Copy-Item -Force $zipSource $zip
     } else {
-        Invoke-WebRequest -UseBasicParsing $zipSource -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 $zipSource -OutFile $zip
     }
     # Avoid Expand-Archive -Force: Windows PowerShell 5.1 calls a 3-argument
     # ZipFile.ExtractToDirectory overload that is missing before .NET 4.7.1 on
@@ -147,7 +147,7 @@ function Install-Web {
                 if (Test-Path $localUrl) {
                     Copy-Item -Force $localUrl $tmp
                 } else {
-                    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
+                    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri $url -OutFile $tmp
                 }
                 if ((Test-Path $tmp) -and ((Get-Item $tmp).Length -gt 0)) { $ok = $true; break }
             } catch {
@@ -209,7 +209,7 @@ try {
         if (Test-Path $ompInstallUrl) {
             Invoke-Expression (Get-Content -Path $ompInstallUrl -Raw)
         } else {
-            Invoke-Expression (Invoke-RestMethod $ompInstallUrl)
+            Invoke-Expression (Invoke-RestMethod -TimeoutSec 60 $ompInstallUrl)
         }
         $env:Path = "$InstallDir;$env:LOCALAPPDATA\omp;$env:Path"
     }

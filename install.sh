@@ -28,9 +28,9 @@ esac
 # curl hoặc wget; một số distro tối giản chỉ có một trong hai.
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1"
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- "$1"
+    wget -qO- --timeout=30 --tries=2 "$1"
   else
     echo "Cần curl hoặc wget để tải xuống." >&2
     return 1
@@ -41,9 +41,9 @@ download_to() {
   url="$1"
   dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 1 -o "$dest" "$url" 2>/dev/null
+    curl -fsSL --retry 1 --connect-timeout 15 --max-time 300 -o "$dest" "$url" 2>/dev/null
   elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$dest" "$url" 2>/dev/null
+    wget -q --timeout=30 --tries=2 -O "$dest" "$url" 2>/dev/null
   else
     echo "Cần curl hoặc wget để tải xuống." >&2
     return 1
@@ -168,7 +168,7 @@ fi
 
 if [ -z "$REPO_DIR" ]; then
   echo "Đang tải omp-custom ($REF)..."
-  progress 4 prepare "omp-custom ($REF)"
+  progress 6 prepare "omp-custom ($REF)"
   CLEANUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/omp-custom.XXXXXX")"
   if ! fetch "$TARBALL" > "$CLEANUP_DIR/repo.tar.gz"; then
     echo "Không tải được omp-custom ($TARBALL)." >&2

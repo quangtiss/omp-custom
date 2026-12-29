@@ -140,13 +140,32 @@ try {
     if ($Progress) { $env:OMP_UPDATE_PROGRESS = "1" }
     Write-UpdateProgress 2 "prepare" ""
     Write-Say "Updating omp-custom + omp-web..."
-    Write-UpdateProgress 4 "prepare" "omp-custom + omp-web"
+    Write-UpdateProgress 4 "prepare" "fetching installer"
     if ($InstallScriptPath -and (Test-Path $InstallScriptPath)) {
         $installText = Get-Content -Path $InstallScriptPath -Raw
     } else {
-        $installText = (Invoke-WebRequest -UseBasicParsing $InstallScriptUrl).Content
+        $installText = ""
+        for ($attempt = 0; $attempt -lt 2 -and -not $installText; $attempt++) {
+            try {
+                $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 45 $InstallScriptUrl
+                $installText = $response.Content
+            } catch {
+                $installText = ""
+            }
+            if (-not $installText) {
+                $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+                if ($curl) {
+                    try {
+                        $installText = (& $curl.Source -fsSL --connect-timeout 15 --max-time 120 $InstallScriptUrl 2>$null | Out-String)
+                    } catch { $installText = "" }
+                }
+            }
+            if (-not $installText) { Start-Sleep -Seconds 2 }
+        }
+        if (-not $installText) { throw "Could not download install.ps1 from $InstallScriptUrl (timeout or network error)." }
         if ($installText -is [byte[]]) { $installText = [Text.Encoding]::UTF8.GetString($installText) }
     }
+    Write-UpdateProgress 5 "prepare" ""
     Invoke-Expression $installText
     Write-UpdateProgress 84 "custom" ""
 

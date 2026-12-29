@@ -84,7 +84,7 @@ const planPhases = () => [{
     { content: 'Scaffold the project', status: planStep > 0 ? 'completed' : 'in_progress' },
     { content: 'Build the world', status: planStep > 1 ? 'completed' : planStep > 0 ? 'in_progress' : 'pending' },
     { content: 'Ship it', status: planStep > 2 ? 'completed' : planStep > 1 ? 'in_progress' : 'pending' },
-    { content: 'Polish it', status: planStep > 2 ? 'in_progress' : 'pending' },
+    { content: 'Polish it', status: planStep > 4 ? 'completed' : planStep > 2 ? 'in_progress' : 'pending' },
   ],
 }];
 
@@ -587,6 +587,24 @@ rl.on('line', (line) => {
         setTimeout(() => send({ type: 'session_settled' }), 320);
         break;
       }
+      if (typeof v.message === 'string' && v.message === '/plancomplete') {
+        send({ type: 'response', command: 'prompt', success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        setPlanStep(5);
+        state.data.todoPhases = planPhases();
+        send(state);
+        const ts = new Date().toISOString();
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'toolCall', id: 'pc1', name: 'todo', arguments: { op: 'done' } }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'pc1', isError: false, content: [{ type: 'text', text: todoText() }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Plan complete.' }] } });
+        writeHistory();
+        setTimeout(() => send({ type: 'tool_execution_end', toolCallId: 'pc1', toolName: 'todo', result: { content: [{ type: 'text', text: todoText() }] } }), 140);
+        setTimeout(() => send({ type: 'message_update', assistantMessageEvent: { type: 'text', content: 'Plan complete.', partial: { content: [{ type: 'text', text: 'Plan complete.' }] } } }), 320);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 400);
+        setTimeout(() => send({ type: 'session_settled' }), 420);
+        break;
+      }
       if (typeof v.message === 'string' && v.message.startsWith('/planturn')) {
         // A running turn that already has rows and a plan. Reloading it must keep
         // the live clock on the card that holds those rows, not on a new empty one.
@@ -631,6 +649,43 @@ rl.on('line', (line) => {
         setTimeout(() => send({ type: 'session_settled' }), 720);
         break;
       }
+      if (typeof v.message === 'string' && v.message === '/interleaved') {
+        // A turn with assistant text between tool runs plus a background-job
+        // completion notice: the text segments must stay assistant messages and
+        // the job notice must stay a separate event, live and after reload.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const ts = new Date().toISOString();
+        const assistantText = (text) => {
+          send({ type: 'message_start', message: { role: 'assistant' } });
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text', content: text, partial: { content: [{ type: 'text', text }] } } });
+          send({ type: 'message_end', message: { role: 'assistant' } });
+        };
+        const jobNotice = '<system-notice>\nBackground job job-interleaved (echo hi) has completed.\nResume your work using the result below.\nexit 0\ninterleaved output\n</system-notice>';
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Checking the files first.' }, { type: 'toolCall', id: 'i1', name: 'bash', arguments: { command: 'echo one' } }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'i1', isError: false, content: [{ type: 'text', text: 'ok\n' }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Running the second check.' }, { type: 'toolCall', id: 'i2', name: 'bash', arguments: { command: 'echo two' } }] } });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'i2', isError: false, content: [{ type: 'text', text: 'ok\n' }] } });
+        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: jobNotice, timestamp: ts });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Final answer after both checks.' }] } });
+        writeHistory();
+        assistantText('Checking the files first.');
+        send({ type: 'tool_execution_start', toolCallId: 'i1', toolName: 'bash', args: { command: 'echo one' } });
+        setTimeout(() => {
+          send({ type: 'tool_execution_end', toolCallId: 'i1', toolName: 'bash', result: { content: [{ type: 'text', text: 'ok\n' }] } });
+          assistantText('Running the second check.');
+          send({ type: 'tool_execution_start', toolCallId: 'i2', toolName: 'bash', args: { command: 'echo two' } });
+        }, 80);
+        setTimeout(() => {
+          send({ type: 'tool_execution_end', toolCallId: 'i2', toolName: 'bash', result: { content: [{ type: 'text', text: 'ok\n' }] } });
+          send({ type: 'custom_message', customType: 'async-result', display: true, content: jobNotice });
+          assistantText('Final answer after both checks.');
+        }, 160);
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 450);
+        setTimeout(() => send({ type: 'session_settled' }), 470);
+        break;
+      }
       if (typeof v.message === 'string' && v.message === '/events') {
         // Exercises every timeline event the bridge can rebuild after reload:
         // model/effort changes (live `*_changed`, history `*_change` records),
@@ -651,7 +706,7 @@ rl.on('line', (line) => {
         send({ type: 'custom', customType: 'demo-event', data: { note: 'hello' } });
         send({ type: 'custom', customType: 'session_activation' });
         send({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user' });
-        send({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\njob output line\n</system-notice>' });
+        send({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\n2 background jobs have completed. Resume your work using the results below.\n\n── Job job-1 (echo hi) ──\nexit 0\njob output line\n</system-notice>' });
         send({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.' });
         send({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show' });
         send({ type: 'demo_unknown_event', detail: 'x' });
@@ -663,7 +718,7 @@ rl.on('line', (line) => {
         histRows.push({ type: 'custom', customType: 'demo-event', timestamp: ts, data: { note: 'hello' } });
         histRows.push({ type: 'custom', customType: 'session_activation', timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user', timestamp: ts });
-        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\njob output line\n</system-notice>', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\n2 background jobs have completed. Resume your work using the results below.\n\n── Job job-1 (echo hi) ──\nexit 0\njob output line\n</system-notice>', timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.', timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show', timestamp: ts });
         histRows.push({ type: 'demo_unknown_event', timestamp: ts, detail: 'x' });

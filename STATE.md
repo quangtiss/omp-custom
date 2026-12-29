@@ -2,7 +2,35 @@
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-Cập nhật: 2026-12-24.
+Cập nhật: 2026-12-30.
+
+## Ổn định update/plan/event + audit UI (2026-12-30, v0.8.22)
+
+- **Update dừng 4%:** updater PS1 emit `4 prepare` rồi mới tải `install.ps1`
+  bằng `Invoke-WebRequest` không timeout; mac/Linux fetcher và tarball cũng không
+  có giới hạn thời gian, server chờ stderr vô hạn. Đã thêm timeout/retry cho HTTP
+  ở `bin/omp-custom-update`, `bin/omp-custom-update.ps1`, `install.sh`, `install.ps1`;
+  server thêm watchdog `OMP_UPDATE_STALL_SECS` (mặc định 150s, test override) +
+  hard limit 900s, kill child và trả `update_result ok:false` với thông báo rõ
+  thay vì treo mãi. `tests/install-update.sh` guard các timeout/watchdog.
+- **Event/background job parity:** `async-result` dạng số nhiều
+  (`N background jobs have completed…`) được title hoá thành
+  `N background jobs completed` ở server + client; text assistant giữa các tool
+  run vẫn là text thường. E2E `/interleaved` kiểm tra 3 đoạn text + đúng 1 event
+  background job, live == reload; `/events` dùng fixture số nhiều.
+- **Plan card:** extension `todo-progress` thêm một lần nhắc `agent_end` (steer,
+  triggerTurn) khi kết thúc lượt mà plan còn open và có tool work chưa cập nhật,
+  không loop và reset sau khi plan xong/plan mới. E2E `/plancomplete` xác nhận
+  plan 4/4 done/0 active cả live lẫn reload.
+- **Audit UI desktop/mobile/light/dark:** sửa track range slider theo theme;
+  nút disabled (Kiểm tra lại) mờ đúng trạng thái; bỏ lặp label/detail trong modal
+  update; dịch trạng thái goal (`Đang chạy`/`Tạm dừng`…) ở transcript, goal bar,
+  modal; nút refresh header rail đủ 24px; nút xoá queue/model refresh/goal chip
+  close/path copy đủ target; meta MCP dạng pill; hint mobile truncate ellipsis;
+  mobile drawer/overflow test trong E2E. 34 ảnh chụp audit desktop/mobile đã soi
+  (không commit; dữ liệu fake-omp, session root tạm).
+- Test cuối: unit, cargo test/build, e2e, live, seed/install-update,
+  todo-progress, spirit-check.
 
 ## Màu riêng cho từng loại event + vạch sáng glow (2026-12-29)
 

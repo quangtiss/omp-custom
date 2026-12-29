@@ -2880,6 +2880,16 @@ fn line_summary(text: &str) -> String {
 fn async_result_title(clean: &str) -> String {
     for line in clean.lines() {
         let line = line.trim();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() >= 4
+            && words[0].chars().all(|c| c.is_ascii_digit())
+            && words[1] == "background"
+            && (words[2] == "jobs" || words[2] == "job")
+            && (words[3] == "have" || words[3] == "has")
+        {
+            let count: usize = words[0].parse().unwrap_or(1);
+            return format!("{count} background job{} completed", if count == 1 { "" } else { "s" });
+        }
         let Some(rest) = line.strip_prefix("Background job ") else {
             continue;
         };
@@ -3913,42 +3923,85 @@ fn run_update(_layer: &str, port: u16, turns: Arc<Turns>, tx: &UnboundedSender<V
         let mut last_line = String::new();
         match cmd.spawn() {
             Ok(mut child) => {
-                if let Some(err) = child.stderr.take() {
-                    for line in BufReader::new(err).lines().map_while(Result::ok) {
-                        let line = line.trim().to_string();
-                        if line.is_empty() {
-                            continue;
+                let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+                let reader = child.stderr.take().map(|err| {
+                    thread::spawn(move || {
+                        for line in BufReader::new(err).lines().map_while(Result::ok) {
+                            let _ = line_tx.send(line);
                         }
-                        if let Some((p, key, text)) = parse_update_progress(&line) {
-                            pct = p;
-                            if !key.is_empty() {
-                                step = key;
+                    })
+                });
+                // A blocked GitHub/raw download must not leave the modal at 4%
+                // forever. Scripts also carry HTTP timeouts; this is the last guard
+                // for an older installed updater or a stuck child process.
+                let stall_secs = std::env::var("OMP_UPDATE_STALL_SECS")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|s| *s >= 1)
+                    .unwrap_or(150);
+                let started = Instant::now();
+                let hard_limit = Duration::from_secs(900);
+                let mut timed_out = false;
+                if let Some(reader) = reader {
+                    loop {
+                        match line_rx.recv_timeout(Duration::from_secs(stall_secs)) {
+                            Ok(raw) => {
+                                let line = raw.trim().to_string();
+                                if line.is_empty() {
+                                    continue;
+                                }
+                                if let Some((p, key, text)) = parse_update_progress(&line) {
+                                    pct = p;
+                                    if !key.is_empty() {
+                                        step = key;
+                                    }
+                                    let _ = tx.send(json!({
+                                        "type": "update_progress", "pct": pct, "step": step, "line": text
+                                    }));
+                                } else {
+                                    last_line = line.chars().take(400).collect();
+                                    let _ = tx.send(json!({
+                                        "type": "update_progress", "pct": pct, "step": step,
+                                        "line": last_line.clone()
+                                    }));
+                                }
                             }
-                            let _ = tx.send(json!({
-                                "type": "update_progress", "pct": pct, "step": step, "line": text
-                            }));
-                            continue;
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                let _ = child.kill();
+                                break;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         }
-                        last_line = line.chars().take(400).collect();
-                        let _ = tx.send(json!({
-                            "type": "update_progress", "pct": pct, "step": step,
-                            "line": last_line.clone()
-                        }));
+                        if started.elapsed() > hard_limit {
+                            timed_out = true;
+                            let _ = child.kill();
+                            break;
+                        }
                     }
+                    let _ = reader.join();
                 }
-                match child.wait() {
-                    Ok(s) if s.success() => {}
-                    Ok(s) => {
-                        ok = false;
-                        detail = if last_line.is_empty() {
-                            format!("cập nhật thất bại (exit {})", s.code().unwrap_or(-1))
-                        } else {
-                            last_line.trim().to_string()
-                        };
-                    }
-                    Err(e) => {
-                        ok = false;
-                        detail = e.to_string();
+                let wait = child.wait();
+                if timed_out {
+                    ok = false;
+                    detail = format!(
+                        "cập nhật bị treo quá {stall_secs} giây không có phản hồi — kiểm tra mạng/GitHub rồi thử lại"
+                    );
+                } else {
+                    match wait {
+                        Ok(s) if s.success() => {}
+                        Ok(s) => {
+                            ok = false;
+                            detail = if last_line.is_empty() {
+                                format!("cập nhật thất bại (exit {})", s.code().unwrap_or(-1))
+                            } else {
+                                last_line.trim().to_string()
+                            };
+                        }
+                        Err(e) => {
+                            ok = false;
+                            detail = e.to_string();
+                        }
                     }
                 }
             }

@@ -253,6 +253,16 @@ fi
 grep -q 'Không khởi động lại được omp-web' "$TMP/restartfail.err"
 echo "ok failed omp-web restart makes the updater exit nonzero"
 
+# Bounded network calls + bridge stall guard: a blocked GitHub/raw download
+# must never leave the progress dialog stuck at prepare/4% forever.
+grep -q -- '--connect-timeout 15' "$ROOT/bin/omp-custom-update"
+grep -q -- '--max-time 120' "$ROOT/bin/omp-custom-update"
+grep -q -- '--max-time 300' "$ROOT/install.sh"
+grep -q 'TimeoutSec 45' "$ROOT/bin/omp-custom-update.ps1"
+grep -q 'TimeoutSec 90' "$ROOT/install.ps1"
+grep -q 'OMP_UPDATE_STALL_SECS' "$ROOT/apps/omp-web/src/main.rs"
+echo "ok updater/installer HTTP calls are bounded and the bridge has a stall guard"
+
 # Real no-cargo machine check: PATH used by install.sh was empty of cargo.
 env -i PATH="$NO_CARGO_PATH" sh -c '! command -v cargo >/dev/null 2>&1' || {
   echo "test environment unexpectedly has cargo in PATH" >&2

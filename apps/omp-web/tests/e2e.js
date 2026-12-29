@@ -1275,6 +1275,7 @@ const check = (name, ok, detail) => {
           detail: detail?.textContent || '',
           buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
           checkDisabled: document.getElementById('updateCheck')?.disabled === true,
+          checkOpacity: getComputedStyle(document.getElementById('updateCheck')).opacity,
         };
       },
       null,
@@ -1287,12 +1288,14 @@ const check = (name, ok, detail) => {
       detail: document.getElementById('updateDetail')?.textContent || '',
       buttons: document.querySelectorAll('#modalRoot [data-update-run]').length,
       checkDisabled: document.getElementById('updateCheck')?.disabled === true,
+      checkOpacity: getComputedStyle(document.getElementById('updateCheck')).opacity,
     }));
     check('the update dialog shows live percent, step and detail',
       runningModal && modalProgress.open && parseInt(modalProgress.pct, 10) >= 24
         && /Đang (cài|cập nhật|tải|build|khởi động)/.test(modalProgress.step)
         && /omp-web|omp-custom|engine|tool/.test(modalProgress.detail)
-        && modalProgress.buttons === 0 && modalProgress.checkDisabled,
+        && modalProgress.buttons === 0 && modalProgress.checkDisabled
+        && parseFloat(modalProgress.checkOpacity) < 1,
       JSON.stringify(modalProgress));
 
     // Closing the dialog keeps the update running; clicking the rail entry again
@@ -2236,8 +2239,20 @@ const check = (name, ok, detail) => {
       { timeout: 8000 },
     ).then(() => true).catch(() => false);
     check('typing the goal in the composer starts it', goalShown);
+    const goalStatusUi = await page.evaluate(() => ({
+      message: [...document.querySelectorAll('.msg.goal .goal-msg-meta')].pop()?.textContent || '',
+      bar: document.getElementById('goalMeta')?.textContent || '',
+    }));
+    check('goal status is translated in the transcript and goal bar',
+      !/\bactive\b/.test(goalStatusUi.message + ' ' + goalStatusUi.bar)
+        && /Đang chạy/.test(goalStatusUi.message) && /Đang chạy/.test(goalStatusUi.bar),
+      JSON.stringify(goalStatusUi));
     await page.click('#goalManage');
     await page.waitForSelector('#goalDrop', { timeout: 5000 }).catch(() => {});
+    const goalModalStatus = await page.evaluate(
+      () => document.querySelector('.goal-modal-status')?.textContent || '',
+    );
+    check('the goal dialog translates its status', goalModalStatus === 'Đang chạy', goalModalStatus);
     await page.click('#goalDrop').catch(() => {});
     const goalDropped = await page.waitForFunction(
       () => document.getElementById('goalBar')?.classList.contains('hidden'),
@@ -2533,7 +2548,7 @@ const check = (name, ok, detail) => {
     check('event labels strip system wrappers and show readable values',
       /fake\/fake-1/.test(allEventText) && /fake\/fake-2/.test(allEventText)
         && /rule-a/.test(allEventText) && /Demo note for user/.test(allEventText)
-        && /Background job job-1 completed/.test(allEventText)
+        && /2 background jobs completed/.test(allEventText)
         && /Supervised process test8797 exited with exit code 0\./.test(allEventText)
         && /demo_unknown_event/.test(allEventText)
         && !/<system-notice>/.test(allEventText)
@@ -2589,6 +2604,116 @@ const check = (name, ok, detail) => {
         && (await reloadedAsync.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
     check('no page errors in the timeline-event pass', evErrors.length === 0, evErrors.join('; '));
     await evCtx.close();
+
+    // Assistant text between tool runs stays normal assistant text; only the
+    // engine's background-job notice is an event, and reload preserves both.
+    const mixCtx = await browser.newContext();
+    const mixPage = await mixCtx.newPage();
+    const mixErrors = [];
+    mixPage.on('pageerror', (e) => mixErrors.push(e.message));
+    await mixPage.goto(url);
+    await mixPage.waitForSelector('#input', { timeout: 15000 });
+    await mixPage.fill('#input', '/interleaved');
+    await mixPage.click('#send');
+    await mixPage.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 }).catch(() => {});
+    await mixPage.waitForTimeout(400);
+    const mixRows = () => mixPage.evaluate(() => ({
+      assistant: [...document.querySelectorAll('.msg.assistant .md')].map((el) => (el.textContent || '').trim()),
+      events: [...document.querySelectorAll('.msg.event .event-label')].map((el) => (el.textContent || '').trim()),
+      kinds: [...document.querySelectorAll('.msg.event')].map((el) => el.dataset.kind || ''),
+    }));
+    const mixLive = await mixRows();
+    check('intermediate assistant text stays normal text, only job notice becomes an event',
+      mixLive.assistant.length === 3
+        && mixLive.assistant[0] === 'Checking the files first.'
+        && mixLive.assistant[1] === 'Running the second check.'
+        && mixLive.assistant[2] === 'Final answer after both checks.'
+        && mixLive.events.length === 1
+        && mixLive.events[0] === 'Background job job-interleaved completed'
+        && mixLive.kinds[0] === 'custom_message',
+      JSON.stringify(mixLive));
+    await mixPage.reload();
+    await mixPage.waitForSelector('.msg.assistant .md', { timeout: 20000 });
+    await mixPage.waitForTimeout(300);
+    const mixReload = await mixRows();
+    check('interleaved text and job event survive refresh identically',
+      JSON.stringify(mixReload) === JSON.stringify(mixLive),
+      JSON.stringify({ mixLive, mixReload }));
+    check('no page errors in the interleaved turn pass', mixErrors.length === 0, mixErrors.join('; '));
+    await mixCtx.close();
+
+    // A finished plan must show every task completed live and after reload;
+    // "still at the middle step" when the agent has finished is a regression.
+    const planCtx = await browser.newContext();
+    const planPage = await planCtx.newPage();
+    await planPage.goto(url);
+    await planPage.waitForSelector('#input', { timeout: 15000 });
+    await planPage.fill('#input', '/plancomplete');
+    await planPage.click('#send');
+    await planPage.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 }).catch(() => {});
+    await planPage.waitForTimeout(500);
+    const planSnapshot = () => planPage.evaluate(() => {
+      const card = [...document.querySelectorAll('.plan-card')].pop();
+      return {
+        label: card?.querySelector('summary')?.textContent || '',
+        done: card ? card.querySelectorAll('.plan-task.done').length : 0,
+        active: card ? card.querySelectorAll('.plan-task.active').length : 0,
+        total: card ? card.querySelectorAll('.plan-task').length : 0,
+      };
+    });
+    const completeLive = await planSnapshot();
+    check('a finished plan shows all tasks complete live',
+      completeLive.done === 4 && completeLive.active === 0 && completeLive.total === 4 && /4\/4/.test(completeLive.label),
+      JSON.stringify(completeLive));
+    await planPage.reload();
+    await planPage.waitForSelector('.msg.user', { timeout: 15000 });
+    await planPage.waitForFunction(() => document.querySelectorAll('.plan-card').length > 0, null, { timeout: 15000 }).catch(() => {});
+    await planPage.waitForTimeout(400);
+    const completeReload = await planSnapshot();
+    check('a finished plan stays all-complete after reload',
+      JSON.stringify(completeReload) === JSON.stringify(completeLive),
+      JSON.stringify({ completeLive, completeReload }));
+    await planCtx.close();
+
+    // Narrow viewport: no horizontal overflow, the rail opens as a drawer and
+    // the composer controls stay inside the screen with the hint truncated.
+    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const mobilePage = await mobileCtx.newPage();
+    const mobileErrors = [];
+    mobilePage.on('pageerror', (e) => mobileErrors.push(e.message));
+    await mobilePage.goto(url);
+    await mobilePage.waitForSelector('#starters .starter', { timeout: 15000 });
+    await mobilePage.waitForTimeout(300);
+    const mobileLayout = await mobilePage.evaluate(() => {
+      const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+      const composer = r('.composer'), send = r('#send'), plus = r('#plusBtn'), hint = r('.hint');
+      return {
+        stylesheet: getComputedStyle(document.getElementById('rail')).position === 'fixed',
+        overflow: document.documentElement.scrollWidth <= innerWidth + 1,
+        composerInside: !!composer && composer.left >= 0 && composer.right <= innerWidth + 1,
+        sendInside: !!send && send.right <= innerWidth + 1 && send.height >= 32,
+        plusInside: !!plus && plus.left >= 0 && plus.height >= 32,
+        hintInside: !!hint && hint.right <= innerWidth + 1,
+      };
+    });
+    check('the mobile chat fits without horizontal overflow',
+      mobileLayout.stylesheet && mobileLayout.overflow && mobileLayout.composerInside && mobileLayout.sendInside
+        && mobileLayout.plusInside && mobileLayout.hintInside,
+      JSON.stringify(mobileLayout));
+    await mobilePage.click('#mobileRail');
+    await mobilePage.waitForTimeout(300);
+    const mobileRail = await mobilePage.evaluate(() => {
+      const rail = document.getElementById('rail').getBoundingClientRect();
+      return {
+        open: rail.left >= -1 && rail.width <= innerWidth && rail.right <= innerWidth + 1,
+        scrim: !document.getElementById('railScrim').classList.contains('hidden'),
+        expanded: document.getElementById('mobileRail').getAttribute('aria-expanded'),
+      };
+    });
+    check('the mobile rail opens as a drawer inside the viewport',
+      mobileRail.open && mobileRail.scrim && mobileRail.expanded === 'true', JSON.stringify(mobileRail));
+    check('no page errors on mobile', mobileErrors.length === 0, mobileErrors.join('; '));
+    await mobileCtx.close();
 
     // A goal-first chat (no user prompt until after completion) gets its rail
     // title from the goal objective immediately, and click/reload keep the same

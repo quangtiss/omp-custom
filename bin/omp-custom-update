@@ -44,9 +44,9 @@ installed_version() {
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$1"
+    curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 --retry-delay 2 "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- "$1"
+    wget -qO- --timeout=30 --tries=2 "$1"
   else
     err "Cần curl hoặc wget."
     return 1
