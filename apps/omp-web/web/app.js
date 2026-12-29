@@ -1003,11 +1003,11 @@
       return !this.path && !this.busy && !this.msgs.length;
     }
 
-    addCompactionEvent() {
+    addCompactionEvent(detail = '') {
       const now = Date.now();
       if (this._lastCompactionAt && now - this._lastCompactionAt < 1500) return;
       this._lastCompactionAt = now;
-      this.queueEvent({ kind: 'compaction' });
+      this.queueEvent({ kind: 'compaction', detail });
     }
 
     queueEvent(m) {
@@ -1642,11 +1642,13 @@
         case 'compaction_end':
         case 'manual_compaction_end':
           this._compactionOpen = false;
-          if (v.result != null && !v.aborted && !v.error && !v.errorMessage && !v.skipped) this.addCompactionEvent();
+          if (v.result != null && !v.aborted && !v.error && !v.errorMessage && !v.skipped) {
+            this.addCompactionEvent(compactionSummary(v));
+          }
           break;
         case 'compaction':
           this._compactionOpen = false;
-          this.addCompactionEvent();
+          this.addCompactionEvent(compactionSummary(v));
           break;
         case 'service_tier_change': {
           const to = v.serviceTier == null ? '' : String(v.serviceTier);
@@ -1671,14 +1673,15 @@
         case 'custom': {
           const customType = String(v.customType || '');
           if (!customType || customType === 'goal-completed' || INTERNAL_CUSTOM_EVENTS.has(customType)) break;
-          this.queueEvent({ kind: 'custom', name: customType });
+          this.queueEvent({ kind: 'custom', name: customType, detail: eventDetailJson(v.data) });
           break;
         }
         case 'custom_message': {
           if (v.display !== true) break;
           const name = String(v.customType || '');
-          const text = compactEventText(eventContentText(v.content) || eventContentText(v.message?.content));
-          this.queueEvent({ kind: 'custom_message', name, text });
+          const raw = eventContentText(v.content) || eventContentText(v.message?.content);
+          const fields = customMessageFields(name, raw);
+          this.queueEvent({ kind: 'custom_message', name, text: fields.title, detail: fields.detail });
           break;
         }
         case 'message_start':
@@ -2151,7 +2154,7 @@
           break;
         default:
           if (v.type && !IGNORED_LIVE_EVENTS.has(v.type)) {
-            this.queueEvent({ kind: String(v.type), name: String(v.customType || '') });
+            this.queueEvent({ kind: String(v.type), name: String(v.customType || ''), detail: eventDetailJson(v) });
           }
           break;
       }
@@ -3402,6 +3405,88 @@
     return '';
   }
 
+  function clipDetailText(text, limit = 12000) {
+    const clean = String(text || '').trim();
+    const chars = Array.from(clean);
+    return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : clean;
+  }
+
+  function cleanNoticeText(text) {
+    let value = String(text || '').trim();
+    if (value.startsWith('<system-notice')) {
+      const end = value.indexOf('>');
+      if (end >= 0) value = value.slice(end + 1).trimStart();
+    }
+    if (value.endsWith('</system-notice>')) value = value.slice(0, -16).trimEnd();
+    return value.trim();
+  }
+
+  function lineSummary(text) {
+    const line = String(text || '').split(/\r?\n/).map((row) => row.trim()).find(Boolean);
+    if (!line) return '';
+    const one = line.split(/\s+/).filter(Boolean).join(' ');
+    const chars = Array.from(one);
+    return chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : one;
+  }
+
+  function asyncResultTitle(clean) {
+    for (const raw of String(clean || '').split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line.startsWith('Background job ')) continue;
+      const end = line.indexOf(' has completed.');
+      if (end < 0) continue;
+      const inside = line.slice('Background job '.length, end);
+      const job = (inside.split(/\s+/).filter(Boolean)[0] || inside).replace(/^\(+|\)+$/g, '');
+      if (job) return `Background job ${job} completed`;
+    }
+    return '';
+  }
+
+  function customMessageFields(name, raw) {
+    const clean = cleanNoticeText(raw);
+    let title = name === 'async-result' ? asyncResultTitle(clean) : lineSummary(clean);
+    if (!title) title = name || 'message';
+    const detail = clean && clean !== title ? clipDetailText(clean) : '';
+    return { title, detail };
+  }
+
+  function stableJson(value) {
+    const normalize = (v) => {
+      if (Array.isArray(v)) return v.map(normalize);
+      if (v && typeof v === 'object') {
+        const out = {};
+        for (const key of Object.keys(v).sort()) out[key] = normalize(v[key]);
+        return out;
+      }
+      return v;
+    };
+    try { return JSON.stringify(normalize(value), null, 2); } catch { return ''; }
+  }
+
+  function eventDetailJson(value) {
+    if (value == null) return '';
+    let payload = value;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const meta = new Set(['type', 'id', 'parentId', 'timestamp', 'runtime', 'customType', 'display']);
+      const out = {};
+      for (const key of Object.keys(value)) {
+        if (!meta.has(key)) out[key] = value[key];
+      }
+      if (!Object.keys(out).length) return '';
+      payload = out;
+    }
+    const pretty = stableJson(payload);
+    return pretty ? clipDetailText(pretty) : '';
+  }
+
+  function compactionSummary(v) {
+    const result = v && typeof v.result === 'object' && v.result ? v.result : null;
+    const summary = (result && typeof result.summary === 'string' ? result.summary : '')
+      || (typeof v?.summary === 'string' ? v.summary : '')
+      || (typeof v?.message === 'string' ? v.message : '');
+    return clipDetailText(summary);
+  }
+
   function eventModelName(value) {
     if (typeof value === 'string') return value.trim();
     if (!value || typeof value !== 'object') return '';
@@ -3429,8 +3514,12 @@
         return text ? T('Rules injected: {0}', { 0: text }) : T('Rules injected');
       case 'mode_change':
         return T('Mode changed to {0}', { 0: to || '—' });
-      case 'custom_message':
+      case 'custom_message': {
+        if (name === 'async-result' || name === 'launch-completion') {
+          return text || T('Event: {0}', { 0: name });
+        }
         return text ? T('Event: {0} · {1}', { 0: name || 'message', 1: text }) : T('Event: {0}', { 0: name || 'message' });
+      }
       case 'custom':
         return T('Custom event: {0}', { 0: name || 'custom' });
       default:
@@ -3819,15 +3908,46 @@
       const wrap = document.createElement('div');
       wrap.className = 'msg event';
       wrap.dataset.kind = m.kind || 'event';
+      wrap.dataset.name = m.name || '';
+      const head = document.createElement('div');
+      head.className = 'event-head';
       const left = document.createElement('span');
       left.className = 'event-line';
-      const pill = document.createElement('span');
-      pill.className = 'event-pill';
-      pill.textContent = eventLabel(m);
-      pill.title = pill.textContent;
+      const labelText = eventLabel(m);
+      const hasDetail = !!(m.detail && m.detail !== labelText);
+      let pill;
+      if (hasDetail) {
+        pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'event-pill event-toggle';
+        pill.setAttribute('aria-expanded', 'false');
+      } else {
+        pill = document.createElement('span');
+        pill.className = 'event-pill';
+      }
+      const label = document.createElement('span');
+      label.className = 'event-label';
+      label.textContent = labelText;
+      pill.append(label);
+      if (hasDetail) pill.append(icon('chevron-down', 'event-chevron'));
+      pill.title = labelText;
       const right = document.createElement('span');
       right.className = 'event-line';
-      wrap.append(left, pill, right);
+      head.append(left, pill, right);
+      wrap.append(head);
+      if (hasDetail) {
+        const detail = document.createElement('div');
+        detail.className = 'event-detail';
+        detail.hidden = true;
+        detail.textContent = m.detail;
+        pill.addEventListener('click', () => {
+          const open = detail.hidden;
+          detail.hidden = !open;
+          pill.setAttribute('aria-expanded', String(open));
+          wrap.classList.toggle('open', open);
+        });
+        wrap.append(detail);
+      }
       return wrap;
     }
     if (m.role === 'command') {

@@ -300,10 +300,11 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 /* Timeline events with no dedicated renderer (model/effort switches, compaction,
    injected rules, unknown extension events) still appear in the chat. */
 .msg.event {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 0;
   margin: 5px 0 13px; color: var(--muted);
   font-size: calc(11px * var(--font-scale));
 }
+.msg.event .event-head { display: flex; align-items: center; gap: 10px; }
 .msg.event .event-line { flex: 1 1 auto; height: 1px; background: var(--border-muted); }
 .msg.event .event-pill {
   flex: 0 1 auto; max-width: 82%; min-width: 0;
@@ -311,8 +312,22 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
   padding: 3px 10px; border: 1px solid var(--border-muted); border-radius: 99px;
   background: var(--bg2); color: var(--dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font: inherit; text-align: left;
 }
-.msg.event:hover .event-pill { color: var(--text2); border-color: var(--border-strong); }
+.msg.event .event-pill.event-toggle { cursor: pointer; transition: color .14s ease, border-color .14s ease; }
+.msg.event .event-pill.event-toggle:hover { color: var(--text2); border-color: var(--border-strong); }
+.msg.event .event-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.event .event-chevron { width: 12px; height: 12px; flex: 0 0 12px; transition: transform .16s ease; }
+.msg.event.open .event-chevron { transform: rotate(180deg); }
+.msg.event .event-detail {
+  align-self: center; width: min(720px, 92%); max-height: min(50vh, 420px);
+  margin-top: 8px; padding: 10px 12px; overflow-y: auto;
+  border: 1px solid var(--border-muted); border-radius: 10px;
+  background: var(--bg2); color: var(--text2);
+  font-size: calc(12px * var(--font-scale)); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.msg.event .event-detail[hidden] { display: none; }
 .copy-code { position: absolute; top: 6px; right: 6px; padding: 2px 7px; background: var(--bg2); color: var(--dim); border: 1px solid var(--border); border-radius: 5px; font-size: calc(10px * var(--font-scale)); opacity: 0; pointer-events: none; transition: opacity .12s; }
 .code-wrap:hover > .copy-code, .code-wrap:focus-within > .copy-code, .copy-code:focus-visible { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .copy-code { opacity: 1; pointer-events: auto; } }

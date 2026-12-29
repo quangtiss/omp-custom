@@ -651,6 +651,8 @@ rl.on('line', (line) => {
         send({ type: 'custom', customType: 'demo-event', data: { note: 'hello' } });
         send({ type: 'custom', customType: 'session_activation' });
         send({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user' });
+        send({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\njob output line\n</system-notice>' });
+        send({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.' });
         send({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show' });
         send({ type: 'demo_unknown_event', detail: 'x' });
         histRows.push({ type: 'model_change', timestamp: ts, model: 'fake/fake-2' });
@@ -661,6 +663,8 @@ rl.on('line', (line) => {
         histRows.push({ type: 'custom', customType: 'demo-event', timestamp: ts, data: { note: 'hello' } });
         histRows.push({ type: 'custom', customType: 'session_activation', timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\njob output line\n</system-notice>', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.', timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show', timestamp: ts });
         histRows.push({ type: 'demo_unknown_event', timestamp: ts, detail: 'x' });
         state.data.model = { name: 'Next Fake Model', provider: 'fake', id: 'fake-2' };

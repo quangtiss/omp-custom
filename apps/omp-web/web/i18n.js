@@ -548,6 +548,8 @@
     'Event: {0}': 'Sự kiện: {0}',
     'Event: {0} · {1}': 'Sự kiện: {0} · {1}',
     'Custom event: {0}': 'Sự kiện tùy chỉnh: {0}',
+    'Show details': 'Xem chi tiết',
+    'Hide details': 'Thu gọn chi tiết',
     'Show less': 'Thu gọn',
     'Expand message': 'Mở rộng tin nhắn',
     'Collapse message': 'Thu gọn tin nhắn',

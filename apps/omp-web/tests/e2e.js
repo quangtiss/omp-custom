@@ -2502,24 +2502,63 @@ const check = (name, ok, detail) => {
     await evPage.waitForTimeout(400);
     const eventRows = () => evPage.evaluate(() => [...document.querySelectorAll('.msg.event')].map((row) => ({
       kind: row.dataset.kind || '',
-      text: (row.querySelector('.event-pill')?.textContent || '').trim(),
+      name: row.dataset.name || '',
+      text: (row.querySelector('.event-label')?.textContent || '').trim(),
+      detail: (row.querySelector('.event-detail')?.textContent || '').trim(),
+      collapsible: !!row.querySelector('button.event-pill'),
     })));
     const liveEvents = await eventRows();
     const expectedKinds = [
       'model_change', 'thinking_level_change', 'service_tier_change', 'ttsr_injection',
-      'compaction', 'custom', 'custom_message', 'demo_unknown_event',
+      'compaction', 'custom', 'custom_message', 'custom_message', 'custom_message',
+      'demo_unknown_event',
     ];
     const allEventText = liveEvents.map((e) => e.text).join('\n');
     check('every timeline event is visible with a generic row',
       JSON.stringify(liveEvents.map((e) => e.kind)) === JSON.stringify(expectedKinds)
         && liveEvents.every((e) => e.text.length > 0),
       JSON.stringify(liveEvents));
-    check('event labels carry the changed values and visible text',
+    check('event labels strip system wrappers and show readable values',
       /fake\/fake-1/.test(allEventText) && /fake\/fake-2/.test(allEventText)
         && /rule-a/.test(allEventText) && /Demo note for user/.test(allEventText)
+        && /Background job job-1 completed/.test(allEventText)
+        && /Supervised process test8797 exited with exit code 0\./.test(allEventText)
         && /demo_unknown_event/.test(allEventText)
+        && !/<system-notice>/.test(allEventText)
         && !/Should not show/.test(allEventText),
       allEventText);
+    const details = liveEvents.map((e) => ({ name: e.name, detail: e.detail }));
+    const asyncDetail = liveEvents.find((e) => e.name === 'async-result')?.detail || '';
+    check('event details stay in a collapsed payload',
+      asyncDetail.includes('exit 0') && asyncDetail.includes('job output line')
+        && !asyncDetail.includes('<system-notice')
+        && liveEvents.find((e) => e.kind === 'compaction')?.detail.includes('Archived earlier turns')
+        && liveEvents.find((e) => e.kind === 'custom')?.detail.includes('"note": "hello"')
+        && liveEvents.find((e) => e.kind === 'demo_unknown_event')?.detail.includes('"detail": "x"'),
+      JSON.stringify(details));
+    const asyncRow = evPage.locator('.msg.event[data-name="async-result"]');
+    check('async-result has a collapsed toggle by default',
+      (await asyncRow.locator('.event-detail').isVisible()) === false
+        && (await asyncRow.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
+    await asyncRow.locator('button.event-pill').click();
+    const openedAsync = await asyncRow.evaluate((row) => ({
+      open: !row.querySelector('.event-detail')?.hidden,
+      expanded: row.querySelector('button.event-pill')?.getAttribute('aria-expanded'),
+      text: row.querySelector('.event-detail')?.textContent || '',
+    }));
+    check('async-result expands its readable details',
+      openedAsync.open && openedAsync.expanded === 'true'
+        && openedAsync.text.includes('exit 0') && !openedAsync.text.includes('<system-notice'),
+      JSON.stringify(openedAsync));
+    await asyncRow.locator('button.event-pill').click();
+    check('async-result collapses again',
+      (await asyncRow.locator('.event-detail').isVisible()) === false);
+    const compactionRow = evPage.locator('.msg.event[data-kind="compaction"]');
+    await compactionRow.locator('button.event-pill').click();
+    const openedCompaction = await compactionRow.locator('.event-detail').textContent();
+    check('compaction detail exposes the summary',
+      openedCompaction.includes('Archived earlier turns') && (await compactionRow.locator('.event-detail').isVisible()));
+    await compactionRow.locator('button.event-pill').click();
     await evPage.reload();
     await evPage.waitForSelector('.msg.event', { timeout: 20000 });
     await evPage.waitForTimeout(300);
@@ -2527,6 +2566,10 @@ const check = (name, ok, detail) => {
     check('timeline events survive refresh identically',
       JSON.stringify(reloadedEvents) === JSON.stringify(liveEvents),
       JSON.stringify({ liveEvents, reloadedEvents }));
+    const reloadedAsync = evPage.locator('.msg.event[data-name="async-result"]');
+    check('event details start collapsed again after refresh',
+      (await reloadedAsync.locator('.event-detail').isVisible()) === false
+        && (await reloadedAsync.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
     check('no page errors in the timeline-event pass', evErrors.length === 0, evErrors.join('; '));
     await evCtx.close();
 

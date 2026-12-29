@@ -4,6 +4,35 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Event notice sạch + detail collapsible (async-result/launch/compaction/unknown) (2026-12-29)
+
+- Bug từ v0.8.18: `custom_message` display:true (`async-result`, `launch-completion`)
+  bị nhét nguyên `<system-notice>...` vào pill `Event: ... · ...`, mất dạng text
+  thường trước đây và rất rối khi async job result dài.
+- Chuẩn hoá ở cả server history và client live:
+  - Strip wrapper `<system-notice>...</system-notice>` (`clean_notice_text` /
+    `cleanNoticeText`), collapse/truncate label, giữ detail gốc đã làm sạch.
+  - `async-result`: label `Background job <id> completed`; detail giữ body sau khi
+    bỏ tag (gồm exit status + output), truncate 12k ký tự.
+  - `launch-completion`: label đúng câu thoại `Supervised process ... exited...`
+    (không prefix `Event:`), không cần detail nếu chỉ một dòng.
+  - `custom_message` khác display:true: label `Sự kiện: <customType> · <dòng đầu>`;
+    detail only khi body dài/nhiều dòng.
+  - `compaction`: detail = summary (trước đó summary bị bỏ).
+  - `custom` lạ: detail = pretty JSON data (key sort ổn định để live==reload).
+  - unknown top-level event: detail = pretty JSON payload đã lọc metadata
+    (`type,id,parentId,timestamp,runtime,customType,display`).
+  - Model/effort/service tier/TTSR/mode vẫn 1 dòng như cũ (TTSR chỉ có rule names
+    trong record nên không bịa detail).
+- Event row mới có `.event-head` + `.event-pill`; event có detail là `<button
+  aria-expanded>` kèm chevron, detail `.event-detail` mặc định hidden, mở ra panel
+  max-height min(50vh,420px) scroll riêng nên nút collapse luôn ở đầu row; reload
+  quay lại trạng thái collapsed. E2E kiểm tra async-result mở/đóng, compaction
+  detail, label sạch không còn `<system-notice>`, và live vs reload identical.
+- Test: Rust unit history timeline mở rộng async/launch/detail/JSON; e2e `/events`
+  thêm async-result + launch-completion, so khớp label + detail trước/sau reload.
+  `VERSION` bump `0.8.19`.
+
 ## Title nhanh/thống nhất + generic timeline event + refresh parity (2026-12-29)
 
 - Bug goal chat "Untitled" ↔ click đổi theo message sau goal: session goal không có

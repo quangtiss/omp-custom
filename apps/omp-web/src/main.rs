@@ -2810,6 +2810,18 @@ fn push_event_row(
     to: &str,
     text: &str,
 ) {
+    push_event_row_detail(out, kind, name, from, to, text, "");
+}
+
+fn push_event_row_detail(
+    out: &mut Vec<Value>,
+    kind: &str,
+    name: &str,
+    from: &str,
+    to: &str,
+    text: &str,
+    detail: &str,
+) {
     let mut row = serde_json::Map::new();
     row.insert("role".into(), json!("event"));
     row.insert("kind".into(), json!(kind));
@@ -2825,7 +2837,110 @@ fn push_event_row(
     if !text.is_empty() {
         row.insert("text".into(), json!(text));
     }
+    if !detail.is_empty() {
+        row.insert("detail".into(), json!(detail));
+    }
     out.push(Value::Object(row));
+}
+
+fn clean_notice_text(text: &str) -> String {
+    let mut value = text.trim();
+    if value.starts_with("<system-notice") {
+        if let Some(end) = value.find('>') {
+            value = value[end + 1..].trim_start();
+        }
+    }
+    if let Some(rest) = value.strip_suffix("</system-notice>") {
+        value = rest.trim_end();
+    }
+    value.trim().to_string()
+}
+
+fn clip_detail(text: &str) -> String {
+    let clean = text.trim();
+    let mut out: String = clean.chars().take(12000).collect();
+    if clean.chars().count() > 12000 {
+        out.push('…');
+    }
+    out
+}
+
+fn line_summary(text: &str) -> String {
+    let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return String::new();
+    };
+    let one = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = one.chars().take(120).collect();
+    if one.chars().count() > 120 {
+        out.push('…');
+    }
+    out
+}
+
+fn async_result_title(clean: &str) -> String {
+    for line in clean.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("Background job ") else {
+            continue;
+        };
+        let Some(end) = rest.find(" has completed.") else {
+            continue;
+        };
+        let inside = &rest[..end];
+        let job = inside
+            .split_whitespace()
+            .next()
+            .unwrap_or(inside)
+            .trim_matches(|c| c == '(' || c == ')');
+        if !job.is_empty() {
+            return format!("Background job {job} completed");
+        }
+    }
+    String::new()
+}
+
+fn custom_message_fields(name: &str, raw: &str) -> (String, String) {
+    let clean = clean_notice_text(raw);
+    let title = if name == "async-result" {
+        async_result_title(&clean)
+    } else {
+        line_summary(&clean)
+    };
+    let title = if title.is_empty() {
+        name.to_string()
+    } else {
+        title
+    };
+    let detail = if !clean.is_empty() && clean != title {
+        clip_detail(&clean)
+    } else {
+        String::new()
+    };
+    (title, detail)
+}
+
+fn event_detail_json(value: &Value) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    const META: &[&str] = &[
+        "type", "id", "parentId", "timestamp", "runtime", "customType", "display",
+    ];
+    let pretty = if let Some(obj) = value.as_object() {
+        let mut map = serde_json::Map::new();
+        for (key, val) in obj {
+            if !META.contains(&key.as_str()) {
+                map.insert(key.clone(), val.clone());
+            }
+        }
+        if map.is_empty() {
+            return String::new();
+        }
+        serde_json::to_string_pretty(&Value::Object(map))
+    } else {
+        serde_json::to_string_pretty(value)
+    };
+    pretty.map(|s| clip_detail(&s)).unwrap_or_default()
 }
 
 fn model_event_name(value: &Value) -> String {
@@ -2970,7 +3085,8 @@ fn history_messages(path: &Path) -> Vec<Value> {
             continue;
         }
         if typ == "compaction" {
-            push_event_row(&mut out, "compaction", "", "", "", "");
+            let detail = clip_detail(v["summary"].as_str().unwrap_or_default());
+            push_event_row_detail(&mut out, "compaction", "", "", "", "", &detail);
             continue;
         }
         if typ == "service_tier_change" {
@@ -2996,7 +3112,8 @@ fn history_messages(path: &Path) -> Vec<Value> {
             if custom_type.is_empty() || INTERNAL_CUSTOM_TYPES.contains(&custom_type) {
                 continue;
             }
-            push_event_row(&mut out, "custom", custom_type, "", "", "");
+            let detail = event_detail_json(&v["data"]);
+            push_event_row_detail(&mut out, "custom", custom_type, "", "", "", &detail);
             continue;
         }
         if typ == "custom_message" {
@@ -3004,8 +3121,8 @@ fn history_messages(path: &Path) -> Vec<Value> {
                 continue;
             }
             let custom_type = v["customType"].as_str().unwrap_or_default();
-            let text = compact_event_text(&text_of(&v["content"]));
-            push_event_row(&mut out, "custom_message", custom_type, "", "", &text);
+            let (title, detail) = custom_message_fields(custom_type, &text_of(&v["content"]));
+            push_event_row_detail(&mut out, "custom_message", custom_type, "", "", &title, &detail);
             continue;
         }
         if matches!(typ, "session" | "title" | "model_usage") {
@@ -3013,7 +3130,8 @@ fn history_messages(path: &Path) -> Vec<Value> {
         }
         if typ != "message" {
             if !typ.is_empty() {
-                push_event_row(&mut out, typ, "", "", "", "");
+                let detail = event_detail_json(v);
+                push_event_row_detail(&mut out, typ, "", "", "", "", &detail);
             }
             continue;
         }
@@ -4140,6 +4258,8 @@ mod tests {
             r#"{"type":"custom","customType":"session_activation","timestamp":"2026-01-01T00:00:08Z"}"#,
             r#"{"type":"custom","customType":"tool_execution_start","timestamp":"2026-01-01T00:00:08Z","data":{}}"#,
             r#"{"type":"custom_message","customType":"demo-note","display":true,"content":"Demo note for user","timestamp":"2026-01-01T00:00:09Z"}"#,
+            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\nhi\n</system-notice>","timestamp":"2026-01-01T00:00:09Z"}"#,
+            r#"{"type":"custom_message","customType":"launch-completion","display":true,"content":"Supervised process proc-1 exited with exit code 0.","timestamp":"2026-01-01T00:00:09Z"}"#,
             r#"{"type":"custom_message","customType":"hidden-note","display":false,"content":"Should not show","timestamp":"2026-01-01T00:00:10Z"}"#,
             r#"{"type":"demo_unknown_event","timestamp":"2026-01-01T00:00:11Z","detail":"x"}"#,
             r#"{"type":"message","timestamp":"2026-01-01T00:00:12Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
@@ -4150,7 +4270,7 @@ mod tests {
         let msgs = history_messages(&path);
         let _ = std::fs::remove_file(&path);
         let events: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "event").collect();
-        assert_eq!(events.len(), 8, "{events:?}");
+        assert_eq!(events.len(), 10, "{events:?}");
         assert_eq!(events[0]["kind"], "model_change");
         assert_eq!(events[0]["from"], "fake/fake-1");
         assert_eq!(events[0]["to"], "fake/fake-2");
@@ -4162,12 +4282,26 @@ mod tests {
         assert_eq!(events[3]["kind"], "ttsr_injection");
         assert_eq!(events[3]["text"], "rule-a, rule-b");
         assert_eq!(events[4]["kind"], "compaction");
+        assert_eq!(events[4]["detail"], "Archived earlier turns");
         assert_eq!(events[5]["kind"], "custom");
         assert_eq!(events[5]["name"], "demo-event");
+        assert!(events[5]["detail"].as_str().unwrap_or("").contains("\"note\": \"hello\""));
         assert_eq!(events[6]["kind"], "custom_message");
         assert_eq!(events[6]["name"], "demo-note");
         assert_eq!(events[6]["text"], "Demo note for user");
-        assert_eq!(events[7]["kind"], "demo_unknown_event");
+        assert_eq!(events[6]["detail"], Value::Null);
+        assert_eq!(events[7]["kind"], "custom_message");
+        assert_eq!(events[7]["name"], "async-result");
+        assert_eq!(events[7]["text"], "Background job job-1 completed");
+        let async_detail = events[7]["detail"].as_str().unwrap_or("");
+        assert!(async_detail.contains("exit 0") && async_detail.contains("hi"), "{async_detail}");
+        assert!(!async_detail.contains("<system-notice"), "{async_detail}");
+        assert_eq!(events[8]["kind"], "custom_message");
+        assert_eq!(events[8]["name"], "launch-completion");
+        assert_eq!(events[8]["text"], "Supervised process proc-1 exited with exit code 0.");
+        assert_eq!(events[8]["detail"], Value::Null);
+        assert_eq!(events[9]["kind"], "demo_unknown_event");
+        assert!(events[9]["detail"].as_str().unwrap_or("").contains("\"detail\": \"x\""));
         assert_eq!(msgs.last().unwrap()["text"], "ok");
     }
 

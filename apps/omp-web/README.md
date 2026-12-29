@@ -54,7 +54,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - parallel tool calls are tracked by call id; once a turn ends every unfinished row is settled, so nothing stays “running” after the reply
 - each turn shows inline plan snapshots: progress updates that plan card, a genuinely new plan opens another card and collapses the previous one
 - fast deterministic chat titles from the goal objective or first prompt (no waiting on model title generation), identical in rail, header and after click/reload
-- timeline events with no dedicated renderer (model/effort changes, compaction, service tier, rule injection, custom/unknown events) show as a horizontal rule + label in both live and rebuilt history
+- timeline events with no dedicated renderer (model/effort changes, compaction, service tier, rule injection, custom/unknown events) show as a horizontal rule + label in both live and rebuilt history; long event payloads (async-result output, compaction summary, custom/unknown JSON) expand/collapse from the pill, with system-notice wrappers stripped
 - Markdown, GFM tables, code blocks with copy buttons; markdown renders progressively while the reply streams
 - follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
   `Alt+Enter` steers the running turn
