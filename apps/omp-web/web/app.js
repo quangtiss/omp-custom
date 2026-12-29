@@ -3929,7 +3929,7 @@
       label.className = 'event-label';
       label.textContent = labelText;
       pill.append(label);
-      if (hasDetail) pill.append(icon('chevron-down', 'event-chevron'));
+      if (hasDetail) pill.insertAdjacentHTML('beforeend', icon('chevron-down', 'event-chevron'));
       pill.title = labelText;
       const right = document.createElement('span');
       right.className = 'event-line';

@@ -4,6 +4,17 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Fix chevron SVG bị render thành text trong event pill (2026-12-29)
+
+- `pill.append(icon(...))` truyền chuỗi `<svg...>` cho `Element.append` nên DOM tạo
+  text node và UI hiện literal `<svg class="event-chevron">...`; đổi sang
+  `pill.insertAdjacentHTML('beforeend', icon(...))` để tạo SVG thật.
+- Rà toàn bộ `icon(` / `.append` markup trong `apps/omp-web/web` + `extensions`:
+  các chỗ khác đều dùng `innerHTML` hoặc `insertAdjacentHTML`; không còn chỗ nào
+  append markup dạng text.
+- E2E thêm check event toggle phải có `svg.event-chevron` thật và pill text không
+  chứa `<svg`/`event-chevron`. `VERSION` bump `0.8.20`.
+
 ## Event notice sạch + detail collapsible (async-result/launch/compaction/unknown) (2026-12-29)
 
 - Bug từ v0.8.18: `custom_message` display:true (`async-result`, `launch-completion`)

@@ -2537,6 +2537,11 @@ const check = (name, ok, detail) => {
         && liveEvents.find((e) => e.kind === 'demo_unknown_event')?.detail.includes('"detail": "x"'),
       JSON.stringify(details));
     const asyncRow = evPage.locator('.msg.event[data-name="async-result"]');
+    const asyncPillText = await asyncRow.locator('button.event-pill').textContent();
+    check('event toggle renders a real chevron icon, not literal svg markup',
+      !/<svg|event-chevron/i.test(asyncPillText || '')
+        && (await asyncRow.locator('button.event-pill svg.event-chevron').count()) === 1,
+      JSON.stringify({ asyncPillText }));
     check('async-result has a collapsed toggle by default',
       (await asyncRow.locator('.event-detail').isVisible()) === false
         && (await asyncRow.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
