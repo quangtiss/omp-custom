@@ -76,7 +76,10 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   or create-from-modal are appended to the objective as file paths (the goal RPC
   accepts text only); lifecycle cards (`set/paused/resumed/completed/dropped`) are
   rendered in the transcript live and rebuilt from session mode-change/goal-completed
-  records on reload; engine `goal` tool calls (model-controlled) update the same cards
+  records on reload; long objectives fold like user messages, the card sits after
+  the previous turn's plan, and an active goal survives F5/server resume without
+  flashing paused (bridge restores it or keeps the child parked); engine `goal` tool
+  calls (model-controlled) update the same cards
 - Tasks side panel: live background/parallel subagents from RPC
   `subagent_lifecycle`/`subagent_progress`, restored via `get_subagents` after
   reload, with Cancel per task

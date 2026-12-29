@@ -602,6 +602,7 @@
     app.classList.toggle('rail-hidden', !p.showRail);
     app.classList.toggle('activity-hidden', !p.showActivity);
     refreshUserFolds();
+    refreshGoalFolds();
   }
 
   const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
@@ -1022,7 +1023,19 @@
     addMsg(m) {
       m._el = null;
       m._live = true;
+      // Goal lifecycle, model/effort events, notices and command output that
+      // arrive while idle start a new timeline phase: they belong after the
+      // finished turn's plan, never above it.
+      const standalone = ['goal', 'event', 'notice', 'command'].includes(m.role);
+      const goalPhaseStart = m.role === 'goal' && ['set', 'resumed', 'updated'].includes(m.event);
+      const boundary = m.role === 'user' || goalPhaseStart || (standalone && !this.busy && !this._turnActive);
       if (m.role === 'user') this.resetTurnCards();
+      else if (boundary) {
+        this.turnPlan = null;
+        this.turnPlanSig = '';
+        this._activityBox = null;
+        this._lastActivityEl = null;
+      }
       this.msgs.push(m);
       // A plan card lives at the bottom of its turn: whenever this turn gains new
       // content, the turn's plan moves to the end of the array too, so a re-render
@@ -1066,13 +1079,18 @@
     showPlan(phases) {
       const same = (m) => JSON.stringify(m.phases) === JSON.stringify(phases);
       const sig = planStruct(phases);
-      let lastUser = -1;
+      // A plan belongs to the current user prompt or goal phase; a goal
+      // lifecycle card starts a new phase, so the previous plan is not overwritten.
+      let boundary = -1;
       for (let i = this.msgs.length - 1; i >= 0; i -= 1) {
-        if (this.msgs[i].role === 'user') { lastUser = i; break; }
+        if (this.msgs[i].role === 'user' || this.msgs[i].role === 'goal') { boundary = i; break; }
       }
       let m = null;
-      for (let i = this.msgs.length - 1; i > lastUser; i -= 1) {
-        if (this.msgs[i].role === 'plan') { m = this.msgs[i]; break; }
+      if (this.turnPlan && this.msgs.indexOf(this.turnPlan) > boundary) m = this.turnPlan;
+      if (!m) {
+        for (let i = this.msgs.length - 1; i > boundary; i -= 1) {
+          if (this.msgs[i].role === 'plan') { m = this.msgs[i]; break; }
+        }
       }
       if (!m) {
         const prev = [...this.msgs].reverse().find((x) => x.role === 'plan');
@@ -3222,7 +3240,11 @@
       // An answer ends the current run, but the turn's plan card stays at the
       // bottom: insert the answer above it.
       if (t) t._activityBox = null;
-      const planEl = t && m.role !== 'user' && t.turnPlan && t.turnPlan._el
+      // Live assistant content belongs above its turn's plan. Replayed history is
+      // already in final order, and standalone rows (goal/event/notice/command)
+      // must never jump above a plan that preceded them.
+      const standalone = ['goal', 'event', 'notice', 'command'].includes(m.role);
+      const planEl = t && m.role !== 'user' && (!standalone || m._live) && t.turnPlan && t.turnPlan._el
         && t.turnPlan._el.isConnected && t.turnPlan._el.parentElement === root ? t.turnPlan._el : null;
       if (planEl) root.insertBefore(el, planEl);
       else if (inFlow) root.insertBefore(el, spacer);
@@ -3248,6 +3270,7 @@
     }
     paintMsg(m);
     if (m.role === 'user') setupUserFold(m, el);
+    if (m.role === 'goal') setupGoalFold(m, el);
     if ((m.role === 'thinking' || m.role === 'tool') && t) t.follow(false);
     return el;
   }
@@ -3626,6 +3649,47 @@
     return frag;
   }
 
+  const GOAL_FOLD_HEIGHT = 104;
+
+  function applyGoalFold(m, el) {
+    const text = el.querySelector('.goal-msg-text');
+    const toggle = el.querySelector('.goal-fold-toggle');
+    if (!text || !toggle) return;
+    const foldable = text.scrollHeight > GOAL_FOLD_HEIGHT + 8;
+    const open = m.goalExpanded === true;
+    el.classList.toggle('goal-foldable', foldable);
+    el.classList.toggle('goal-collapsed', foldable && !open);
+    toggle.hidden = !foldable;
+    toggle.setAttribute('aria-expanded', String(foldable && open));
+    const label = toggle.querySelector('.goal-fold-label');
+    if (label) label.textContent = open ? T('Show less') : T('Show more');
+    toggle.title = open ? T('Collapse message') : T('Expand message');
+  }
+
+  function setupGoalFold(m, el) {
+    const toggle = el.querySelector('.goal-fold-toggle');
+    if (!toggle) return;
+    toggle.addEventListener('click', () => {
+      if (toggle.hidden) return;
+      m.goalExpanded = el.classList.contains('goal-collapsed');
+      applyGoalFold(m, el);
+      const t = activeTab();
+      if (t) {
+        t.stick = false;
+        t._pinTurn = false;
+        t._userScrollAt = performance.now();
+      }
+      updateJump();
+    });
+    applyGoalFold(m, el);
+  }
+
+  function refreshGoalFolds() {
+    for (const el of document.querySelectorAll('.msg.goal')) {
+      if (el._msg) applyGoalFold(el._msg, el);
+    }
+  }
+
   const USER_FOLD_HEIGHT = 160;
   const USER_FOLD_CHARS = 500;
   const USER_FOLD_LINES = 7;
@@ -3769,9 +3833,18 @@
       glyph.innerHTML = icon('goal');
       const body = document.createElement('div');
       body.className = 'goal-msg-body';
+      const head = document.createElement('div');
+      head.className = 'goal-msg-head';
       const label = document.createElement('div');
       label.className = 'goal-msg-label';
       label.textContent = labels[m.event] || T('Goal');
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'goal-fold-toggle';
+      toggle.hidden = true;
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.innerHTML = `${icon('chevron-down', 'goal-fold-icon')}<span class="goal-fold-label"></span>`;
+      head.append(label, toggle);
       const text = document.createElement('div');
       text.className = 'goal-msg-text';
       text.textContent = m.text || '';
@@ -3782,7 +3855,7 @@
       if (m.tokensUsed) parts.push(`${fmt(m.tokensUsed)} tok${m.tokenBudget ? ` / ${fmt(m.tokenBudget)}` : ''}`);
       if (m.timeUsedSeconds) parts.push(Format.duration(m.timeUsedSeconds * 1000));
       meta.textContent = parts.join(' · ');
-      body.append(label, text, meta);
+      body.append(head, text, meta);
       wrap.append(glyph, body);
       return wrap;
     }
@@ -5045,7 +5118,9 @@
     const g = t ? normalizedGoal(t.goal) : null;
     bar.classList.toggle('hidden', !g);
     if (!g) return;
-    $('goalObjective').textContent = g.objective || T('(untitled goal)');
+    const objective = g.objective || T('(untitled goal)');
+    $('goalObjective').textContent = objective;
+    $('goalObjective').title = objective;
     const parts = [goalStatusLabel(g.status)];
     if (g.tokenBudget) parts.push(`${fmt(g.tokensUsed || 0)} / ${fmt(g.tokenBudget)} tok`);
     else if (g.tokensUsed) parts.push(`${fmt(g.tokensUsed)} tok`);
@@ -5083,7 +5158,11 @@
       if (prev && prev.objective === next.objective && prev.status === 'dropped') return null;
       return 'dropped';
     }
-    if (!prev || prev.status === 'dropped' || prev.status === 'complete') return 'set';
+    if (!prev || prev.status === 'dropped' || prev.status === 'complete') {
+      // A paused state arriving before any local goal was known is a restore/
+      // reload observation, not a new goal being set.
+      return next.status === 'paused' ? 'paused' : 'set';
+    }
     if (prev.objective !== next.objective) return prev.status === 'paused' ? 'set' : 'updated';
     if (prev.status === 'paused' && next.status !== 'paused') return 'resumed';
     if (next.status === 'paused' && prev.status !== 'paused') return 'paused';
@@ -7407,7 +7486,7 @@
     e.preventDefault();
     addFiles(files);
   });
-  window.addEventListener('resize', refreshUserFolds);
+  window.addEventListener('resize', () => { refreshUserFolds(); refreshGoalFolds(); });
 
   // Image preview: click a thumbnail anywhere to look at it full size, with
   // zoom controls and a Reveal in Finder action when the image has a local file.

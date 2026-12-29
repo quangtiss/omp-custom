@@ -2202,6 +2202,12 @@ const check = (name, ok, detail) => {
     await page.click('#newBtn');
     await page.waitForSelector('#input', { timeout: 8000 });
     await page.waitForTimeout(500);
+    // A turn with a plan first: the goal lifecycle card that follows must sit
+    // below that finished turn's plan, never above it.
+    await page.fill('#input', 'turns before goal');
+    await page.click('#send');
+    await page.waitForFunction(() => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 30000 }).catch(() => {});
+    await page.waitForSelector('.plan-card', { timeout: 8000 }).catch(() => {});
     await page.click('#plusBtn');
     await page.waitForSelector('#menuRoot .menu-item', { timeout: 5000 }).catch(() => {});
     const quickMenu = await page.evaluate(() => [...document.querySelectorAll('#menuRoot .menu-item')].map((x) => x.textContent.trim()));
@@ -2239,6 +2245,18 @@ const check = (name, ok, detail) => {
       { timeout: 8000 },
     ).then(() => true).catch(() => false);
     check('typing the goal in the composer starts it', goalShown);
+    const goalOrder = await page.evaluate(() => {
+      const plan = [...document.querySelectorAll('.plan-card')].pop();
+      const goal = [...document.querySelectorAll('.msg.goal')].pop();
+      return {
+        planBeforeGoal: !!(plan && goal && (plan.compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        setCards: document.querySelectorAll('.msg.goal.goal-set').length,
+        previousPlanNeeds: goal ? goal.previousElementSibling?.classList.contains('plan-card') === true : false,
+      };
+    });
+    check('a goal set sits below the previous turn plan, not above it',
+      goalOrder.planBeforeGoal && goalOrder.setCards === 1 && goalOrder.previousPlanNeeds,
+      JSON.stringify(goalOrder));
     const goalStatusUi = await page.evaluate(() => ({
       message: [...document.querySelectorAll('.msg.goal .goal-msg-meta')].pop()?.textContent || '',
       bar: document.getElementById('goalMeta')?.textContent || '',
@@ -2674,6 +2692,129 @@ const check = (name, ok, detail) => {
       JSON.stringify(completeReload) === JSON.stringify(completeLive),
       JSON.stringify({ completeLive, completeReload }));
     await planCtx.close();
+
+    // Goal lifecycle on reload: the engine's RPC resume pauses an active goal
+    // transiently; the bridge must restore it without flashing paused/set, the
+    // goal card must fold like a long message, and it must sit after the plan
+    // of the previous turn (live and replayed).
+    const grPrompt = `goal layout source ${process.pid}`;
+    const grId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const grFile = path.join(SESSION_DIR, `2026-12-29T00-00-10-000Z_${grId}.jsonl`);
+    const grObjective = Array.from({ length: 14 }, (_, i) => `Goal line ${i + 1}: keep this objective long enough to need folding in the card and dialog.`).join('\n');
+    const grGoal = { id: 'g1', objective: grObjective, status: 'active', tokensUsed: 42, tokenBudget: 5000, timeUsedSeconds: 12 };
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+    const grRows = [
+      { type: 'session', version: 3, id: grId, timestamp: '2026-12-29T00:00:00.000Z', cwd: PROJECT_DIR },
+      { type: 'message', timestamp: '2026-12-29T00:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: grPrompt }] } },
+      { type: 'message', timestamp: '2026-12-29T00:00:02.000Z', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'gt1', name: 'todo', arguments: { op: 'init' } }] } },
+      { type: 'message', timestamp: '2026-12-29T00:00:03.000Z', message: { role: 'toolResult', toolCallId: 'gt1', content: [{ type: 'text', text: 'Overall: 1/2 done.\nActive phase 1/1 "P1" (1/2).\n  P1:\n    - [X] First step\n    - [ ] Second step\n' }] } },
+      { type: 'message', timestamp: '2026-12-29T00:00:04.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Previous turn finished.' }] } },
+      { type: 'mode_change', timestamp: '2026-12-29T00:00:05.000Z', mode: 'goal', data: { goal: grGoal } },
+    ];
+    fs.writeFileSync(grFile, grRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    fs.writeFileSync(`${grFile}.goal`, JSON.stringify({ enabled: true, mode: 'active', goal: grGoal }));
+    const grCtx = await browser.newContext();
+    const grPage = await grCtx.newPage();
+    const grErrors = [];
+    grPage.on('pageerror', (e) => grErrors.push(e.message));
+    await grPage.goto(url);
+    await grPage.waitForSelector('#input', { timeout: 15000 });
+    const grRow = grPage.locator('.session', { hasText: grPrompt }).first();
+    await grRow.waitFor({ timeout: 15000 });
+    await grRow.click();
+    await grPage.waitForSelector('.msg.goal', { timeout: 15000 });
+    await grPage.waitForFunction(
+      () => !document.getElementById('goalBar')?.classList.contains('hidden')
+        && /Đang chạy/.test(document.getElementById('goalMeta')?.textContent || ''),
+      null,
+      { timeout: 10000 },
+    ).catch(() => {});
+    await grPage.waitForTimeout(400);
+    const grSnapshot = () => grPage.evaluate(() => {
+      const plans = [...document.querySelectorAll('.plan-card')];
+      const goals = [...document.querySelectorAll('.msg.goal')];
+      const goal = goals[0];
+      const toggle = goal?.querySelector('.goal-fold-toggle');
+      const text = goal?.querySelector('.goal-msg-text');
+      const modalObjective = document.querySelector('.goal-modal-objective');
+      return {
+        goals: goals.length,
+        classes: goals.map((g) => g.className),
+        bar: document.getElementById('goalBar')?.classList.contains('hidden') ? '' : document.getElementById('goalMeta')?.textContent || '',
+        barTitle: document.getElementById('goalObjective')?.title || '',
+        planBeforeGoal: !!(goal && plans.some((p) => p.compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        foldable: !!toggle && !toggle.hidden,
+        collapsed: goal?.classList.contains('goal-collapsed') === true,
+        expanded: toggle?.getAttribute('aria-expanded') || '',
+        textHeight: Math.round(text?.getBoundingClientRect().height || 0),
+        modalOverflow: modalObjective ? getComputedStyle(modalObjective).overflowY : '',
+        modalMax: modalObjective ? getComputedStyle(modalObjective).maxHeight : '',
+      };
+    });
+    const grLive = await grSnapshot();
+    check('reloading an active goal keeps the bar active without a paused flash',
+      grLive.goals === 1
+        && grLive.classes[0].split(' ').includes('goal-set')
+        && !/goal-(paused|resumed)/.test(grLive.classes[0])
+        && /Đang chạy/.test(grLive.bar) && !/Tạm dừng/.test(grLive.bar)
+        && grLive.barTitle === grObjective,
+      JSON.stringify({ ...grLive, barTitle: grLive.barTitle.length, wantTitle: grObjective.length }));
+    check('a historical goal card sits after the previous turn plan',
+      grLive.planBeforeGoal, JSON.stringify(grLive));
+    check('a long goal objective folds, and expands on demand',
+      grLive.foldable && grLive.collapsed && grLive.expanded === 'false' && grLive.textHeight <= 120,
+      JSON.stringify(grLive));
+    await grPage.click('.msg.goal .goal-fold-toggle');
+    await grPage.waitForTimeout(250);
+    const grExpanded = await grSnapshot();
+    check('expanding a folded goal shows the whole objective',
+      !grExpanded.collapsed && grExpanded.expanded === 'true' && grExpanded.textHeight > grLive.textHeight,
+      JSON.stringify({ before: grLive.textHeight, after: grExpanded.textHeight }));
+    await grPage.evaluate(() => document.getElementById('goalManage')?.click());
+    await grPage.waitForSelector('#goalDrop', { timeout: 5000 }).catch(() => {});
+    const grModal = await grSnapshot();
+    check('a long goal objective scrolls inside the goal dialog',
+      grModal.modalOverflow === 'auto' && grModal.modalMax !== 'none', JSON.stringify(grModal));
+    await grPage.keyboard.press('Escape');
+    await grPage.reload();
+    await grPage.waitForSelector('.msg.goal', { timeout: 15000 });
+    await grPage.waitForFunction(
+      () => !document.getElementById('goalBar')?.classList.contains('hidden')
+        && /Đang chạy/.test(document.getElementById('goalMeta')?.textContent || ''),
+      null,
+      { timeout: 10000 },
+    ).catch(() => {});
+    await grPage.waitForTimeout(450);
+    const grReload = await grSnapshot();
+    check('refresh keeps one active goal card and the plan order without pause/resume noise',
+      grReload.goals === 1
+        && grReload.classes[0].split(' ').includes('goal-set')
+        && !/goal-(paused|resumed)/.test(grReload.classes[0])
+        && /Đang chạy/.test(grReload.bar)
+        && grReload.planBeforeGoal
+        && grReload.foldable && grReload.collapsed && grReload.expanded === 'false',
+      JSON.stringify(grReload));
+    await grPage.setViewportSize({ width: 390, height: 844 });
+    await grPage.waitForTimeout(350);
+    const grMobile = await grPage.evaluate(() => {
+      const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+      const bar = r('#goalBar'), obj = r('#goalObjective'), meta = r('#goalMeta');
+      const actions = r('.goal-actions'), composer = r('.composer');
+      return {
+        overflow: document.documentElement.scrollWidth <= innerWidth + 1,
+        barInside: !!bar && bar.left >= 0 && bar.right <= innerWidth + 1,
+        objectiveWidth: Math.round(obj?.width || 0),
+        metaInside: !!bar && !!meta && meta.right <= bar.right + 1,
+        actionsInside: !!bar && !!actions && actions.right <= bar.right + 1,
+        barAboveComposer: !!bar && !!composer && bar.bottom <= composer.top + 1,
+      };
+    });
+    check('the goal bar keeps objective, meta and actions readable on a phone',
+      grMobile.overflow && grMobile.barInside && grMobile.objectiveWidth >= 80
+        && grMobile.metaInside && grMobile.actionsInside && grMobile.barAboveComposer,
+      JSON.stringify(grMobile));
+    check('no page errors in the goal reload pass', grErrors.length === 0, grErrors.join('; '));
+    await grCtx.close();
 
     // Narrow viewport: no horizontal overflow, the rail opens as a drawer and
     // the composer controls stay inside the screen with the hint truncated.

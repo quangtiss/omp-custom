@@ -389,6 +389,15 @@ const answerPrompt = async (turnText, seq) => {
   send({ type: 'prompt_result' });
 }
 
+// Real omp's RPC `--resume` reconciles the mode without preserveActiveGoal and
+// pauses an active goal (persisting goal_paused) before the bridge can restore it.
+if (resumeAt >= 0 && goalState && goalState.goal?.status === 'active') {
+  goalState.enabled = false;
+  goalState.mode = 'active';
+  goalState.goal.status = 'paused';
+  saveGoal();
+}
+
 const rl = readline.createInterface({ input: process.stdin });
 rl.on('line', (line) => {
   let v;

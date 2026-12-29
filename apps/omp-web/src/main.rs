@@ -439,9 +439,9 @@ async fn handle_socket(socket: WebSocket, app: App) {
         }
     }
     if let Some(mut s) = session.take() {
-        // A reload must not cancel the turn. Only a session with work in flight is
-        // worth parking; an idle one has nothing to preserve and is dropped.
-        if (s.busy || *s.turn_open.lock().unwrap()) && !s.ended {
+        // A reload must not cancel the turn or pause an active goal. Busy or goal
+        // sessions stay alive for the reconnect grace; ordinary idle chats drop.
+        if (s.busy || *s.turn_open.lock().unwrap() || s.goal_active) && !s.ended {
             s.detach(conn);
             let key = s.park_key();
             let mut parked = app.parked.lock().unwrap();
@@ -651,6 +651,11 @@ async fn handle_command(
             let history = tokio::task::spawn_blocking(move || history_messages(&hp))
                 .await
                 .unwrap_or_default();
+            // omp's RPC thread resume pauses an active goal unless the caller asks
+            // to preserve it; --resume has no such flag. Restore it here after the
+            // child starts so F5/server restarts keep the goal running instead of
+            // flipping the bar to paused (the engine persists the transient pause).
+            let restore_goal = goal_active_in_history(&history);
             let _ = tx.send(json!({
                 "type": "history",
                 "messages": history,
@@ -662,6 +667,8 @@ async fn handle_command(
                 Ok(mut s) => {
                     s.path = Some(path.into());
                     s.title = title.clone();
+                    s.goal_active = restore_goal;
+                    s.restore_active_goal = restore_goal;
                     s.claim(&owner_key);
                     let _ = tx.send(json!({
                         "type": "session",
@@ -1225,6 +1232,11 @@ struct Session {
     efforts: Vec<String>,
     efforts_known: bool,
     busy: bool,
+    // Last state reported by the engine: an active goal must keep a parked child
+    // alive and be restored when `--resume` recycles it.
+    goal_active: bool,
+    restore_active_goal: bool,
+    restore_goal_sent: bool,
     // The same answer from the reader thread, which keeps watching stdout while the
     // session is parked. `busy` cannot update then (the pump only runs with a socket),
     // so the reaper must read this or a parked turn that finished would look busy
@@ -1465,6 +1477,9 @@ fn spawn_session(
         efforts: Vec::new(),
         efforts_known: false,
         busy: false,
+        goal_active: false,
+        restore_active_goal: false,
+        restore_goal_sent: false,
         turn_open,
         ended: false,
         owners,
@@ -1568,6 +1583,21 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 (None, Some(id)) => id.to_string(),
                 _ => String::new(),
             };
+            let goal_value = d.get("goal").cloned().unwrap_or(Value::Null);
+            if session.restore_active_goal && goal_status_is(&goal_value, "paused") {
+                if !session.restore_goal_sent {
+                    session.restore_goal_sent = true;
+                    session.rpc(json!({"id": "goal-restore", "type": "goal", "op": "resume"}));
+                }
+                return;
+            }
+            if session.restore_active_goal {
+                // The restore succeeded (active) or the goal disappeared; only now
+                // does the real state reach the page, without a false paused flash.
+                session.restore_active_goal = false;
+                session.restore_goal_sent = false;
+            }
+            session.goal_active = goal_is_active(&goal_value);
             let mut out = json!({
                 "type": "session",
                 "path": session.path,
@@ -1591,7 +1621,7 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
                 "steeringMode": d["steeringMode"].as_str().unwrap_or_default(),
                 "followUpMode": d["followUpMode"].as_str().unwrap_or_default(),
                 "interruptMode": d["interruptMode"].as_str().unwrap_or_default(),
-                "goal": d.get("goal").cloned().unwrap_or(Value::Null),
+                "goal": goal_value,
             });
             if let Some(todo) = d.get("todoPhases") {
                 out["todo"] = todo.clone();
@@ -1614,7 +1644,16 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             let _ = tx.send(json!({"type": "commands", "commands": commands}));
         }
         "response" if v["command"] == "goal" => {
-            if v["success"] == true {
+            if v["id"] == "goal-restore" {
+                // Internal restore after `--resume` paused an active goal: no
+                // goal_result for the page, just refresh the real state.
+                if v["success"] != true {
+                    session.restore_active_goal = false;
+                    session.restore_goal_sent = false;
+                    session.goal_active = false;
+                }
+                session.request_state();
+            } else if v["success"] == true {
                 let _ = tx.send(json!({"type": "goal_result", "ok": true, "data": v["data"].clone()}));
                 session.request_state();
             } else {
@@ -1690,6 +1729,13 @@ fn process_child_event(session: &mut Session, v: Value, tx: &UnboundedSender<Val
             session.request_state();
         }
         "response" => {}
+        "goal_updated" => {
+            let state = if v["state"].is_object() { &v["state"] } else { &v };
+            session.goal_active = goal_is_active(state);
+            if !session.restore_active_goal {
+                let _ = tx.send(v);
+            }
+        }
         _ => {
             let _ = tx.send(v);
         }
@@ -2763,6 +2809,56 @@ fn settings_reply(op: &str) -> Value {
     }
 }
 
+fn goal_status_is(goal: &Value, want: &str) -> bool {
+    let inner = goal.get("goal").filter(|g| g.is_object()).unwrap_or(goal);
+    inner.get("status").and_then(Value::as_str) == Some(want)
+}
+
+fn goal_is_active(goal: &Value) -> bool {
+    if !goal.is_object() {
+        return false;
+    }
+    let inner = goal.get("goal").filter(|g| g.is_object()).unwrap_or(goal);
+    let status = inner.get("status").and_then(Value::as_str).unwrap_or_default();
+    let enabled = goal
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(matches!(status, "active" | "budget-limited"));
+    enabled && matches!(status, "active" | "budget-limited")
+}
+
+fn goal_active_in_history(history: &[Value]) -> bool {
+    history
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "goal")
+        .is_some_and(|m| {
+            matches!(m["event"].as_str(), Some("set" | "resumed"))
+                && matches!(m["status"].as_str(), Some("active" | "budget-limited"))
+        })
+}
+
+// omp's RPC thread resume pauses an active goal and persists that pause before
+// the bridge can send `goal resume`; both rows land milliseconds apart with no
+// activity between them. Hide that synthetic pause in the reloaded transcript;
+// a real pause/resume lifecycle has its own timestamps or activity.
+fn goal_resume_flicker(records: &[Value], idx: usize, goal: &Value, ts: Option<i64>) -> bool {
+    let (Some(prev_ts), Some(next)) = (ts, records.get(idx + 1)) else {
+        return false;
+    };
+    if next["type"] != "mode_change" || next["mode"] != "goal" {
+        return false;
+    }
+    let next_goal = &next["data"]["goal"];
+    if next_goal["objective"] != goal["objective"] || !goal_status_is(next_goal, "active") {
+        return false;
+    }
+    let Some(next_ts) = next["timestamp"].as_str().and_then(iso_ms) else {
+        return false;
+    };
+    next_ts >= prev_ts && next_ts - prev_ts < 1_000
+}
+
 fn push_goal_row(out: &mut Vec<Value>, event: &str, goal: &Value, ts: Option<i64>) {
     let text = goal["objective"].as_str().unwrap_or_default();
     let mut row = json!({
@@ -3026,6 +3122,9 @@ fn history_messages(path: &Path) -> Vec<Value> {
                 }
                 "goal_paused" => {
                     if let Some(goal) = v["data"]["goal"].as_object().map(|_| v["data"]["goal"].clone()) {
+                        if goal_resume_flicker(&records, idx, &goal, ts) {
+                            continue;
+                        }
                         push_goal_row(&mut out, "paused", &goal, ts);
                         last_goal = Some(goal);
                     }
@@ -3420,16 +3519,31 @@ fn plans_per_turn(out: &mut Vec<Value>) {
         } else {
             None
         };
+        // The plan sits after the turn's content, but before trailing standalone
+        // rows (goal lifecycle, model/effort events) that happened after the
+        // answer, so a goal set never appears above the prior plan.
+        let insert_at = rest
+            .iter()
+            .rposition(|r| {
+                matches!(
+                    r["role"].as_str(),
+                    Some("assistant" | "thinking" | "tool" | "goal")
+                )
+            })
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let tail = rest.split_off(insert_at.min(rest.len()));
         if let Some(u) = user {
             kept.push(u);
         }
-        kept.append(&mut rest);
+        kept.extend(rest);
         if let Some(p) = own {
             kept.push(p);
         }
+        kept.extend(tail);
     };
     for row in rows {
-        if row["role"] == "user" {
+        if row["role"] == "user" || row["role"] == "goal" {
             flush(&mut kept, &mut turn);
         }
         turn.push(row);
@@ -4635,6 +4749,9 @@ mod tests {
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
+            goal_active: false,
+            restore_active_goal: false,
+            restore_goal_sent: false,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
             owners: Arc::new(Mutex::new(HashMap::new())),
@@ -4674,6 +4791,9 @@ mod tests {
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
+            goal_active: false,
+            restore_active_goal: false,
+            restore_goal_sent: false,
             turn_open: Arc::new(Mutex::new(true)),
             ended: false,
             owners: Arc::new(Mutex::new(HashMap::new())),
@@ -4780,6 +4900,54 @@ mod tests {
     }
 
     #[test]
+    fn history_goal_set_sits_after_previous_plan_and_keeps_its_own_plan() {
+        let plan_a = "Overall: 1/2 done.\nActive phase 1/1 \"P1\" (1/2).\n  P1:\n    - [X] A\n    - [ ] B\n";
+        let plan_b = "Overall: 1/2 done.\nActive phase 1/1 \"P2\" (1/2).\n  P2:\n    - [X] C\n    - [ ] D\n";
+        let path = write_jsonl("goalplanorder", &[
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"first turn"}]}}"#,
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"todo","arguments":{"op":"init"}}]}}"#,
+            &format!(
+                r#"{{"type":"message","timestamp":"2026-12-19T00:00:03.000Z","message":{{"role":"toolResult","toolCallId":"t1","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan_a
+            ),
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"First turn done."}]}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:05.000Z","mode":"goal","data":{"goal":{"objective":"continue the goal","status":"active"}}}"#,
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:06.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t2","name":"todo","arguments":{"op":"init"}}]}}"#,
+            &format!(
+                r#"{{"type":"message","timestamp":"2026-12-19T00:00:07.000Z","message":{{"role":"toolResult","toolCallId":"t2","content":[{{"type":"text","text":{:?}}}]}}}}"#,
+                plan_b
+            ),
+            r#"{"type":"message","timestamp":"2026-12-19T00:00:08.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Goal turn done."}]}}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(roles, vec!["user", "assistant", "plan", "goal", "assistant", "plan"]);
+        assert_eq!(msgs[2]["phases"][0]["tasks"][1]["content"], "B");
+        assert_eq!(msgs[5]["phases"][0]["tasks"][1]["content"], "D");
+        assert!(goal_active_in_history(&msgs));
+    }
+
+    #[test]
+    fn history_collapses_the_subsecond_resume_pause_flicker() {
+        let path = write_jsonl("goalresumeflicker", &[
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:00.000Z","mode":"goal","data":{"goal":{"objective":"stay active","status":"active"}}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:00.200Z","mode":"goal_paused","data":{"goal":{"objective":"stay active","status":"paused"}}}"#,
+            r#"{"type":"mode_change","timestamp":"2026-12-19T00:00:00.240Z","mode":"goal","data":{"goal":{"objective":"stay active","status":"active"}}}"#,
+        ]);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let goals: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m["role"] == "goal")
+            .filter_map(|m| m["event"].as_str())
+            .collect();
+        assert_eq!(goals, vec!["set"]);
+        assert!(goal_active_in_history(&msgs));
+    }
+
+    #[test]
     fn history_renders_dropped_goal_without_a_completed_entry() {
         let path = write_jsonl("goaldrop", &[
             r#"{"type":"mode_change","mode":"goal","data":{"goal":{"objective":"temp","status":"active"}}}"#,
@@ -4861,6 +5029,9 @@ mod tests {
             efforts: Vec::new(),
             efforts_known: false,
             busy: true,
+            goal_active: false,
+            restore_active_goal: false,
+            restore_goal_sent: false,
             turn_open: Arc::new(Mutex::new(false)),
             ended: false,
             owners: Arc::new(Mutex::new(HashMap::new())),

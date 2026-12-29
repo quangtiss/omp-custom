@@ -4,6 +4,37 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-30.
 
+## Goal sống qua F5, thẻ goal thu gọn + đứng sau plan (2026-12-30, v0.8.23)
+
+- **Reload goal không bị pause giả:** đọc source `omp` 19.8.16 thấy RPC
+  `goalRuntime.reconcile()` gọi `onThreadResumed({preserveActiveGoal:
+  undefined})` nên khi `--resume` engine pause goal active và ghi
+  `mode_change goal_paused`; session thật cho thấy cặp pause→active lặp lại sau
+  reload. Bridge sửa 3 lớp:
+  - session đang có goal active được park khi tab rời (giống turn đang chạy),
+    nên F5 thường attach lại đúng child, không pause;
+  - khi buộc phải `--resume` (server restart/cờ hết grace), bridge đọc history
+    biết goal active, suppress `session/goal_updated` paused tạm và gửi nội bộ
+    `goal resume`, chỉ phát state active thật; lỗi resume mới hiện paused;
+  - history bỏ cặp `goal_paused` + `mode_change goal active` cách nhau dưới 1s
+    cùng objective (flicker do resume), còn pause/resume thật vẫn giữ.
+- **Thứ tự goal/plan:** live `addMsg` coi `user` và lifecycle goal (set/resumed/
+  updated hoặc row rảnh) là ranh giới; goal/event/notice/command khi rảnh nối
+  sau plan trước và clear `turnPlan`, `showPlan` không ghi đè plan lượt trước.
+  History `plans_per_turn` cắt turn ở `user`+`goal`, đặt plan sau content cuối
+  (assistant/thinking/tool/goal) nhưng trước trailing event/goal; replay không
+  chèn standalone row lên trên plan. Rust test + E2E kiểm tra plan → goal.
+- **Thẻ goal có fold như tin nhắn:** `.goal-msg-text` clamp 104px + mask, nút
+  Mở rộng/Thu gọn đo `scrollHeight`, aria-expanded, không auto-follow khi toggle;
+  modal goal objective `max-height:42vh` scroll; `.notice` wrap; goal bar mobile
+  dùng grid 3 dòng (label+actions / objective ellipsis / meta) để objective không
+  bị bóp còn 0px; goal bar objective có `title` tooltip.
+- **Test:** Rust 38 test (thêm goal/plan order, resume flicker collapse,
+  `goal_active_in_history`); E2E thêm goal sau plan, synthetic goal resume
+  (fake mô phỏng engine pause), fold/modal/F5/mobile bar; fake-omp `--resume`
+  pause active goal giống engine thật. Audit ảnh desktop/mobile/light/dark tại
+  `/tmp/omp-goal-shots` (không commit).
+
 ## Ổn định update/plan/event + audit UI (2026-12-30, v0.8.22)
 
 - **Update dừng 4%:** updater PS1 emit `4 prepare` rồi mới tải `install.ps1`
