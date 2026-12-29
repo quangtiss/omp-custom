@@ -2506,6 +2506,9 @@ const check = (name, ok, detail) => {
       text: (row.querySelector('.event-label')?.textContent || '').trim(),
       detail: (row.querySelector('.event-detail')?.textContent || '').trim(),
       collapsible: !!row.querySelector('button.event-pill'),
+      color: getComputedStyle(row).getPropertyValue('--ev-rgb').trim(),
+      glow: getComputedStyle(row.querySelector('.event-line')).boxShadow !== 'none',
+      pillColor: getComputedStyle(row.querySelector('.event-pill')).color,
     })));
     const liveEvents = await eventRows();
     const expectedKinds = [
@@ -2518,6 +2521,15 @@ const check = (name, ok, detail) => {
       JSON.stringify(liveEvents.map((e) => e.kind)) === JSON.stringify(expectedKinds)
         && liveEvents.every((e) => e.text.length > 0),
       JSON.stringify(liveEvents));
+    const eventColors = liveEvents.map((e) => e.color);
+    check('each event purpose has a distinct color and glowing rule line',
+      liveEvents.every((e) => e.color && e.glow)
+        && new Set(eventColors).size === expectedKinds.length
+        && liveEvents.find((e) => e.name === 'async-result')?.color === '168, 85, 247'
+        && liveEvents.find((e) => e.kind === 'compaction')?.color === '245, 190, 66'
+        && liveEvents.find((e) => e.kind === 'thinking_level_change')?.color === '86, 156, 255'
+        && new Set(liveEvents.map((e) => e.pillColor)).size >= 6,
+      JSON.stringify(liveEvents.map((e) => ({ kind: e.kind, name: e.name, color: e.color, glow: e.glow, pillColor: e.pillColor }))));
     check('event labels strip system wrappers and show readable values',
       /fake\/fake-1/.test(allEventText) && /fake\/fake-2/.test(allEventText)
         && /rule-a/.test(allEventText) && /Demo note for user/.test(allEventText)

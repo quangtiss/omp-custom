@@ -4,6 +4,22 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Màu riêng cho từng loại event + vạch sáng glow (2026-12-29)
+
+- Event row dùng CSS var `--ev-rgb` theo `data-kind`/`data-name`:
+  background job `async-result` tím `168,85,247`; launch-completion indigo
+  `129,140,248`; custom_message khác hồng `236,72,153`; compaction vàng
+  `245,190,66`; đổi effort xanh dương `86,156,255`; đổi model teal
+  `45,212,191`; service tier cam `251,146,60`; TTSR rose `251,113,133`; mode
+  xanh lá `132,204,22`; custom fuchsia `217,70,239`; unknown mặc định slate
+  `148,163,184`.
+- Pill badge dùng color-mix nền/viền/chữ theo màu event + box-shadow glow; hai
+  đoạn vạch ngang dùng gradient màu event + `box-shadow: 0 0 10px`; detail panel
+  mở ra cũng viền trái + nền tint nhẹ theo màu event để dễ nhận biết.
+- E2E `/events` kiểm tra 10 event có 10 màu khác nhau, line có glow, async-result
+  đúng tím, compaction đúng vàng, effort đúng xanh, pill color đa dạng và vẫn
+  parity trước/sau reload. `VERSION` bump `0.8.21`.
+
 ## Fix chevron SVG bị render thành text trong event pill (2026-12-29)
 
 - `pill.append(icon(...))` truyền chuỗi `<svg...>` cho `Element.append` nên DOM tạo

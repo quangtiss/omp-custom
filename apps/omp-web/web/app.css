@@ -300,30 +300,59 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
 /* Timeline events with no dedicated renderer (model/effort switches, compaction,
    injected rules, unknown extension events) still appear in the chat. */
 .msg.event {
+  --ev-rgb: 148, 163, 184;
+  --ev-color: rgb(var(--ev-rgb));
+  --ev-glow: rgba(var(--ev-rgb), .36);
   display: flex; flex-direction: column; align-items: stretch; gap: 0;
   margin: 5px 0 13px; color: var(--muted);
   font-size: calc(11px * var(--font-scale));
 }
+/* One hue per event purpose: background jobs purple, compaction amber, effort
+   blue, model teal, tier orange, TTSR rose, mode lime, custom fuchsia, unknown slate. */
+.msg.event[data-kind="model_change"] { --ev-rgb: 45, 212, 191; }
+.msg.event[data-kind="thinking_level_change"] { --ev-rgb: 86, 156, 255; }
+.msg.event[data-kind="service_tier_change"] { --ev-rgb: 251, 146, 60; }
+.msg.event[data-kind="ttsr_injection"] { --ev-rgb: 251, 113, 133; }
+.msg.event[data-kind="compaction"] { --ev-rgb: 245, 190, 66; }
+.msg.event[data-kind="mode_change"] { --ev-rgb: 132, 204, 22; }
+.msg.event[data-kind="custom"] { --ev-rgb: 217, 70, 239; }
+.msg.event[data-kind="custom_message"] { --ev-rgb: 236, 72, 153; }
+.msg.event[data-kind="custom_message"][data-name="async-result"] { --ev-rgb: 168, 85, 247; }
+.msg.event[data-kind="custom_message"][data-name="launch-completion"] { --ev-rgb: 129, 140, 248; }
 .msg.event .event-head { display: flex; align-items: center; gap: 10px; }
-.msg.event .event-line { flex: 1 1 auto; height: 1px; background: var(--border-muted); }
+.msg.event .event-line {
+  flex: 1 1 auto; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(var(--ev-rgb), .55) 20%, var(--ev-color) 50%, rgba(var(--ev-rgb), .55) 80%, transparent);
+  box-shadow: 0 0 10px var(--ev-glow);
+}
 .msg.event .event-pill {
   flex: 0 1 auto; max-width: 82%; min-width: 0;
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 10px; border: 1px solid var(--border-muted); border-radius: 99px;
-  background: var(--bg2); color: var(--dim);
+  padding: 3px 10px; border: 1px solid color-mix(in srgb, var(--ev-color) 50%, var(--border-muted)); border-radius: 99px;
+  background: color-mix(in srgb, var(--ev-color) 14%, var(--bg2));
+  color: color-mix(in srgb, var(--ev-color) 76%, var(--text));
+  box-shadow: 0 0 14px rgba(var(--ev-rgb), .16), inset 0 0 12px rgba(var(--ev-rgb), .05);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font: inherit; text-align: left;
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
 }
-.msg.event .event-pill.event-toggle { cursor: pointer; transition: color .14s ease, border-color .14s ease; }
-.msg.event .event-pill.event-toggle:hover { color: var(--text2); border-color: var(--border-strong); }
+.msg.event .event-pill.event-toggle { cursor: pointer; }
+.msg.event .event-pill.event-toggle:hover {
+  color: color-mix(in srgb, var(--ev-color) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--ev-color) 78%, var(--border-strong));
+  background: color-mix(in srgb, var(--ev-color) 20%, var(--bg2));
+}
 .msg.event .event-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg.event .event-chevron { width: 12px; height: 12px; flex: 0 0 12px; transition: transform .16s ease; }
 .msg.event.open .event-chevron { transform: rotate(180deg); }
 .msg.event .event-detail {
   align-self: center; width: min(720px, 92%); max-height: min(50vh, 420px);
   margin-top: 8px; padding: 10px 12px; overflow-y: auto;
-  border: 1px solid var(--border-muted); border-radius: 10px;
-  background: var(--bg2); color: var(--text2);
+  border: 1px solid color-mix(in srgb, var(--ev-color) 32%, var(--border-muted));
+  border-left: 2px solid var(--ev-color); border-radius: 10px;
+  background: color-mix(in srgb, var(--ev-color) 5%, var(--bg2));
+  box-shadow: 0 0 18px rgba(var(--ev-rgb), .08);
+  color: var(--text2);
   font-size: calc(12px * var(--font-scale)); line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
