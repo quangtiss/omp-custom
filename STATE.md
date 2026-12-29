@@ -4,6 +4,42 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-24.
 
+## Title nhanh/thống nhất + generic timeline event + refresh parity (2026-12-29)
+
+- Bug goal chat "Untitled" ↔ click đổi theo message sau goal: session goal không có
+  user message cho tới sau khi goal xong; `session_label` chỉ quét 400 dòng nên bỏ
+  lỡ user message (goal session thật dòng 728), trả rỗng → rail "Untitled"; client
+  `titleFromPrompt` chỉ tìm `role:user` nên khi mở lại chọn message post-goal.
+  Đã sửa:
+  - `title_from_text` server = `titleFromText` client (collapse whitespace, 80 chars
+    + `…`); fallback server/client cùng thứ tự: title record nếu có, else goal
+    objective (`mode_change goal`) nếu xuất hiện trước, else user message đầu tiên.
+  - Client `titleFromPrompt` lấy cả `role:'goal'` (objective) và user; placeholder
+    `New chat`/`Untitled` được normalize, không ghi đè title đã derive; goal_updated
+    cập nhật title ngay; rail/tab/click/reload cùng một tên.
+  - `spawn_session` truyền `--no-title` để omp không chờ/đổi title bằng model;
+    title record do người dùng rename vẫn được ưu tiên.
+- Event chưa có renderer riêng trước đây bị history bỏ qua hoặc live default ignore.
+  Thêm row `role:'event'` hiển thị dạng vạch ngang + pill giữa:
+  - Live: `model_changed` (chờ get_state rồi phát từ→đến, queue event sau để đúng
+    thứ tự), `thinking_level_changed`, `auto/manual_compaction_end` (chỉ khi commit),
+    `service_tier_change`, `ttsr_triggered`, `mode_change` lạ, `custom` lạ,
+    `custom_message` có `display:true`, và **default catch-all** mọi event type lạ
+    (trừ danh sách protocol/status nội bộ đã có UI riêng).
+  - History: `model_change`/`thinking_level_change` bỏ bản initial đầu session, các
+    lần đổi sau emit from→to; `compaction`, `service_tier_change`, `ttsr_injection`,
+    custom/custom_message display true, unknown top-level type; bỏ bookkeeping nội
+    bộ (`tool_execution_start`, `session_activation`, `session_exit`, `job_result`,
+    `shake-delta`, reminders...) và message chatty để không nhiễu transcript.
+  - Live đổi model/effort diff từ `session` event (old→new) chống slot miss; fake
+    `/events` phát live `model_changed`, `thinking_level_changed`, tier, TTSR,
+    compaction, custom, custom_message, unknown rồi cập nhật state; e2e so **label
+    live == label sau reload** (refresh parity).
+- Test: Rust unit `history_rebuilds_timeline_events_and_skips_internal_bookkeeping`,
+  `session_label_prefers_the_goal_objective_before_a_late_first_prompt`; e2e thêm
+  timeline event live/reload parity và goal session 450 dòng (rail/click/reload
+  cùng title); `VERSION` bump `0.8.18`.
+
 ## Workflow plan/todo: đọc kết quả todo làm chuẩn + nudge init + test (2026-12-26)
 
 - Bằng chứng từ session thật (`~/.omp/agent/sessions`): `todo done` nhận `task`

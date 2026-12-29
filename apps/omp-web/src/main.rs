@@ -1369,6 +1369,11 @@ fn spawn_session(
     let bin = omp_bin();
     let mut cmd = Command::new(&bin);
     cmd.arg("--mode").arg("rpc");
+    // Title is derived instantly from the goal objective / first prompt in the
+    // bridge and UI; waiting for the model-based title generator leaves chats
+    // "Untitled" and later renames them behind the reader's back. Manual renames
+    // still write the title record.
+    cmd.arg("--no-title");
     if let Some(p) = resume {
         cmd.arg("--resume").arg(p);
     }
@@ -2142,6 +2147,23 @@ fn session_title(path: &Path) -> Option<String> {
 // Same label the CLI shows for a session: its title record, else the first user
 // message, collapsed to one line. Without the fallback web said "Untitled" for
 // sessions the CLI could name.
+fn title_from_text(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.is_empty() {
+        return String::new();
+    }
+    let mut label: String = one_line.chars().take(80).collect();
+    if one_line.chars().count() > 80 {
+        label.push('…');
+    }
+    label
+}
+
+// Same fast fallback the UI uses for live tabs: a title record if the user named
+// the chat, else the first substantive event in file order -- the goal objective
+// for a goal-first chat, otherwise the first user message. Scanning only the first
+// 400 lines missed goal chats whose first user message arrives after a long goal
+// run, leaving the rail at "Untitled" until the chat was opened.
 fn session_label(path: &Path) -> String {
     if let Some(t) = session_title(path).filter(|t| !t.trim().is_empty()) {
         return t;
@@ -2153,19 +2175,19 @@ fn session_label(path: &Path) -> String {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if v["type"] == "mode_change" && v["mode"] == "goal" {
+            let label = title_from_text(v["data"]["goal"]["objective"].as_str().unwrap_or_default());
+            if !label.is_empty() {
+                return label;
+            }
+        }
         if v["type"] != "message" || v["message"]["role"] != "user" {
             continue;
         }
-        let text = text_of(&v["message"]["content"]);
-        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if one_line.is_empty() {
-            continue;
+        let label = title_from_text(&text_of(&v["message"]["content"]));
+        if !label.is_empty() {
+            return label;
         }
-        let mut label: String = one_line.chars().take(80).collect();
-        if one_line.chars().count() > 80 {
-            label.push('…');
-        }
-        return label;
     }
     String::new()
 }
@@ -2760,6 +2782,77 @@ fn push_goal_row(out: &mut Vec<Value>, event: &str, goal: &Value, ts: Option<i64
     out.push(row);
 }
 
+const INTERNAL_CUSTOM_TYPES: &[&str] = &[
+    "tool_execution_start",
+    "job_result",
+    "session_activation",
+    "session_exit",
+    "shake-delta-v1",
+    "date-cwd-reminder",
+    "committed-head",
+    "system-prompt-digest",
+];
+
+fn compact_event_text(text: &str) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut label: String = one.chars().take(400).collect();
+    if one.chars().count() > 400 {
+        label.push('…');
+    }
+    label
+}
+
+fn push_event_row(
+    out: &mut Vec<Value>,
+    kind: &str,
+    name: &str,
+    from: &str,
+    to: &str,
+    text: &str,
+) {
+    let mut row = serde_json::Map::new();
+    row.insert("role".into(), json!("event"));
+    row.insert("kind".into(), json!(kind));
+    if !name.is_empty() {
+        row.insert("name".into(), json!(name));
+    }
+    if !from.is_empty() {
+        row.insert("from".into(), json!(from));
+    }
+    if !to.is_empty() {
+        row.insert("to".into(), json!(to));
+    }
+    if !text.is_empty() {
+        row.insert("text".into(), json!(text));
+    }
+    out.push(Value::Object(row));
+}
+
+fn model_event_name(value: &Value) -> String {
+    if let Some(s) = value.as_str() {
+        return s.trim().to_string();
+    }
+    let Some(obj) = value.as_object() else {
+        return String::new();
+    };
+    let provider = obj
+        .get("provider")
+        .or_else(|| obj.get("providerId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let id = obj
+        .get("id")
+        .or_else(|| obj.get("model"))
+        .or_else(|| obj.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if provider.is_empty() || id.is_empty() || id.starts_with(&format!("{provider}/")) {
+        id.to_string()
+    } else {
+        format!("{provider}/{id}")
+    }
+}
+
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -2769,6 +2862,10 @@ fn history_messages(path: &Path) -> Vec<Value> {
     let mut turn_user: Option<usize> = None;
     let mut turn_start = 0i64;
     let mut turn_last = 0i64;
+    let mut current_model = String::new();
+    let mut model_seen = false;
+    let mut current_effort = String::new();
+    let mut effort_seen = false;
     let Ok(file) = std::fs::File::open(path) else {
         return out;
     };
@@ -2823,7 +2920,12 @@ fn history_messages(path: &Path) -> Vec<Value> {
                     goal_mode = Some("none".into());
                     last_goal = None;
                 }
-                _ => {}
+                _ => {
+                    let mode = v["mode"].as_str().unwrap_or_default();
+                    if !mode.is_empty() {
+                        push_event_row(&mut out, "mode_change", "", "", mode, "");
+                    }
+                }
             }
             continue;
         }
@@ -2841,7 +2943,78 @@ fn history_messages(path: &Path) -> Vec<Value> {
             goal_mode = Some("none".into());
             continue;
         }
+        if typ == "model_change" {
+            let next = model_event_name(&v["model"]);
+            if !next.is_empty() {
+                let initial = !model_seen && out.is_empty();
+                if !initial && next != current_model {
+                    let from = if model_seen { current_model.as_str() } else { "" };
+                    push_event_row(&mut out, "model_change", "", from, &next, "");
+                }
+                model_seen = true;
+                current_model = next;
+            }
+            continue;
+        }
+        if typ == "thinking_level_change" {
+            let next = v["thinkingLevel"].as_str().unwrap_or_default().trim();
+            if !next.is_empty() {
+                let initial = !effort_seen && out.is_empty();
+                if !initial && next != current_effort {
+                    let from = if effort_seen { current_effort.as_str() } else { "" };
+                    push_event_row(&mut out, "thinking_level_change", "", from, next, "");
+                }
+                effort_seen = true;
+                current_effort = next.to_string();
+            }
+            continue;
+        }
+        if typ == "compaction" {
+            push_event_row(&mut out, "compaction", "", "", "", "");
+            continue;
+        }
+        if typ == "service_tier_change" {
+            let tier = v["serviceTier"].as_str().unwrap_or_default().trim();
+            push_event_row(&mut out, "service_tier_change", "", "", tier, "");
+            continue;
+        }
+        if typ == "ttsr_injection" {
+            let rules = v["injectedRules"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            push_event_row(&mut out, "ttsr_injection", "", "", "", &compact_event_text(&rules));
+            continue;
+        }
+        if typ == "custom" {
+            let custom_type = v["customType"].as_str().unwrap_or_default();
+            if custom_type.is_empty() || INTERNAL_CUSTOM_TYPES.contains(&custom_type) {
+                continue;
+            }
+            push_event_row(&mut out, "custom", custom_type, "", "", "");
+            continue;
+        }
+        if typ == "custom_message" {
+            if v["display"].as_bool() != Some(true) {
+                continue;
+            }
+            let custom_type = v["customType"].as_str().unwrap_or_default();
+            let text = compact_event_text(&text_of(&v["content"]));
+            push_event_row(&mut out, "custom_message", custom_type, "", "", &text);
+            continue;
+        }
+        if matches!(typ, "session" | "title" | "model_usage") {
+            continue;
+        }
         if typ != "message" {
+            if !typ.is_empty() {
+                push_event_row(&mut out, typ, "", "", "", "");
+            }
             continue;
         }
         let m = &v["message"];
@@ -2904,6 +3077,18 @@ fn history_messages(path: &Path) -> Vec<Value> {
         match role {
             "user" => {}
             "assistant" => {
+                if current_model.is_empty() {
+                    let provider = m["provider"].as_str().unwrap_or_default();
+                    let id = m["model"].as_str().unwrap_or_default();
+                    if !id.is_empty() {
+                        current_model = if provider.is_empty() || id.starts_with(&format!("{provider}/")) {
+                            id.to_string()
+                        } else {
+                            format!("{provider}/{id}")
+                        };
+                        model_seen = true;
+                    }
+                }
                 let mut text = String::new();
                 let flush = |out: &mut Vec<Value>, text: &mut String| {
                     if !text.trim().is_empty() {
@@ -3930,6 +4115,63 @@ mod tests {
     }
 
     #[test]
+    fn history_rebuilds_timeline_events_and_skips_internal_bookkeeping() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-events-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"session","id":"s1","cwd":"/tmp"}"#,
+            r#"{"type":"title","title":""}"#,
+            r#"{"type":"model_change","model":"fake/fake-1"}"#,
+            r#"{"type":"thinking_level_change","thinkingLevel":"high"}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"events"}]}}"#,
+            r#"{"type":"model_change","timestamp":"2026-01-01T00:00:02Z","model":"fake/fake-2"}"#,
+            r#"{"type":"thinking_level_change","timestamp":"2026-01-01T00:00:03Z","thinkingLevel":"low"}"#,
+            r#"{"type":"service_tier_change","timestamp":"2026-01-01T00:00:04Z","serviceTier":"priority"}"#,
+            r#"{"type":"ttsr_injection","timestamp":"2026-01-01T00:00:05Z","injectedRules":["rule-a","rule-b"]}"#,
+            r#"{"type":"compaction","timestamp":"2026-01-01T00:00:06Z","summary":"Archived earlier turns"}"#,
+            r#"{"type":"custom","customType":"demo-event","timestamp":"2026-01-01T00:00:07Z","data":{"note":"hello"}}"#,
+            r#"{"type":"custom","customType":"session_activation","timestamp":"2026-01-01T00:00:08Z"}"#,
+            r#"{"type":"custom","customType":"tool_execution_start","timestamp":"2026-01-01T00:00:08Z","data":{}}"#,
+            r#"{"type":"custom_message","customType":"demo-note","display":true,"content":"Demo note for user","timestamp":"2026-01-01T00:00:09Z"}"#,
+            r#"{"type":"custom_message","customType":"hidden-note","display":false,"content":"Should not show","timestamp":"2026-01-01T00:00:10Z"}"#,
+            r#"{"type":"demo_unknown_event","timestamp":"2026-01-01T00:00:11Z","detail":"x"}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:12Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let events: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "event").collect();
+        assert_eq!(events.len(), 8, "{events:?}");
+        assert_eq!(events[0]["kind"], "model_change");
+        assert_eq!(events[0]["from"], "fake/fake-1");
+        assert_eq!(events[0]["to"], "fake/fake-2");
+        assert_eq!(events[1]["kind"], "thinking_level_change");
+        assert_eq!(events[1]["from"], "high");
+        assert_eq!(events[1]["to"], "low");
+        assert_eq!(events[2]["kind"], "service_tier_change");
+        assert_eq!(events[2]["to"], "priority");
+        assert_eq!(events[3]["kind"], "ttsr_injection");
+        assert_eq!(events[3]["text"], "rule-a, rule-b");
+        assert_eq!(events[4]["kind"], "compaction");
+        assert_eq!(events[5]["kind"], "custom");
+        assert_eq!(events[5]["name"], "demo-event");
+        assert_eq!(events[6]["kind"], "custom_message");
+        assert_eq!(events[6]["name"], "demo-note");
+        assert_eq!(events[6]["text"], "Demo note for user");
+        assert_eq!(events[7]["kind"], "demo_unknown_event");
+        assert_eq!(msgs.last().unwrap()["text"], "ok");
+    }
+
+    #[test]
     fn history_plan_sits_at_turn_end_and_is_not_carried() {
         let plan = "Remaining items (2):\n  - A [completed] (P1)\n  - B [pending] (P1)\n";
         let path = std::env::temp_dir().join(format!(
@@ -4124,6 +4366,40 @@ mod tests {
         }
         drop(f);
         assert_eq!(session_label(&path), "list markdown please");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn session_label_prefers_the_goal_objective_before_a_late_first_prompt() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-label-goal-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, r#"{{"type":"title","title":""}}"#).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"mode_change","mode":"goal","data":{{"goal":{{"objective":"Build the 3D dish game"}}}}}}"#
+        )
+        .unwrap();
+        for i in 0..450 {
+            writeln!(
+                f,
+                r#"{{"type":"custom","customType":"session_activation","n":{i}}}"#
+            )
+            .unwrap();
+        }
+        writeln!(
+            f,
+            r#"{{"type":"message","message":{{"role":"user","content":[{{"type":"text","text":"continue after goal"}}]}}}}"#
+        )
+        .unwrap();
+        drop(f);
+        assert_eq!(session_label(&path), "Build the 3D dish game");
         let _ = std::fs::remove_file(&path);
     }
 

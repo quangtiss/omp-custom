@@ -2486,6 +2486,90 @@ const check = (name, ok, detail) => {
     check('no page errors in the long-message and Latest layout pass', uiErrors.length === 0, uiErrors.join('; '));
     await uiCtx.close();
 
+    // Every timeline event without a dedicated renderer is shown generically,
+    // and reloading history produces exactly the same rows as the live stream.
+    const evCtx = await browser.newContext();
+    const evPage = await evCtx.newPage();
+    const evErrors = [];
+    evPage.on('pageerror', (e) => evErrors.push(e.message));
+    await evPage.goto(url);
+    await evPage.waitForSelector('#input', { timeout: 15000 });
+    await evPage.fill('#input', '/events');
+    await evPage.click('#send');
+    await evPage.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 },
+    ).catch(() => {});
+    await evPage.waitForTimeout(400);
+    const eventRows = () => evPage.evaluate(() => [...document.querySelectorAll('.msg.event')].map((row) => ({
+      kind: row.dataset.kind || '',
+      text: (row.querySelector('.event-pill')?.textContent || '').trim(),
+    })));
+    const liveEvents = await eventRows();
+    const expectedKinds = [
+      'model_change', 'thinking_level_change', 'service_tier_change', 'ttsr_injection',
+      'compaction', 'custom', 'custom_message', 'demo_unknown_event',
+    ];
+    const allEventText = liveEvents.map((e) => e.text).join('\n');
+    check('every timeline event is visible with a generic row',
+      JSON.stringify(liveEvents.map((e) => e.kind)) === JSON.stringify(expectedKinds)
+        && liveEvents.every((e) => e.text.length > 0),
+      JSON.stringify(liveEvents));
+    check('event labels carry the changed values and visible text',
+      /fake\/fake-1/.test(allEventText) && /fake\/fake-2/.test(allEventText)
+        && /rule-a/.test(allEventText) && /Demo note for user/.test(allEventText)
+        && /demo_unknown_event/.test(allEventText)
+        && !/Should not show/.test(allEventText),
+      allEventText);
+    await evPage.reload();
+    await evPage.waitForSelector('.msg.event', { timeout: 20000 });
+    await evPage.waitForTimeout(300);
+    const reloadedEvents = await eventRows();
+    check('timeline events survive refresh identically',
+      JSON.stringify(reloadedEvents) === JSON.stringify(liveEvents),
+      JSON.stringify({ liveEvents, reloadedEvents }));
+    check('no page errors in the timeline-event pass', evErrors.length === 0, evErrors.join('; '));
+    await evCtx.close();
+
+    // A goal-first chat (no user prompt until after completion) gets its rail
+    // title from the goal objective immediately, and click/reload keep the same
+    // title instead of showing Untitled then switching to a later message.
+    const titleCtx = await browser.newContext();
+    const titlePage = await titleCtx.newPage();
+    const titleObjective = 'Goal title stays consistent';
+    const goalSession = path.join(SESSION_DIR, '2026-12-29T00-00-00-000Z_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl');
+    const titleRows = [
+      { type: 'session', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', cwd: PROJECT_DIR, timestamp: '2026-12-29T00:00:00.000Z' },
+      { type: 'title', title: '' },
+      { type: 'mode_change', mode: 'goal', timestamp: '2026-12-29T00:00:01.000Z', data: { goal: { objective: titleObjective, status: 'active' } } },
+      { type: 'message', message: { role: 'assistant', content: [] } },
+    ];
+    for (let i = 0; i < 450; i += 1) titleRows.push({ type: 'custom', customType: 'session_activation', timestamp: '2026-12-29T00:00:02.000Z' });
+    titleRows.push({ type: 'message', timestamp: '2026-12-29T00:10:00.000Z', message: { role: 'user', content: [{ type: 'text', text: 'post-goal message should not rename' }] } });
+    titleRows.push({ type: 'message', timestamp: '2026-12-29T00:10:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'continued after goal' }] } });
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+    fs.writeFileSync(goalSession, titleRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    await titlePage.goto(url);
+    await titlePage.waitForSelector('.session', { timeout: 15000 });
+    const railTitle = await titlePage.evaluate((want) => {
+      const row = [...document.querySelectorAll('.session')].find((r) => (r.querySelector('.session-title')?.textContent || '').includes(want));
+      return row ? row.querySelector('.session-title')?.textContent || '' : '';
+    }, titleObjective);
+    check('a goal-first chat is named fast from the goal objective', railTitle === titleObjective, JSON.stringify({ railTitle }));
+    await titlePage.locator('.session', { hasText: titleObjective }).first().click();
+    await titlePage.waitForSelector('.msg.goal', { timeout: 15000 });
+    const clickedTitle = await titlePage.evaluate(() => ({
+      active: document.querySelector('#sessionList .session.active .session-title')?.textContent || '',
+      goal: document.querySelector('.msg.goal .goal-msg-text')?.textContent || '',
+    }));
+    check('clicking a goal-first chat keeps the same title',
+      clickedTitle.active === titleObjective && clickedTitle.goal === titleObjective, JSON.stringify(clickedTitle));
+    await titlePage.reload();
+    await titlePage.waitForSelector('.msg.goal', { timeout: 20000 });
+    const reloadedTitle = await titlePage.evaluate(() => document.querySelector('#sessionList .session.active .session-title')?.textContent || '');
+    check('reloading keeps the goal-first title identical', reloadedTitle === titleObjective, JSON.stringify({ reloadedTitle }));
+    await titleCtx.close();
+    fs.rmSync(goalSession, { force: true });
+
   } finally {
     fs.rmSync(path.join(SESSION_DIR, '.no-session-file'), { force: true });
     fs.rmSync(LOCAL_IMG, { force: true });

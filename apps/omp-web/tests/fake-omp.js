@@ -56,8 +56,7 @@ if (resumeAt >= 0) {
   try {
     histRows = fs.readFileSync(sessionFile, 'utf8').split('\n').filter(Boolean)
       .map((l) => JSON.parse(l))
-      .filter((r) => r.type === 'message' || r.type === 'mode_change'
-        || (r.type === 'custom' && r.customType === 'goal-completed'));
+      .filter((r) => r.type !== 'session');
   } catch {}
 }
 const todoText = () => {
@@ -630,6 +629,47 @@ rl.on('line', (line) => {
         }, 640);
         setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 700);
         setTimeout(() => send({ type: 'session_settled' }), 720);
+        break;
+      }
+      if (typeof v.message === 'string' && v.message === '/events') {
+        // Exercises every timeline event the bridge can rebuild after reload:
+        // model/effort changes (live `*_changed`, history `*_change` records),
+        // service tier, TTSR rule injection, compaction, custom events, visible
+        // custom messages, hidden custom messages and an unknown future event.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const ts = new Date().toISOString();
+        histRows.push({ type: 'model_change', timestamp: ts, model: 'fake/fake-1' });
+        histRows.push({ type: 'thinking_level_change', timestamp: ts, thinkingLevel: 'high' });
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: '/events' }] } });
+        send({ type: 'model_changed' });
+        send({ type: 'thinking_level_changed', thinkingLevel: 'low' });
+        send({ type: 'service_tier_change', serviceTier: 'priority' });
+        send({ type: 'ttsr_triggered', rules: [{ name: 'rule-a', path: 'a', content: 'x' }, { name: 'rule-b', path: 'b', content: 'y' }] });
+        send({ type: 'auto_compaction_start', reason: 'context-full', action: 'context-full' });
+        send({ type: 'auto_compaction_end', action: 'context-full', result: { summary: 'Archived earlier turns' }, aborted: false });
+        send({ type: 'custom', customType: 'demo-event', data: { note: 'hello' } });
+        send({ type: 'custom', customType: 'session_activation' });
+        send({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user' });
+        send({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show' });
+        send({ type: 'demo_unknown_event', detail: 'x' });
+        histRows.push({ type: 'model_change', timestamp: ts, model: 'fake/fake-2' });
+        histRows.push({ type: 'thinking_level_change', timestamp: ts, thinkingLevel: 'low' });
+        histRows.push({ type: 'service_tier_change', timestamp: ts, serviceTier: 'priority' });
+        histRows.push({ type: 'ttsr_injection', timestamp: ts, injectedRules: ['rule-a', 'rule-b'] });
+        histRows.push({ type: 'compaction', timestamp: ts, summary: 'Archived earlier turns' });
+        histRows.push({ type: 'custom', customType: 'demo-event', timestamp: ts, data: { note: 'hello' } });
+        histRows.push({ type: 'custom', customType: 'session_activation', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show', timestamp: ts });
+        histRows.push({ type: 'demo_unknown_event', timestamp: ts, detail: 'x' });
+        state.data.model = { name: 'Next Fake Model', provider: 'fake', id: 'fake-2' };
+        state.data.thinkingLevel = 'low';
+        histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Events recorded.' }] } });
+        writeHistory();
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Events recorded.' } });
+        setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 300);
+        setTimeout(() => send({ type: 'session_settled' }), 320);
         break;
       }
       if (typeof v.message === 'string' && v.message.startsWith('/showimage ')) {

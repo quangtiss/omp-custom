@@ -1003,6 +1003,22 @@
       return !this.path && !this.busy && !this.msgs.length;
     }
 
+    addCompactionEvent() {
+      const now = Date.now();
+      if (this._lastCompactionAt && now - this._lastCompactionAt < 1500) return;
+      this._lastCompactionAt = now;
+      this.queueEvent({ kind: 'compaction' });
+    }
+
+    queueEvent(m) {
+      if (this._pendingModelChange) {
+        this._pendingEvents = this._pendingEvents || [];
+        this._pendingEvents.push(m);
+        return;
+      }
+      this.addMsg({ role: 'event', ...m });
+    }
+
     addMsg(m) {
       m._el = null;
       m._live = true;
@@ -1248,7 +1264,7 @@
             this._historyOpen = !merged;
             this._userInteracted = false;
             if (v.path) this.path = v.path;
-            if (v.title) this.title = v.title;
+            if (v.title) this.title = normalizeTitle(v.title);
             titleFromPrompt(this);
             if (this === activeTab()) renderTranscript();
             if (merged) {
@@ -1270,6 +1286,8 @@
           }
         case 'session':
           let metaChanged = false;
+          const oldModelId = this.modelId || '';
+          const oldEffort = this.effort || '';
           if (v.path && v.path !== this.path) {
             // The queue is keyed by path: an unsaved chat that just got its file
             // migrates its queue from the per-tab key to the path key and drops
@@ -1287,9 +1305,12 @@
           }
           // A pending rename wins over the label the scan derived from the first
           // prompt; the rename response clears it.
-          if (v.title && v.title !== 'New chat' && v.title !== 'Untitled'
-            && v.title !== this.title && !this.pendingTitle && !this._titleLock) {
-            this.title = v.title;
+          const incomingTitle = normalizeTitle(v.title);
+          if (incomingTitle && incomingTitle !== this.title && !this.pendingTitle && !this._titleLock) {
+            this.title = incomingTitle;
+            metaChanged = true;
+          } else if (!incomingTitle && (this.title === 'Untitled' || this.title === 'New chat')) {
+            this.title = '';
             metaChanged = true;
           }
           if (v.cwd) this.cwd = v.cwd;
@@ -1309,6 +1330,23 @@
           if (typeof v.slowSupported === 'boolean') this.slowSupported = v.slowSupported;
           if (typeof v.autoCompaction === 'boolean') this.autoCompaction = v.autoCompaction;
           if (typeof v.autoRetry === 'boolean') this.autoRetry = v.autoRetry;
+          const pendingModel = this._pendingModelChange;
+          this._pendingModelChange = null;
+          if (pendingModel) {
+            const from = pendingModel.from || oldModelId || '';
+            const to = this.modelId || '';
+            if (to && to !== from && (from || this.msgs.length > 0)) {
+              this.addMsg({ role: 'event', kind: 'model_change', from, to });
+            }
+            const queued = this._pendingEvents || [];
+            this._pendingEvents = [];
+            for (const ev of queued) this.addMsg({ role: 'event', ...ev });
+          } else if (oldModelId && this.modelId && oldModelId !== this.modelId) {
+            this.addMsg({ role: 'event', kind: 'model_change', from: oldModelId, to: this.modelId });
+          }
+          if (oldEffort && this.effort && oldEffort !== this.effort) {
+            this.addMsg({ role: 'event', kind: 'thinking_level_change', from: oldEffort, to: this.effort });
+          }
           if (v.steeringMode) this.steeringMode = v.steeringMode;
           if (v.followUpMode) this.followUpMode = v.followUpMode;
           if (v.interruptMode) this.interruptMode = v.interruptMode;
@@ -1565,6 +1603,84 @@
         case 'session_info_update':
           if (v.title) { this.title = v.title; renderChrome(); renderHeader(); renderSessions(); }
           break;
+        case 'model_changed':
+        case 'model_change': {
+          const to = eventModelName(v.model ?? v.modelId ?? v.newModel ?? v.modelName);
+          if (to) {
+            const from = eventModelName(v.previousModel ?? v.previousModelId) || this.modelId || '';
+            if (!from && this.msgs.length === 0) { this.modelId = to; break; }
+            if (to !== from) this.queueEvent({ kind: 'model_change', from, to });
+            this.modelId = to;
+            break;
+          }
+          // `model_changed` carries no model id; the bridge's get_state response
+          // supplies it and the model_change row is emitted then, after any events
+          // queued in order behind it.
+          if (!this._pendingModelChange) {
+            this._pendingModelChange = { from: this.modelId || this.model || '' };
+            this._pendingEvents = this._pendingEvents || [];
+          }
+          if (this.connected) this.send({ type: 'state' });
+          break;
+        }
+        case 'thinking_level_changed':
+        case 'thinking_level_change': {
+          const to = String(v.thinkingLevel ?? v.level ?? '').trim();
+          const from = this.effort || '';
+          if (!to) break;
+          if (!from && this.msgs.length === 0) { this.effort = to; break; }
+          if (to !== from) this.queueEvent({ kind: 'thinking_level_change', from, to });
+          this.effort = to;
+          break;
+        }
+        case 'auto_compaction_start':
+        case 'compaction_start':
+        case 'manual_compaction_start':
+          this._compactionOpen = true;
+          break;
+        case 'auto_compaction_end':
+        case 'compaction_end':
+        case 'manual_compaction_end':
+          this._compactionOpen = false;
+          if (v.result != null && !v.aborted && !v.error && !v.errorMessage && !v.skipped) this.addCompactionEvent();
+          break;
+        case 'compaction':
+          this._compactionOpen = false;
+          this.addCompactionEvent();
+          break;
+        case 'service_tier_change': {
+          const to = v.serviceTier == null ? '' : String(v.serviceTier);
+          this.queueEvent({ kind: 'service_tier_change', to });
+          break;
+        }
+        case 'ttsr_injection':
+        case 'ttsr_triggered': {
+          const source = v.injectedRules ?? v.rules ?? [];
+          const rules = Array.isArray(source)
+            ? source.map((r) => (typeof r === 'string' ? r : (r && (r.name || r.path)) || '')).filter(Boolean).join(', ')
+            : String(source || '');
+          this.queueEvent({ kind: 'ttsr_injection', text: compactEventText(rules) });
+          break;
+        }
+        case 'mode_change': {
+          const mode = String(v.mode || '');
+          if (!mode || mode === 'goal' || mode === 'goal_paused' || mode === 'none') break;
+          this.queueEvent({ kind: 'mode_change', to: mode });
+          break;
+        }
+        case 'custom': {
+          const customType = String(v.customType || '');
+          if (!customType || customType === 'goal-completed' || INTERNAL_CUSTOM_EVENTS.has(customType)) break;
+          this.queueEvent({ kind: 'custom', name: customType });
+          break;
+        }
+        case 'custom_message': {
+          if (v.display !== true) break;
+          const name = String(v.customType || '');
+          const text = compactEventText(eventContentText(v.content) || eventContentText(v.message?.content));
+          this.queueEvent({ kind: 'custom_message', name, text });
+          break;
+        }
         case 'message_start':
           this._turnActive = true;
           if (v.message && v.message.role === 'assistant') {
@@ -2034,6 +2150,9 @@
           this.send({ type: 'ui_response', request: { type: 'extension_ui_response', id: v.id, cancelled: true } });
           break;
         default:
+          if (v.type && !IGNORED_LIVE_EVENTS.has(v.type)) {
+            this.queueEvent({ kind: String(v.type), name: String(v.customType || '') });
+          }
           break;
       }
     }
@@ -3112,7 +3231,10 @@
     }
     // A user row starts a turn: its duration is the turn's, used by every card that
     // follows, so a reloaded transcript labels them exactly as the live one did.
-    if (m.role === 'user' && t) { t._turnElapsed = m.elapsedMs || 0; titleFromPrompt(t); }
+    if ((m.role === 'user' || m.role === 'goal') && t) {
+      if (m.role === 'user') t._turnElapsed = m.elapsedMs || 0;
+      titleFromPrompt(t);
+    }
     if (m.role === 'user' && m.elapsedMs > 0) {
       const done = document.createElement('div');
       done.className = 'turn-status done';
@@ -3229,14 +3351,106 @@
   // The rail names a new chat after its first prompt until omp's own label lands.
   // A fresh session and a replayed history both replace `msgs`, so derive it where
   // the messages actually land instead of once at send time.
+  function titleFromText(text) {
+    const one = String(text || '').trim().split(/\s+/).filter(Boolean).join(' ');
+    if (!one) return '';
+    const chars = Array.from(one);
+    return chars.length > 80 ? `${chars.slice(0, 80).join('')}…` : one;
+  }
+
+  function normalizeTitle(value) {
+    const title = String(value || '').trim();
+    return title && title !== 'New chat' && title !== 'Untitled' ? title : '';
+  }
+
+  const INTERNAL_CUSTOM_EVENTS = new Set([
+    'tool_execution_start', 'job_result', 'session_activation', 'session_exit',
+    'shake-delta-v1', 'date-cwd-reminder', 'committed-head', 'system-prompt-digest',
+  ]);
+  const IGNORED_LIVE_EVENTS = new Set([
+    'hello', 'sessions', 'session_started', 'history', 'session', 'ready', 'reattached',
+    'prompt_sent', 'turn_start', 'agent_start', 'prompt_result', 'session_settled',
+    'queue_update', 'available_commands_update', 'models', 'models_refresh_failed',
+    'update', 'update_progress', 'update_result', 'restart_result', 'dirs', 'settings',
+    'panel', 'renamed', 'trashed', 'unresumable', 'eof', 'error', 'extension_ui_request',
+    'uploaded', 'uploads_cleaned', 'upload_failed', 'path_attached', 'path_attach_failed',
+    'commands', 'command_output', 'goal_result', 'goal_updated', 'subagents',
+    'subagent_lifecycle', 'subagent_progress', 'prompt_local', 'prompt_failed',
+    'context_cleared', 'message_start', 'message_end', 'message_update',
+    'tool_execution_start', 'tool_execution_update', 'tool_stream_update', 'tool_execution_end',
+    'session_info_update', 'response', 'notification', 'turn_end', 'agent_end',
+    'session_loaded', 'ready_for_prompt', 'title', 'model_usage',
+    'auto_retry_start', 'auto_retry_end', 'cache_warming_start', 'cache_warming_end',
+    'retry_fallback_applied', 'retry_fallback_succeeded', 'config_warnings_changed',
+    'advisor_cost_changed', 'advisor_yielded', 'advisor_catchup_start', 'advisor_catchup_end',
+    'todo_reminder', 'todo_auto_clear', 'todo_updated', 'irc_message', 'notice',
+  ]);
+
+  function compactEventText(text) {
+    const one = String(text || '').trim().split(/\s+/).filter(Boolean).join(' ');
+    if (!one) return '';
+    const chars = Array.from(one);
+    return chars.length > 400 ? `${chars.slice(0, 400).join('')}…` : one;
+  }
+
+  function eventContentText(value) {
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value)) {
+      return value.map((part) => (typeof part === 'string' ? part : (part && typeof part.text === 'string' ? part.text : ''))).filter(Boolean).join('\n');
+    }
+    if (value && typeof value === 'object' && typeof value.text === 'string') return value.text;
+    return '';
+  }
+
+  function eventModelName(value) {
+    if (typeof value === 'string') return value.trim();
+    if (!value || typeof value !== 'object') return '';
+    const provider = String(value.provider || value.providerId || '');
+    const id = String(value.id || value.model || value.name || '');
+    if (!provider || !id || id.startsWith(`${provider}/`)) return id;
+    return `${provider}/${id}`;
+  }
+
+  function eventLabel(m) {
+    const from = String(m.from || '');
+    const to = String(m.to || '');
+    const name = String(m.name || '');
+    const text = String(m.text || '');
+    switch (m.kind) {
+      case 'model_change':
+        return from && to ? T('Model changed: {0} → {1}', { 0: from, 1: to }) : T('Model changed to {0}', { 0: to || '—' });
+      case 'thinking_level_change':
+        return from && to ? T('Effort changed: {0} → {1}', { 0: T(from), 1: T(to) }) : T('Effort set to {0}', { 0: T(to || '—') });
+      case 'compaction':
+        return T('Context compacted');
+      case 'service_tier_change':
+        return to ? T('Service tier changed to {0}', { 0: to }) : T('Service tier reset');
+      case 'ttsr_injection':
+        return text ? T('Rules injected: {0}', { 0: text }) : T('Rules injected');
+      case 'mode_change':
+        return T('Mode changed to {0}', { 0: to || '—' });
+      case 'custom_message':
+        return text ? T('Event: {0} · {1}', { 0: name || 'message', 1: text }) : T('Event: {0}', { 0: name || 'message' });
+      case 'custom':
+        return T('Custom event: {0}', { 0: name || 'custom' });
+      default:
+        return T('Event: {0}', { 0: name || m.kind || 'event' });
+    }
+  }
+
+  // Same fast title the bridge derives from the file: a user-given title record,
+  // else the first substantive event in transcript order -- the goal objective for
+  // goal-first chats, otherwise the first user prompt. Live, click and reload all
+  // produce this exact string instead of waiting for model title generation.
   function titleFromPrompt(t) {
     if (!t) return;
-    // The bridge labels an unnamed session "New chat"; that is a placeholder, not a
-    // name, and must not stop the prompt from naming the row.
-    if (t.title && t.title !== 'New chat' && t.title !== 'Untitled') return;
-    const u = t.msgs.find((m) => m.role === 'user' && m.text);
-    if (!u) return;
-    t.title = u.text.trim().split('\n')[0].slice(0, 80);
+    if (normalizeTitle(t.title)) return;
+    const source = t.msgs.find((m) => ((m.role === 'goal' || m.role === 'user') && m.text));
+    if (!source) return;
+    const next = titleFromText(source.text);
+    if (!next || next === t.title) return;
+    t.title = next;
+    if (t === activeTab()) renderSessions();
   }
 
   function planScore(phases) {
@@ -3600,6 +3814,21 @@
       d.append(s, body);
       wireDetails(d, s, m);
       return d;
+    }
+    if (m.role === 'event') {
+      const wrap = document.createElement('div');
+      wrap.className = 'msg event';
+      wrap.dataset.kind = m.kind || 'event';
+      const left = document.createElement('span');
+      left.className = 'event-line';
+      const pill = document.createElement('span');
+      pill.className = 'event-pill';
+      pill.textContent = eventLabel(m);
+      pill.title = pill.textContent;
+      const right = document.createElement('span');
+      right.className = 'event-line';
+      wrap.append(left, pill, right);
+      return wrap;
     }
     if (m.role === 'command') {
       const box = document.createElement('div');
@@ -4606,10 +4835,9 @@
     t.turnUser = t.addMsg({ role: 'user', text: item.text, attachments: sentAttachments(item.attachments) });
     // Name the row as soon as the prompt exists: the store scan only lists a chat
     // after omp writes its file, and until then the rail said "New chat".
-    if (!t.title && item.text) {
-      t.title = item.text.trim().split('\n')[0].slice(0, 80);
-      renderSessions();
-    }
+    titleFromPrompt(t);
+    if (!normalizeTitle(t.title) && item.text) t.title = titleFromText(item.text);
+    renderSessions();
     t.stick = true;
     t._pinTurn = true;
     renderChrome();
@@ -5155,6 +5383,7 @@
       if (m.role === 'user') return `## You\n\n${m.text || ''}`;
       if (m.role === 'assistant') return `## omp\n\n${m.text || ''}`;
       if (m.role === 'notice') return `> ${m.text || ''}`;
+      if (m.role === 'event') return `> ${eventLabel(m)}`;
       return '';
     }).filter(Boolean).join('\n\n');
     const done = () => ghost(T('Transcript copied'));
