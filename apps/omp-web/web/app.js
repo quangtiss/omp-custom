@@ -2064,11 +2064,14 @@
           if (op === 'files') {
             const list = Array.isArray(v.files) ? v.files : [];
             const prev = S.files && S.files.selected;
-            const selected = prev && list.includes(prev) ? prev : null;
-            S.files = { cwd: this.cwd || '', list, selected };
+            const requested = S.files && S.files.requestedFile;
+            const selected = prev && (list.includes(prev) || prev === requested) ? prev : null;
+            const pendingLine = S.files && S.files.pendingLine;
+            S.files = { cwd: this.cwd || '', list, selected, requestedFile: requested, pendingLine };
             renderFileList(list);
             if (!selected) hideFilePanel();
             if (fileMenu.open) renderFileMenu();
+            if (cmdEl) refreshPaletteItems();
           }
           else if (op === 'diff') {
             renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.stat || ''), String(v.patch || ''));
@@ -2542,6 +2545,9 @@
     else if (name === 'tasks') renderTasks();
   }
 
+  let fileFilter = '';
+  const fileClosedDirs = new Set();
+
   function hideFilePanel() {
     $('fileBar').classList.add('hidden');
     $('fileView').classList.add('hidden');
@@ -2576,31 +2582,138 @@
     }
     view.textContent = String(v.text || '') + (v.truncated ? '\n… truncated' : '');
     view.classList.remove('hidden');
+    const pending = S.files && S.files.pendingLine;
+    if (pending > 0) {
+      const lineHeight = parseFloat(getComputedStyle(view).lineHeight) || 16;
+      view.scrollTop = Math.max(0, (pending - 1) * lineHeight - view.clientHeight / 3);
+      S.files.pendingLine = 0;
+    }
+  }
+
+  function resolveProjectFilePath(raw) {
+    const t = activeTab();
+    if (!t) return '';
+    let p = String(raw || '').trim().replace(/\\/g, '/');
+    if (!p) return '';
+    const cwd = String(t.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (/^file:\/\//i.test(p)) {
+      try { p = decodeURIComponent(new URL(p).pathname); } catch { return ''; }
+    }
+    if (cwd && p.startsWith(`${cwd}/`)) p = p.slice(cwd.length + 1);
+    if (p.startsWith('./')) p = p.slice(2);
+    if (!p || p.startsWith('../') || p.startsWith('~')) return '';
+    if (p.startsWith('/')) return '';
+    const list = S.files && S.files.cwd === t.cwd && Array.isArray(S.files.list) ? S.files.list : [];
+    if (list.includes(p)) return p;
+    if (list.length) {
+      const matches = list.filter((f) => f.endsWith(`/${p}`));
+      if (matches.length === 1) return matches[0];
+    }
+    return p;
+  }
+
+  function openFileInPanel(raw, line = 0) {
+    const t = activeTab();
+    const file = resolveProjectFilePath(raw);
+    if (!t || !file) return;
+    if (!S.prefs.showActivity) {
+      S.prefs.showActivity = true;
+      savePrefs();
+      applyPrefs();
+      renderChrome();
+    }
+    if (!S.files || S.files.cwd !== (t.cwd || '')) {
+      S.files = { cwd: t.cwd || '', list: [], selected: null, pendingLine: 0 };
+    }
+    const hadList = S.files.list.length > 0;
+    S.files.selected = file;
+    S.files.requestedFile = file;
+    S.files.pendingLine = line || 0;
+    setSideTab('files');
+    if (hadList) renderFileList(S.files.list);
+    $('fileName').textContent = file;
+    $('fileBar').classList.remove('hidden');
+    requestPanel('file', file);
+  }
+
+  function renderFileTree(node, box, forceOpen) {
+    const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const files = node.files.sort((a, b) => a.name.localeCompare(b.name));
+    for (const dir of dirs) {
+      const details = document.createElement('details');
+      details.className = 'file-dir';
+      details.open = forceOpen || !fileClosedDirs.has(dir.path);
+      const summary = document.createElement('summary');
+      summary.innerHTML = `${icon('chevron-right', 'file-dir-chevron')}${icon('folder', 'file-dir-icon')}<span class="file-dir-label"></span>`;
+      summary.querySelector('.file-dir-label').textContent = dir.name;
+      summary.title = dir.path;
+      details.addEventListener('toggle', () => {
+        if (details.open) fileClosedDirs.delete(dir.path);
+        else fileClosedDirs.add(dir.path);
+      });
+      const children = document.createElement('div');
+      children.className = 'file-dir-children';
+      renderFileTree(dir, children, forceOpen);
+      details.append(summary, children);
+      box.appendChild(details);
+    }
+    for (const file of files) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `file-entry${S.files && S.files.selected === file.path ? ' on' : ''}`;
+      b.dataset.path = file.path;
+      b.title = file.path;
+      b.innerHTML = `${icon('file', 'file-entry-icon')}<span class="file-entry-label"></span>`;
+      b.querySelector('.file-entry-label').textContent = file.name;
+      b.addEventListener('click', () => {
+        if (!S.files) return;
+        S.files.selected = file.path;
+        S.files.requestedFile = file.path;
+        S.files.pendingLine = 0;
+        const listBox = $('fileList');
+        if (listBox) for (const x of listBox.querySelectorAll('.file-entry.on')) x.classList.remove('on');
+        b.classList.add('on');
+        $('fileName').textContent = file.path;
+        $('fileBar').classList.remove('hidden');
+        requestPanel('file', file.path);
+      });
+      box.appendChild(b);
+    }
   }
 
   function renderFileList(files) {
     const box = $('fileList');
-    if (!files.length) {
+    const all = Array.isArray(files) ? files : [];
+    if (!all.length) {
       box.innerHTML = `<span class="muted">${esc(T('No files.'))}</span>`;
       return;
     }
-    const frag = document.createDocumentFragment();
-    for (const file of files) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = `file-entry${S.files && S.files.selected === file ? ' on' : ''}`;
-      b.textContent = file;
-      b.title = file;
-      b.addEventListener('click', () => {
-        for (const x of box.querySelectorAll('.file-entry.on')) x.classList.remove('on');
-        b.classList.add('on');
-        if (S.files) S.files.selected = file;
-        $('fileName').textContent = file;
-        $('fileBar').classList.remove('hidden');
-        requestPanel('file', file);
-      });
-      frag.appendChild(b);
+    const q = fileFilter.trim().toLowerCase();
+    const shown = q ? all.filter((f) => f.toLowerCase().includes(q)) : all;
+    if (!shown.length) {
+      box.innerHTML = `<span class="file-empty">${esc(T('No files match.'))}</span>`;
+      return;
     }
+    const root = { dirs: new Map(), files: [] };
+    for (const path of shown) {
+      const parts = path.split('/').filter(Boolean);
+      let node = root;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        const key = parts[i];
+        if (!node.dirs.has(key)) {
+          node.dirs.set(key, {
+            name: key,
+            path: parts.slice(0, i + 1).join('/'),
+            dirs: new Map(),
+            files: [],
+          });
+        }
+        node = node.dirs.get(key);
+      }
+      if (parts.length) node.files.push({ name: parts[parts.length - 1], path });
+    }
+    const frag = document.createDocumentFragment();
+    renderFileTree(root, frag, !!q);
     box.replaceChildren(frag);
   }
 
@@ -3024,6 +3137,7 @@
 
   function renderTranscript() {
     const t = activeTab();
+    if (chatFind.open && chatFind.tabId !== (t ? t.id : null)) closeChatFind(false);
     closeOutlineOverlays(true);
     transcript.textContent = '';
     streamEl = null;
@@ -3045,6 +3159,7 @@
       }
       $('jump').classList.add('hidden');
       renderOutline(t, true);
+      if (chatFind.open && t && chatFind.tabId === t.id) scheduleChatFindRefresh();
       return;
     }
     emptyEl().hidden = true;
@@ -3102,6 +3217,7 @@
     updateJump();
     renderOutline(t, true);
     scheduleOutlineActive();
+    if (chatFind.open && chatFind.tabId === t.id) scheduleChatFindRefresh();
   }
 
   // One collapsible card per contiguous run of turn activity. A run is a stretch of
@@ -4505,6 +4621,82 @@
       .join('\n');
   }
 
+  function knownProjectFile(raw) {
+    const t = activeTab();
+    if (!t) return '';
+    let p = String(raw || '').replace(/\\/g, '/').trim();
+    const cwd = String(t.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (cwd && p.startsWith(`${cwd}/`)) p = p.slice(cwd.length + 1);
+    if (p.startsWith('./')) p = p.slice(2);
+    if (!p || p.startsWith('/') || p.startsWith('../') || p.startsWith('~')) return '';
+    const list = S.files && S.files.cwd === t.cwd && Array.isArray(S.files.list) ? S.files.list : [];
+    if (list.includes(p)) return p;
+    if (list.length && !p.includes(':')) {
+      const matches = list.filter((f) => f.endsWith(`/${p}`));
+      if (matches.length === 1) return matches[0];
+    }
+    return '';
+  }
+
+  function parseFileLineSuffix(text) {
+    let path = String(text || '').trim();
+    let line = 0;
+    const m = /^(.+?):(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/.exec(path);
+    if (m && !path.includes('://')) {
+      path = m[1];
+      line = parseInt(m[2], 10) || 0;
+    }
+    path = path.replace(/^['"`]/, '').replace(/['"`]$/, '').replace(/\\/g, '/');
+    return { path, line };
+  }
+
+  function parseInlineFileRef(raw) {
+    const text = String(raw || '').trim();
+    if (!text || /\s/.test(text) || /^(?:https?:\/\/|www\.|mailto:)/i.test(text)) return null;
+    if (/^file:\/\//i.test(text)) return parseMarkdownFileLink(text);
+    const parsed = parseFileLineSuffix(text);
+    const path = parsed.path;
+    if (!path || path.startsWith('#') || path.startsWith('-') || path.startsWith('~') || path.includes('://')) return null;
+    const known = knownProjectFile(path);
+    if (known) return { path: known, line: parsed.line };
+    const cwd = String(activeTab()?.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (cwd && path.startsWith(`${cwd}/`)) return { path: path.slice(cwd.length + 1), line: parsed.line };
+    if (path.startsWith('/') || path.startsWith('../')) return null;
+    const hasExt = /\.[A-Za-z0-9]{1,10}$/.test(path);
+    if (!hasExt) return null;
+    if (!path.includes('/') && !parsed.line) return null;
+    return { path: path.replace(/^\.\//, ''), line: parsed.line };
+  }
+
+  function parseMarkdownFileLink(href) {
+    let text = String(href || '').trim();
+    if (!text || text.startsWith('#') || text.startsWith('//')) return null;
+    if (text.startsWith('/local-image') || text.startsWith('/tool-image/') || text.startsWith('/api/')) return null;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^file:/i.test(text)) return null;
+    let line = 0;
+    const hash = /^(.*?)#L?(\d+)(?:-L?(\d+))?$/i.exec(text);
+    if (hash) {
+      line = parseInt(hash[2], 10) || 0;
+      text = hash[1];
+    }
+    let path;
+    if (/^file:/i.test(text)) {
+      try { path = decodeURIComponent(new URL(text).pathname); } catch { return null; }
+    } else {
+      try { path = decodeURIComponent(text); } catch { path = text; }
+    }
+    const suffix = parseFileLineSuffix(path);
+    if (!line) line = suffix.line;
+    path = suffix.path.replace(/\\/g, '/');
+    if (!path || path.startsWith('~') || path.includes('://')) return null;
+    const known = knownProjectFile(path);
+    if (known) return { path: known, line };
+    const cwd = String(activeTab()?.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (cwd && path.startsWith(`${cwd}/`)) return { path: path.slice(cwd.length + 1), line };
+    if (path.startsWith('/') || path.startsWith('../')) return null;
+    return { path: path.replace(/^\.\//, ''), line };
+  }
+
   function decoratePaths(root) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -4529,7 +4721,19 @@
             frag.appendChild(document.createTextNode(part));
             return;
           }
-          frag.appendChild(copyChip(trimmed, 'path-chip'));
+          const chip = copyChip(trimmed, 'path-chip');
+          const fileRef = parseInlineFileRef(trimmed);
+          if (fileRef) {
+            chip.classList.add('file-ref');
+            chip.title = T('Click to copy · Alt-click to open file');
+            chip.addEventListener('click', (event) => {
+              if (!event.altKey) return;
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              openFileInPanel(fileRef.path, fileRef.line);
+            }, true);
+          }
+          frag.appendChild(chip);
           if (tail) frag.appendChild(document.createTextNode(tail));
         } else if (part) {
           frag.appendChild(document.createTextNode(part));
@@ -4541,6 +4745,17 @@
 
   function decorate(root) {
     root.querySelectorAll('a[href]').forEach((a) => {
+      const ref = parseMarkdownFileLink(a.getAttribute('href') || '');
+      if (ref) {
+        a.classList.add('file-link');
+        a.removeAttribute('target');
+        a.title = ref.line ? `${T('Open file')} · ${ref.path}:${ref.line}` : T('Open file');
+        a.addEventListener('click', (event) => {
+          event.preventDefault();
+          openFileInPanel(ref.path, ref.line);
+        });
+        return;
+      }
       a.target = '_blank';
       a.rel = 'noreferrer noopener';
     });
@@ -4586,11 +4801,21 @@
         code.replaceWith(a);
         return;
       }
+      const fileRef = parseInlineFileRef(urlText);
       code.classList.add('chip', 'inline-chip');
-      code.title = T('Copy');
+      if (fileRef) {
+        code.classList.add('file-ref');
+        code.title = T('Click to copy · Alt-click to open file');
+      } else {
+        code.title = T('Copy');
+      }
       code.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (e.altKey && fileRef) {
+          openFileInPanel(fileRef.path, fileRef.line);
+          return;
+        }
         await copyText(code.textContent || '');
         code.classList.add('copied');
         setTimeout(() => code.classList.remove('copied'), 900);
@@ -5862,6 +6087,12 @@
     const q = query.trim().toLowerCase();
     const items = [
       { label: T('New chat'), hint: 'Alt N', match: 'new chat', run: () => createTab({}) },
+      {
+        label: T('Find in chat'),
+        hint: /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘F' : 'Ctrl+F',
+        match: 'find search messages transcript',
+        run: () => openChatFind(),
+      },
       { label: T('Settings'), hint: 'Alt ,', match: 'settings preferences', run: openSettings },
       { label: T('Keyboard shortcuts'), match: 'shortcuts keys', run: openShortcuts },
       { label: T('Choose folder'), hint: 'Alt O', match: 'folder project', run: openFolderModal },
@@ -5876,6 +6107,18 @@
       { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
       { label: S.prefs.showActivity ? T('Hide panel') : T('Show panel'), match: 'panel activity', run: toggleActivity },
     ];
+    const tab = activeTab();
+    if (q && S.files && tab && S.files.cwd === tab.cwd && Array.isArray(S.files.list)) {
+      for (const file of S.files.list.filter((f) => f.toLowerCase().includes(q)).slice(0, 12)) {
+        items.push({
+          label: file,
+          hint: T('File'),
+          match: `file ${file}`,
+          section: T('Files'),
+          run: () => openFileInPanel(file),
+        });
+      }
+    }
     for (const s of S.sessions.slice(0, 40)) {
       items.push({
         label: titleText(s.title, s.path),
@@ -5933,6 +6176,15 @@
     cmdEl = null;
   }
 
+  function refreshPaletteItems() {
+    if (!cmdEl) return;
+    const field = cmdEl.querySelector('.cmd-input');
+    if (!field) return;
+    cmdItems = commandItems(field.value);
+    cmdIndex = Math.min(cmdIndex, Math.max(0, cmdItems.length - 1));
+    renderPalette();
+  }
+
   function runPalette(item) {
     closePalette();
     if (item) item.run();
@@ -5941,6 +6193,11 @@
   function openPalette() {
     closePalette();
     closeSettings();
+    closeChatFind();
+    const t = activeTab();
+    if (t && (!S.files || S.files.cwd !== t.cwd || !S.files.list.length)) {
+      t.send({ type: 'panel', op: 'files', cwd: t.cwd || '' });
+    }
     cmdEl = document.createElement('div');
     cmdEl.className = 'cmd-overlay';
     cmdEl.innerHTML = `<div class="cmd-box" role="dialog" aria-label="${esc(T('Commands'))}">
@@ -6679,6 +6936,7 @@
   }
 
   function openSettings(tabName = 'agent') {
+    closeChatFind(false);
     const p = S.prefs;
     const t = activeTab();
     const modelLabel = t?.model || T('No model yet');
@@ -7129,6 +7387,8 @@
         <div class="row"><span class="grow">Choose folder</span><kbd>Alt O</kbd></div>
         <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
+        <div class="row"><span class="grow">Command palette</span><kbd>${navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd></div>
+        <div class="row"><span class="grow">Find in chat</span><kbd>${navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘F' : 'Ctrl+F'}</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
       </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">${T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.')}</p>`,
       footer: `<button class="btn primary" id="shortcutsDone">Done</button>`,
@@ -7149,6 +7409,7 @@
     S.pendingOpener = null;
     closePopover();
     closeMenu();
+    closeChatFind(false);
     S.modal = title;
     S.modalKind = kind || title;
     $('scrim').classList.remove('hidden');
@@ -7325,8 +7586,11 @@
   input.addEventListener('blur', () => setTimeout(hidePalette, 120));
 
   let recallAt = -1;
+  let recallText = '';
+  let recallTabId = null;
   input.addEventListener('input', () => {
     recallAt = -1;
+    recallText = '';
     const ctx = fileContext();
     if (ctx) openFileMenu(ctx);
     else if (fileMenu.open) closeFileMenu();
@@ -7357,17 +7621,53 @@
         return;
       }
     }
-    // Shell-style history: an empty composer with ArrowUp walks back through this
-    // chat's own prompts, so tweaking and resending one does not need a copy.
-    if (!open && e.key === 'ArrowUp' && !e.shiftKey && e.altKey === false && input.value === '') {
+    // Shell-style history like Paseo ComposerRecall: an empty composer recalls the
+    // last prompt on ArrowUp; further Up/Down walk the chat's own prompts while the
+    // recalled text is still unedited and the caret sits on the matching edge line.
+    if (!open && !fileMenu.open && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
       const t = activeTab();
-      const prompts = (t ? t.msgs : []).filter((m) => m.role === 'user' && m.text);
-      if (prompts.length) {
-        e.preventDefault();
-        recallAt = recallAt < 0 ? prompts.length - 1 : Math.max(0, recallAt - 1);
-        input.value = prompts[recallAt].text || '';
-        autosize();
-        return;
+      if (t) {
+        if (recallTabId !== t.id) { recallAt = -1; recallText = ''; recallTabId = t.id; }
+        const prompts = (t.msgs || []).filter((m) => m.role === 'user' && m.text).map((m) => m.text);
+        const value = input.value;
+        const start = input.selectionStart ?? value.length;
+        const end = input.selectionEnd ?? start;
+        const showing = recallAt >= 0 && recallText !== '' && value === recallText && recallTabId === t.id;
+        if (prompts.length) {
+          if (e.key === 'ArrowUp') {
+            let next = -1;
+            if (!showing) {
+              if (value === '') next = prompts.length - 1;
+            } else if (start === end && !value.slice(0, start).includes('\n')) {
+              next = recallAt - 1;
+            }
+            if (next >= 0 && next < prompts.length) {
+              e.preventDefault();
+              recallAt = next;
+              recallText = prompts[next];
+              input.value = recallText;
+              autosize();
+              input.setSelectionRange(recallText.length, recallText.length);
+              return;
+            }
+          } else if (showing && start === end && !value.slice(start).includes('\n')) {
+            e.preventDefault();
+            if (recallAt >= prompts.length - 1) {
+              recallAt = -1;
+              recallText = '';
+              input.value = '';
+              autosize();
+            } else {
+              recallAt += 1;
+              recallText = prompts[recallAt];
+              input.value = recallText;
+              autosize();
+              input.setSelectionRange(recallText.length, recallText.length);
+            }
+            return;
+          }
+        }
       }
     }
     if (open) {
@@ -8842,6 +9142,275 @@
     }
   });
 
+  // ── in-chat find: Paseo PaneFind-style overlay (⌘/Ctrl+F) ───────
+  const chatFind = {
+    el: $('chatFind'),
+    input: $('chatFindInput'),
+    count: $('chatFindCount'),
+    prev: $('chatFindPrev'),
+    next: $('chatFindNext'),
+    close: $('chatFindClose'),
+    open: false,
+    tabId: null,
+    query: '',
+    matches: [],
+    index: 0,
+    lastFocus: null,
+    observer: null,
+    refreshTimer: 0,
+  };
+
+  function chatFindRanges(query) {
+    const needle = String(query || '');
+    const matches = [];
+    if (!needle.trim()) return matches;
+    const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    const roots = transcript.querySelectorAll('.msg .bubble-text, .msg .goal-msg-text, .msg .md');
+    for (const root of roots) {
+      if (!root.isConnected || !root.offsetParent) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const parent = node.parentElement;
+          if (!parent || parent.closest('.md-card-head, .code-head, .md-actions, .bubble-attachments')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        },
+      });
+      let node = walker.nextNode();
+      while (node) {
+        const text = node.nodeValue || '';
+        pattern.lastIndex = 0;
+        let hit = pattern.exec(text);
+        while (hit) {
+          if (!hit[0].length) { pattern.lastIndex += 1; hit = pattern.exec(text); continue; }
+          const range = document.createRange();
+          range.setStart(node, hit.index);
+          range.setEnd(node, hit.index + hit[0].length);
+          const msgEl = node.parentElement && node.parentElement.closest('.msg');
+          matches.push({ range, msg: msgEl && msgEl._msg ? msgEl._msg : null });
+          if (matches.length >= 3000) return matches;
+          hit = pattern.exec(text);
+        }
+        node = walker.nextNode();
+      }
+    }
+    return matches;
+  }
+
+  function chatFindPaint() {
+    const n = chatFind.matches.length;
+    const query = chatFind.query.trim();
+    chatFind.prev.disabled = !n;
+    chatFind.next.disabled = !n;
+    if (!query) chatFind.count.textContent = '';
+    else if (!n) chatFind.count.textContent = T('No matches');
+    else chatFind.count.textContent = T('Match {0} of {1}', { 0: chatFind.index + 1, 1: n });
+    const supported = typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function';
+    if (!supported) return;
+    CSS.highlights.delete('omp-chat-find');
+    CSS.highlights.delete('omp-chat-find-active');
+    if (!n) return;
+    const all = new Highlight();
+    for (const match of chatFind.matches) all.add(match.range);
+    CSS.highlights.set('omp-chat-find', all);
+    const active = chatFind.matches[chatFind.index];
+    if (active) {
+      const one = new Highlight();
+      one.add(active.range);
+      CSS.highlights.set('omp-chat-find-active', one);
+    }
+  }
+
+  function chatFindReveal(index) {
+    const match = chatFind.matches[index];
+    if (!match) return;
+    chatFind.index = index;
+    const parent = match.range.startContainer.parentElement;
+    if (!parent) return;
+    const msgEl = parent.closest('.msg');
+    const m = msgEl && msgEl._msg;
+    if (m && m.role === 'user' && msgEl.querySelector('.user-col.foldable.collapsed')) {
+      m.userExpanded = true;
+      applyUserFold(m, msgEl);
+    } else if (m && m.role === 'goal' && msgEl.classList.contains('goal-collapsed')) {
+      m.goalExpanded = true;
+      applyGoalFold(m, msgEl);
+    }
+    chatFindPaint();
+    const t = activeTab();
+    if (t) {
+      t.stick = false;
+      t._pinTurn = false;
+      releasePin(t);
+      t._userScrollAt = performance.now();
+    }
+    const trRect = transcript.getBoundingClientRect();
+    const rangeRect = match.range.getBoundingClientRect();
+    const rect = rangeRect.height > 0 && (rangeRect.top || rangeRect.left) ? rangeRect : parent.getBoundingClientRect();
+    const top = transcript.scrollTop + (rect.top - trRect.top) - Math.max(48, transcript.clientHeight * 0.35);
+    const max = Math.max(0, transcript.scrollHeight - transcript.clientHeight);
+    transcript.scrollTop = Math.max(0, Math.min(max, top));
+    if (t) t.scrollTop = transcript.scrollTop;
+    updateJump();
+    scheduleOutlineActive();
+  }
+
+  function chatFindRefresh({ scroll = true, keepIndex = true } = {}) {
+    if (!chatFind.open) return;
+    if (!activeTab()) { closeChatFind(false); return; }
+    const previous = chatFind.index;
+    chatFind.matches = chatFindRanges(chatFind.query);
+    chatFind.index = chatFind.matches.length
+      ? Math.min(chatFind.matches.length - 1, Math.max(0, keepIndex ? previous : 0))
+      : 0;
+    chatFindPaint();
+    if (scroll && chatFind.matches.length) chatFindReveal(chatFind.index);
+  }
+
+  function chatFindStep(delta) {
+    if (!chatFind.matches.length) return;
+    const count = chatFind.matches.length;
+    const next = (chatFind.index + delta + count) % count;
+    chatFindReveal(next);
+  }
+
+  function scheduleChatFindRefresh() {
+    if (!chatFind.open) return;
+    clearTimeout(chatFind.refreshTimer);
+    chatFind.refreshTimer = setTimeout(() => {
+      chatFind.refreshTimer = 0;
+      chatFindRefresh({ scroll: false, keepIndex: true });
+    }, 110);
+  }
+
+  function chatFindRevealAllHistory(t) {
+    if (!t || !(t.msgStart > 0)) return;
+    const trRect = transcript.getBoundingClientRect();
+    let anchor = null;
+    let anchorTop = 0;
+    for (const el of transcript.querySelectorAll('.msg')) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > trRect.top + 1) {
+        anchor = el._msg || null;
+        anchorTop = rect.top - trRect.top;
+        break;
+      }
+    }
+    t.stick = false;
+    t._pinTurn = false;
+    releasePin(t);
+    t.msgStart = 0;
+    renderTranscript();
+    if (anchor && anchor._el) {
+      const nextTop = anchor._el.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+      transcript.scrollTop = Math.max(0, transcript.scrollTop + (nextTop - anchorTop));
+    }
+    t.scrollTop = transcript.scrollTop;
+    updateJump();
+    scheduleOutlineActive();
+  }
+
+  function closeChatFind(restoreFocus = true) {
+    if (!chatFind.el) return;
+    clearTimeout(chatFind.refreshTimer);
+    chatFind.refreshTimer = 0;
+    if (chatFind.observer) chatFind.observer.disconnect();
+    chatFind.el.classList.add('hidden');
+    const wasOpen = chatFind.open;
+    chatFind.open = false;
+    chatFind.tabId = null;
+    chatFind.matches = [];
+    chatFind.index = 0;
+    if (typeof CSS !== 'undefined' && CSS.highlights) {
+      CSS.highlights.delete('omp-chat-find');
+      CSS.highlights.delete('omp-chat-find-active');
+    }
+    chatFind.count.textContent = '';
+    chatFind.prev.disabled = true;
+    chatFind.next.disabled = true;
+    const previous = chatFind.lastFocus;
+    chatFind.lastFocus = null;
+    if (restoreFocus && wasOpen) {
+      if (previous && previous.isConnected && previous !== document.body && !previous.closest('.hidden')) {
+        try { previous.focus({ preventScroll: true }); } catch {}
+      } else {
+        try { transcript.focus({ preventScroll: true }); } catch {}
+      }
+    }
+  }
+
+  function openChatFind() {
+    if (!chatFind.el) return;
+    const t = activeTab();
+    if (!t || S.modal || S.settingsOpen) return;
+    if (chatFind.open) {
+      chatFind.input.focus();
+      chatFind.input.select();
+      return;
+    }
+    closeOutlineOverlays(true);
+    chatFind.lastFocus = document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
+    chatFind.tabId = t.id;
+    chatFindRevealAllHistory(t);
+    chatFind.open = true;
+    chatFind.el.classList.remove('hidden');
+    chatFind.input.value = chatFind.query;
+    if (!chatFind.observer) {
+      chatFind.observer = new MutationObserver(() => {
+        if (chatFind.open) scheduleChatFindRefresh();
+      });
+    }
+    chatFind.observer.observe(transcript, { subtree: true, childList: true, characterData: true });
+    chatFindRefresh({ scroll: true, keepIndex: true });
+    requestAnimationFrame(() => {
+      if (!chatFind.open) return;
+      chatFind.input.focus();
+      chatFind.input.select();
+    });
+  }
+
+  chatFind.input?.addEventListener('input', () => {
+    chatFind.query = chatFind.input.value;
+    chatFindRefresh({ scroll: true, keepIndex: false });
+  });
+  chatFind.input?.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      chatFindStep(event.shiftKey ? -1 : 1);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeChatFind();
+    }
+  });
+  chatFind.prev?.addEventListener('click', () => chatFindStep(-1));
+  chatFind.next?.addEventListener('click', () => chatFindStep(1));
+  chatFind.close?.addEventListener('click', () => closeChatFind());
+  document.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      if (S.modal || S.settingsOpen || S.menu || S.popover || cmdEl) return;
+      const lightbox = $('lightbox');
+      if (lightbox && !lightbox.classList.contains('hidden')) return;
+      if (!activeTab()) return;
+      event.preventDefault();
+      openChatFind();
+      return;
+    }
+    if (event.key !== 'Escape' || !chatFind.open) return;
+    if (S.modal || S.settingsOpen || S.menu || S.popover || cmdEl) return;
+    const lightbox = $('lightbox');
+    if (lightbox && !lightbox.classList.contains('hidden')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeChatFind();
+  }, true);
+
   function openMobileRail() {
     app.classList.remove('rail-hidden');
     app.classList.add('mobile-rail-open');
@@ -8867,6 +9436,10 @@
     if (b) setSideTab(b.dataset.side);
   });
   $('filesRefresh').addEventListener('click', () => requestPanel('files'));
+  $('fileSearch').addEventListener('input', (e) => {
+    fileFilter = e.target.value;
+    if (S.files && Array.isArray(S.files.list)) renderFileList(S.files.list);
+  });
   $('fileReveal').addEventListener('click', () => {
     const file = S.files && S.files.selected;
     if (file) requestPanel('reveal', file);

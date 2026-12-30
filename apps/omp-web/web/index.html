@@ -82,6 +82,15 @@
           </div>
         </div>
       </div>
+      <div class="chat-find hidden" id="chatFind" role="search" aria-label="Find in chat" data-i18n-aria="Find in chat">
+        <div class="chat-find-field">
+          <input class="chat-find-input" id="chatFindInput" type="text" placeholder="Find in chat…" data-i18n-placeholder="Find in chat…" aria-label="Find in chat" data-i18n-aria="Find in chat" enterkeyhint="search" autocomplete="off" spellcheck="false">
+          <span class="chat-find-count" id="chatFindCount" role="status" aria-live="polite"></span>
+        </div>
+        <button class="chat-find-btn" id="chatFindPrev" type="button" title="Previous match (Shift+Enter)" data-i18n-title="Previous match (Shift+Enter)" aria-label="Previous match" data-i18n-aria="Previous match" data-icon="arrow-up" disabled></button>
+        <button class="chat-find-btn" id="chatFindNext" type="button" title="Next match (Enter)" data-i18n-title="Next match (Enter)" aria-label="Next match" data-i18n-aria="Next match" data-icon="arrow-down" disabled></button>
+        <button class="chat-find-btn chat-find-close" id="chatFindClose" type="button" title="Close find (Esc)" data-i18n-title="Close find (Esc)" aria-label="Close find" data-i18n-aria="Close find" data-icon="x"></button>
+      </div>
     </div>
 
     <div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">
@@ -193,6 +202,7 @@
       </div>
     <div class="side-body hidden" id="sideFiles" role="tabpanel">
       <div class="side-head"><span data-i18n="Files">Files</span><button class="icon-btn" id="filesRefresh" data-icon="refresh" title="Refresh files" data-i18n-title="Refresh files"></button></div>
+      <input class="side-search" id="fileSearch" type="text" placeholder="Filter files…" data-i18n-placeholder="Filter files…" aria-label="Filter files" data-i18n-aria="Filter files" autocomplete="off" spellcheck="false">
       <div class="files" id="fileList"><span class="muted" data-i18n="No files.">No files.</span></div>
       <div class="file-bar hidden" id="fileBar">
         <span class="file-name" id="fileName"></span>

@@ -1620,3 +1620,77 @@ body { font-size: calc(14px * var(--font-scale)); }
 @media (max-width: 520px) {
   .settings-back span.settings-back-label { display: none; }
 }
+
+/* ── chat find (Paseo pane find) ───────────────────────────────── */
+.transcript-wrap .chat-find {
+  position: absolute; top: 8px; right: 12px; z-index: 9;
+  width: 340px; max-width: calc(100% - 24px);
+  display: flex; align-items: center; gap: 4px; padding: 5px;
+  background: var(--elev); border: 1px solid var(--border-strong); border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .38);
+}
+.chat-find-field {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  height: 28px; padding: 0 8px; background: var(--bg2);
+  border: 1px solid transparent; border-radius: 8px;
+}
+.chat-find-field:focus-within { border-color: var(--accent); }
+.chat-find-input {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none;
+  background: transparent; color: var(--text); font-size: calc(12px * var(--font-scale));
+}
+.chat-find-input::placeholder { color: var(--dim); }
+.chat-find-count {
+  flex: 0 0 auto; color: var(--dim); font-family: var(--mono);
+  font-size: calc(10.5px * var(--font-scale)); white-space: nowrap;
+}
+.chat-find-count:empty { display: none; }
+.chat-find-btn {
+  width: 28px; height: 28px; flex: 0 0 28px; display: grid; place-items: center;
+  border: 0; border-radius: 7px; background: transparent; color: var(--dim);
+  font-size: calc(15px * var(--font-scale));
+}
+.chat-find-btn:hover:not(:disabled) { background: var(--selected); color: var(--text); }
+.chat-find-btn:disabled { opacity: .35; cursor: default; }
+.chat-find-close:hover { color: var(--text); }
+[data-theme="light"] .chat-find { box-shadow: 0 14px 34px rgba(16, 24, 40, .16); }
+@media (pointer: coarse) {
+  .chat-find-btn { width: 36px; height: 36px; flex-basis: 36px; }
+  .chat-find-field { height: 36px; }
+}
+@media (max-width: 640px) {
+  .transcript-wrap .chat-find { left: 12px; right: 12px; width: auto; max-width: none; }
+}
+::highlight(omp-chat-find) { background-color: #f4c95d; color: #1b1400; }
+::highlight(omp-chat-find-active) { background-color: #ff9a4d; color: #1b0c00; }
+.md a.file-link, .md code.file-ref, .path-chip.file-ref { cursor: pointer; }
+.md a.file-link, .md code.file-ref, .path-chip.file-ref {
+  color: var(--info); text-decoration: underline dotted; text-underline-offset: 2px;
+}
+.md a.file-link:hover, .md code.file-ref:hover, .path-chip.file-ref:hover { text-decoration: underline solid; }
+
+/* ── files explorer: filter + folder tree (Paseo explorer sidebar) ── */
+.side-search {
+  width: 100%; height: 28px; margin: 0 0 8px; padding: 0 8px;
+  background: var(--bg2); border: 1px solid var(--border-muted); border-radius: 7px;
+  color: var(--text); font-size: calc(11px * var(--font-scale)); outline: none;
+}
+.side-search::placeholder { color: var(--dim); }
+.side-search:focus { border-color: var(--accent); }
+.files { display: flex; flex-direction: column; gap: 1px; }
+.file-dir { margin: 0; }
+.file-dir > summary {
+  list-style: none; display: flex; align-items: center; gap: 4px;
+  padding: 3px 6px; border-radius: 5px; cursor: pointer; color: var(--text2);
+  font-size: calc(11.5px * var(--font-scale)); user-select: none;
+}
+.file-dir > summary::-webkit-details-marker { display: none; }
+.file-dir > summary:hover { background: rgba(255, 255, 255, .04); }
+.file-dir-chevron { flex: 0 0 auto; font-size: calc(11px * var(--font-scale)); color: var(--dim); transition: transform .12s ease; }
+.file-dir[open] > summary .file-dir-chevron { transform: rotate(90deg); }
+.file-dir-icon { flex: 0 0 auto; font-size: calc(12px * var(--font-scale)); color: var(--dim); }
+.file-dir-children { display: flex; flex-direction: column; gap: 1px; margin-left: 8px; padding-left: 6px; border-left: 1px solid var(--border-muted); }
+.file-entry { display: flex; align-items: center; gap: 5px; text-align: left; }
+.file-entry-icon { flex: 0 0 auto; font-size: calc(11px * var(--font-scale)); color: var(--dim); }
+.file-entry-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-empty { padding: 4px 2px; color: var(--dim); font-size: calc(11px * var(--font-scale)); }

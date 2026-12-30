@@ -3358,6 +3358,217 @@ const check = (name, ok, detail) => {
     check('no page errors in the outline touch pass', touchErrors.length === 0, touchErrors.join('; '));
     await touchCtx.close();
 
+    // Paseo parity pass: in-chat find (PaneFind), assistant file links, Files
+    // explorer tree/filter + command-center file search, and full composer recall.
+    const findDir = path.join(PROJECT_DIR, 'findtest');
+    fs.mkdirSync(findDir, { recursive: true });
+    fs.writeFileSync(path.join(findDir, 'note.txt'), 'first line\nsecond line\nthird line\n');
+    const writeFindFixture = (name, rows, baseMs) => {
+      const lines = [{
+        type: 'session', version: 3, id: `find-${name}`,
+        timestamp: new Date(baseMs).toISOString(), cwd: PROJECT_DIR,
+      }];
+      rows.forEach((r, i) => {
+        lines.push({
+          type: 'message', timestamp: new Date(baseMs + i * 3000).toISOString(), message: r,
+        });
+      });
+      const file = path.join(SESSION_DIR, `${new Date(baseMs).toISOString().replace(/[:.]/g, '-')}_find-${name}.jsonl`);
+      fs.mkdirSync(SESSION_DIR, { recursive: true });
+      fs.writeFileSync(file, lines.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    };
+    const findBase = Date.now() - 200000;
+    writeFindFixture('chat', [
+      { role: 'user', content: [{ type: 'text', text: 'FIND prompt alpha one' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Alpha reply with [open note](findtest/note.txt:2) and `a.txt:2` plus prose path findtest/note.txt.' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Second FIND prompt beta two' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Beta reply alpha tail.' }] },
+      { role: 'user', content: [{ type: 'text', text: 'Third FIND prompt gamma three' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Gamma reply gamma.' }] },
+    ], findBase);
+    const bigFindRows = [];
+    for (let i = 1; i <= 130; i += 1) {
+      bigFindRows.push({ role: 'user', content: [{ type: 'text', text: i === 1 ? 'FIND needle early token' : `FIND big prompt ${i}` }] });
+      bigFindRows.push({ role: 'assistant', content: [{ type: 'text', text: `FIND big reply ${i}` }] });
+    }
+    writeFindFixture('big', bigFindRows, findBase + 100000);
+
+    const findCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const findPage = await findCtx.newPage();
+    const findErrors = [];
+    findPage.on('pageerror', (e) => findErrors.push(e.message));
+    findPage.on('console', (m) => { if (m.type() === 'error') findErrors.push(`console: ${m.text()}`); });
+    await findPage.goto(url);
+    await findPage.waitForSelector('.session', { timeout: 15000 });
+    const openFindSession = async (prefix, initialUsers, checkLabel = true) => {
+      const row = findPage.locator('.session', { hasText: prefix }).first();
+      await row.waitFor({ state: 'visible', timeout: 10000 });
+      await row.locator('.session-main').click();
+      await findPage.waitForFunction(({ n, label }) => {
+        const msgs = [...document.querySelectorAll('.msg.user')];
+        return msgs.length >= n && (!label || msgs.some((m) => m.textContent.includes(label)));
+      }, { n: initialUsers, label: checkLabel ? prefix : null }, { timeout: 15000 });
+      await findPage.waitForTimeout(800);
+    };
+
+    await openFindSession('FIND prompt alpha one', 3);
+    await findPage.fill('#input', '');
+    await findPage.focus('#input');
+    await findPage.keyboard.press('ArrowUp');
+    const findUp1 = await findPage.inputValue('#input');
+    await findPage.keyboard.press('ArrowUp');
+    const findUp2 = await findPage.inputValue('#input');
+    await findPage.keyboard.press('ArrowDown');
+    const findDown1 = await findPage.inputValue('#input');
+    await findPage.keyboard.press('ArrowDown');
+    const findDown0 = await findPage.inputValue('#input');
+    check('composer recall walks prompts up and down like Paseo',
+      findUp1 === 'Third FIND prompt gamma three' && findUp2 === 'Second FIND prompt beta two'
+        && findDown1 === 'Third FIND prompt gamma three' && findDown0 === '',
+      JSON.stringify({ findUp1, findUp2, findDown1, findDown0 }));
+
+    await findPage.keyboard.press('Control+f');
+    await findPage.waitForTimeout(250);
+    const findOpened = await findPage.evaluate(() => ({
+      visible: !document.getElementById('chatFind').classList.contains('hidden'),
+      focused: document.activeElement === document.getElementById('chatFindInput'),
+      label: document.getElementById('chatFind').getAttribute('aria-label'),
+    }));
+    check('Ctrl+F opens in-chat find and focuses its field',
+      findOpened.visible && findOpened.focused && /Find in chat|Tìm trong chat/.test(findOpened.label), JSON.stringify(findOpened));
+    await findPage.fill('#chatFindInput', 'alpha');
+    await findPage.waitForTimeout(250);
+    const findMatched = await findPage.evaluate(() => ({
+      count: document.getElementById('chatFindCount').textContent,
+      all: CSS.highlights && CSS.highlights.get('omp-chat-find') ? CSS.highlights.get('omp-chat-find').size : 0,
+      active: CSS.highlights && CSS.highlights.get('omp-chat-find-active') ? CSS.highlights.get('omp-chat-find-active').size : 0,
+      prevDisabled: document.getElementById('chatFindPrev').disabled,
+      nextDisabled: document.getElementById('chatFindNext').disabled,
+    }));
+    check('find counts matches and paints CSS highlights',
+      /1\/3|1 of 3/.test(findMatched.count) && findMatched.all === 3 && findMatched.active === 1
+        && !findMatched.prevDisabled && !findMatched.nextDisabled,
+      JSON.stringify(findMatched));
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForTimeout(150);
+    const findNext = await findPage.evaluate(() => document.getElementById('chatFindCount').textContent);
+    await findPage.keyboard.press('Shift+Enter');
+    await findPage.waitForTimeout(150);
+    const findPrev = await findPage.evaluate(() => document.getElementById('chatFindCount').textContent);
+    check('Enter and Shift+Enter cycle matches',
+      /2\/3|2 of 3/.test(findNext) && /1\/3|1 of 3/.test(findPrev), JSON.stringify({ findNext, findPrev }));
+    await findPage.fill('#chatFindInput', 'zzzz-no-match');
+    await findPage.waitForTimeout(150);
+    const findNone = await findPage.evaluate(() => ({
+      count: document.getElementById('chatFindCount').textContent,
+      nextDisabled: document.getElementById('chatFindNext').disabled,
+      all: CSS.highlights && CSS.highlights.get('omp-chat-find') ? CSS.highlights.get('omp-chat-find').size : 0,
+    }));
+    check('no-match state disables navigation and clears highlights',
+      /Không có kết quả|No matches/.test(findNone.count) && findNone.nextDisabled && findNone.all === 0,
+      JSON.stringify(findNone));
+    await findPage.keyboard.press('Escape');
+    await findPage.waitForTimeout(150);
+    const findClosed = await findPage.evaluate(() => ({
+      hidden: document.getElementById('chatFind').classList.contains('hidden'),
+      all: CSS.highlights && CSS.highlights.get('omp-chat-find') ? CSS.highlights.get('omp-chat-find').size : 0,
+    }));
+    check('Escape closes find and clears highlights', findClosed.hidden && findClosed.all === 0, JSON.stringify(findClosed));
+
+    const findLinks = await findPage.evaluate(() => ({
+      md: [...document.querySelectorAll('.msg.assistant a.file-link')].map((a) => a.getAttribute('href')),
+      inline: [...document.querySelectorAll('.msg.assistant code.inline-chip.file-ref')].map((c) => c.textContent),
+    }));
+    check('assistant markdown and inline file paths become file refs',
+      findLinks.md.includes('findtest/note.txt:2') && findLinks.inline.includes('a.txt:2'), JSON.stringify(findLinks));
+    await findPage.locator('.msg.assistant a.file-link').first().click();
+    await findPage.waitForFunction(() => {
+      const view = document.getElementById('fileView');
+      return view && !view.classList.contains('hidden') && /first line/.test(view.textContent || '');
+    }, null, { timeout: 8000 });
+    const openNote = await findPage.evaluate(() => ({
+      side: !document.getElementById('sideFiles').classList.contains('hidden'),
+      name: document.getElementById('fileName').textContent,
+      text: document.getElementById('fileView').textContent,
+    }));
+    check('clicking an assistant file link opens the file in the Files panel',
+      openNote.side && openNote.name === 'findtest/note.txt' && /second line/.test(openNote.text),
+      JSON.stringify(openNote));
+    await findPage.locator('.msg.assistant code.inline-chip.file-ref').first().click({ modifiers: ['Alt'] });
+    await findPage.waitForFunction(() => /one|two/.test(document.getElementById('fileView').textContent || ''),
+      null, { timeout: 8000 });
+    const openInline = await findPage.evaluate(() => document.getElementById('fileName').textContent);
+    check('Alt-click inline file ref opens the file', openInline === 'a.txt', openInline);
+
+    const filesTree = await findPage.evaluate(() => ({
+      dirs: [...document.querySelectorAll('#fileList .file-dir summary .file-dir-label')].map((e) => e.textContent),
+      names: [...document.querySelectorAll('#fileList .file-entry .file-entry-label')].map((e) => e.textContent),
+    }));
+    check('Files panel renders the workspace as a folder tree',
+      filesTree.dirs.includes('findtest') && filesTree.names.includes('note.txt') && filesTree.names.includes('a.txt'),
+      JSON.stringify(filesTree));
+    await findPage.fill('#fileSearch', 'note');
+    await findPage.waitForTimeout(150);
+    const filesFiltered = await findPage.evaluate(() => ({
+      count: document.querySelectorAll('#fileList .file-entry').length,
+      names: [...document.querySelectorAll('#fileList .file-entry-label')].map((e) => e.textContent),
+    }));
+    check('Files filter narrows the tree', filesFiltered.count === 1 && filesFiltered.names[0] === 'note.txt', JSON.stringify(filesFiltered));
+    await findPage.fill('#fileSearch', '');
+
+    await findPage.keyboard.press('Control+k');
+    await findPage.waitForSelector('.cmd-input', { timeout: 3000 });
+    await findPage.fill('.cmd-input', 'note.txt');
+    await findPage.waitForTimeout(350);
+    const cmdFiles = await findPage.evaluate(() => [...document.querySelectorAll('.cmd-item')].map((b) => b.textContent));
+    check('command palette search includes workspace files',
+      cmdFiles.some((t) => t.includes('findtest/note.txt')), JSON.stringify(cmdFiles));
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForTimeout(600);
+    const cmdFileOpened = await findPage.evaluate(() => ({
+      overlay: !!document.querySelector('.cmd-overlay'),
+      side: !document.getElementById('sideFiles').classList.contains('hidden'),
+      name: document.getElementById('fileName').textContent,
+    }));
+    check('palette file result opens its file preview',
+      !cmdFileOpened.overlay && cmdFileOpened.side && cmdFileOpened.name === 'findtest/note.txt',
+      JSON.stringify(cmdFileOpened));
+
+    await openFindSession('FIND needle early token', 110, false);
+    const bigBefore = await findPage.evaluate(() => ({
+      users: document.querySelectorAll('.msg.user').length,
+      earlier: !!document.querySelector('.history-more'),
+    }));
+    await findPage.keyboard.press('Control+f');
+    await findPage.waitForFunction(() => document.querySelectorAll('.msg.user').length === 130, null, { timeout: 10000 });
+    await findPage.waitForTimeout(350);
+    const bigRevealed = await findPage.evaluate(() => ({
+      users: document.querySelectorAll('.msg.user').length,
+      earlier: !!document.querySelector('.history-more'),
+      focused: document.activeElement === document.getElementById('chatFindInput'),
+    }));
+    check('opening find materializes earlier history for a whole-chat search',
+      bigBefore.users === 110 && bigBefore.earlier && bigRevealed.users === 130 && !bigRevealed.earlier && bigRevealed.focused,
+      JSON.stringify({ bigBefore, bigRevealed }));
+    await findPage.fill('#chatFindInput', 'needle early token');
+    await findPage.waitForTimeout(350);
+    const bigHit = await findPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const visible = [...document.querySelectorAll('.msg.user')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        const wr = tr.getBoundingClientRect();
+        return r.top >= wr.top - 24 && r.top <= wr.top + 180;
+      }).map((el) => el.textContent.trim());
+      return { count: document.getElementById('chatFindCount').textContent, visible, scroll: tr.scrollTop };
+    });
+    check('find reveals a match from earlier history',
+      /1\/1|1 of 1/.test(bigHit.count) && bigHit.visible.some((t) => t.includes('needle early token')) && bigHit.scroll < 120,
+      JSON.stringify(bigHit));
+    await findPage.keyboard.press('Escape');
+    check('no page errors in the Paseo parity pass', findErrors.length === 0, findErrors.join('; '));
+    await findCtx.close();
+    fs.rmSync(findDir, { recursive: true, force: true });
+
   } finally {
     fs.rmSync(path.join(SESSION_DIR, '.no-session-file'), { force: true });
     fs.rmSync(LOCAL_IMG, { force: true });

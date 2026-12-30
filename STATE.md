@@ -4,6 +4,47 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-30.
 
+## Audit Paseo + parity đợt 2 (2026-12-30, v0.8.26)
+
+- **Audit Paseo:** đọc source `packages/app/src` (screens, composer, command-center,
+  chat-rail, agent-stream, assistant-file-links, rewind, usage, explorer), docs
+  (`design.md`, `chat-timeline.md`, `keyboard-shortcuts.md`, `product.md`),
+  ảnh readme, REA `inspect_electron_fuses` + `inspect_desktop_application`.
+  omp-web đã có sẵn phần lớn pattern Paseo: rail session/pin/archive/search,
+  composer queue/steer, slash palette, `@` file mentions, command palette
+  (`Cmd/Ctrl+K`) với actions/chats, settings, shortcuts (`?`), goal/plan/tools,
+  activity cards gập theo turn, Files/Diffs/Tasks panel, markdown copy/table/code
+  chips, mobile rail. Bỏ qua (không hợp kiến trúc/engine): terminal/browser split
+  panes, forge/PR review, relay/multi-host, native mobile, background schedules,
+  voice overlay, plugin runtime.
+- **In-chat find (clone PaneFind):** `Ctrl/Cmd+F` mở thanh tìm nổi 340px góc
+  phải transcript, focus input, đếm `Kết quả x/N`, highlight toàn bộ match
+  bằng CSS Custom Highlight API (`omp-chat-find` vàng, active cam), Enter /
+  Shift+Enter và nút ↑/↓ xoay vòng, Escape/nút X đóng và trả focus; tự mở toàn
+  bộ history đang ẩn (giữ anchor) để tìm khắp chat, tự bung user/goal message
+  đang gập khi nhảy tới match; refresh debounced khi transcript stream/render;
+  thêm action `Find in chat` vào Command palette, bảng shortcut và i18n VI.
+- **Assistant file links + Files explorer:** link markdown local (`src/app.js:42`,
+  `#L42`) mở file trong Files panel và cuộn tới dòng; inline code / path chip
+  dạng file có underline chấm xanh, click vẫn copy như cũ, Alt-click mở file;
+  Files panel thành cây thư mục gập được (chevron/folder icon), ô lọc file giữ
+  `.file-entry`/`data-path`; preview file cuộn tới dòng đích.
+- **Command palette tìm file:** mở palette tự nạp danh sách file của chat hiện
+  tại; gõ query khớp path hiện section `Files` (tối đa 12), Enter mở preview;
+  danh sách cập nhật khi panel `files` trả về sau.
+- **Composer recall kiểu Paseo:** ArrowUp khi composer trống nhớ prompt mới nhất;
+  Up/Down duyệt các prompt cũ/mới khi text chưa sửa và caret ở dòng đầu/cuối;
+  ArrowDown quá prompt mới nhất xoá input; gõ sửa là nhả history; nhớ tab hiện
+  tại để không lẫn prompt chat khác.
+- **UI audit:** ảnh desktop dark/light cho find + Files tree/filter + palette,
+  ảnh mobile 390px find trải kín 12px hai bên không overflow; `/tmp/omp-paseo-audit`
+  (không commit). CSS `::highlight` cho màu vàng/cam đọc rõ cả hai theme.
+- **Kiểm tra:** unit pass, cargo 38 test pass, live pass, install-update pass,
+  todo-progress pass, spirit-check pass; e2e bổ sung fixture chat 3 turn + 130
+  turn kiểm tra recall, Ctrl+F count/highlight/nav/escape, file link markdown +
+  Alt-click inline, Files tree/filter, palette file search, tự nạp 130 user và
+  nhảy match đầu history, không lỗi console.
+
 ## Conversation outline kiểu Paseo (2026-12-30, v0.8.25)
 
 - **Feature:** dải vạch mỏng ở mép trái vùng chat, mỗi user prompt một tick
