@@ -4,6 +4,23 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
   Cập nhật: 2026-12-31.
 
+## CI release: gộp build macOS một job (2026-12-31, v0.8.29)
+
+- **Nguyên nhân fail GitHub:** run `release omp-web` cho `v0.8.28` (main
+  `52805070051`, tag `52805081773`) có 4/5 job build xong (windows/linux x64+arm64/
+  macOS x64) nhưng job `aarch64-apple-darwin` trên `macos-15-intel` bị cancel sau
+  ~15 phút với lỗi `The job was not acquired by Runner of type hosted even after
+  multiple attempts` — runner macOS chỉ phục vụ được một job tại thời điểm đó.
+  `concurrency` giữ hai run main/tag tuần tự không đủ vì bản thân một run có 2
+  job macOS tranh nhau.
+- **Sửa:** bỏ 2 mac entry khỏi matrix; thêm job duy nhất `build-macos`
+  (`runs-on: macos-15-intel`) build cả `aarch64-apple-darwin` +
+  `x86_64-apple-darwin`, upload 2 artifact `omp-web-darwin-arm64` và
+  `omp-web-darwin-x64`; `publish-main`/`publish-tag` `needs: [build, build-macos]`.
+  Giữ `concurrency: release-omp-web` để main/tag không chạy song song.
+- **Kiểm tra:** YAML parse pass; run v0.8.29 (main + tag) dùng workflow này; xác
+  nhận 2 release + `cross-platform smoke` xanh và đủ 5 asset.
+
 ## Audit UI/UX toàn bộ + sửa cân đối mobile/desktop (2026-12-31, v0.8.28)
 
 - **Nguồn rà & ảnh audit:** chụp 40 frame trong `/tmp/omp-ui-audit-2026-12-31/`

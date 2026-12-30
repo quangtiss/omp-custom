@@ -21,18 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Build both macOS targets on the Intel runner: Apple clang cross-compiles
-          # arm64 from the SDK, while arm64 runner capacity can queue indefinitely.
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            asset: omp-web-darwin-arm64
-            linker: ""
-            rustflags: ""
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: omp-web-darwin-x64
-            linker: ""
-            rustflags: ""
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             asset: omp-web-linux-x64
@@ -169,9 +157,43 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
+  # Build both macOS targets in one job so it needs a single macos-15-intel
+  # runner. Two matrix jobs can starve when only one runner is available and
+  # GitHub cancels the queued job after 15 minutes.
+  build-macos:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build macOS binaries
+        shell: bash
+        run: |
+          set -eu
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cd apps/omp-web
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$TARGET"
+          done
+      - name: Package macOS binaries
+        shell: bash
+        run: |
+          set -eu
+          cp apps/omp-web/target/aarch64-apple-darwin/release/omp-web omp-web-darwin-arm64
+          cp apps/omp-web/target/x86_64-apple-darwin/release/omp-web omp-web-darwin-x64
+          ls -lh omp-web-darwin-*
+          file omp-web-darwin-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-web-darwin-arm64
+          path: omp-web-darwin-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omp-web-darwin-x64
+          path: omp-web-darwin-x64
+
   publish-main:
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -191,7 +213,7 @@ jobs:
 
   publish-tag:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
