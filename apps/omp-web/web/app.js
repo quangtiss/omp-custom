@@ -1116,7 +1116,10 @@
 
     follow(force) {
       if (this !== activeTab()) return;
-      if (force) { this.stick = true; this._pinTurn = false; }
+      if (force) {
+        this.stick = true;
+        releasePin(this);
+      }
       if (!this.stick || this._pinTurn) { updateJump(); return; }
       // Transcript follows the real bottom every frame. Easing here lags behind
       // growing tool/thinking rows and reads as the page jumping upward.
@@ -2322,7 +2325,7 @@
       const t = activeTab();
       if (!t) return;
       if (t._pinTurn) { pinTurn(t); return; }
-      if (!t.stick) return;
+      if (!t.stick) { updateJump(); return; }
       const max = transcript.scrollHeight - transcript.clientHeight;
       if (max > 0 && transcript.scrollTop < max - 1) {
         t._scrollGuardUntil = Math.max(t._scrollGuardUntil || 0, performance.now() + 100);
@@ -2330,8 +2333,12 @@
         transcript.scrollTop = max;
       }
       t.scrollTop = transcript.scrollTop;
+      updateJump();
     });
   });
+  // The viewport itself changes height when the composer grows or a soft
+  // keyboard appears; observing only the message stream left the bottom clipped.
+  if (transcriptRO) transcriptRO.observe(transcript);
 
   // Keep the newest prompt at the top with one viewport of room for the reply.
   // The spacer shrinks as the reply grows; once it is gone, normal follow takes over.
@@ -7702,7 +7709,21 @@
   }
 
   function userScrollActive(t) {
-    return !!t._userDragging || performance.now() - (t._userScrollAt || 0) < 250;
+    const now = performance.now();
+    return !!t._userDragging
+      || now - (t._userScrollAt || 0) < 250
+      || now < (t._touchMomentumUntil || 0);
+  }
+
+  // A wheel over a scrollable card body belongs to that card until the body
+  // reaches its edge; only then may the transcript change its follow intent.
+  function nestedScroller(target) {
+    for (let el = target; el && el !== transcript; el = el.parentElement) {
+      if (!(el instanceof HTMLElement) || el.scrollHeight <= el.clientHeight + 1) continue;
+      const mode = getComputedStyle(el).overflowY;
+      if (mode === 'auto' || mode === 'scroll') return el;
+    }
+    return null;
   }
 
   transcript.addEventListener('scroll', () => {
@@ -7729,7 +7750,6 @@
     if (transcript.scrollTop !== prev) releasePin(t);
     if (transcript.scrollTop < prev - 1) t.stick = false;
     else if (near) t.stick = true;
-    else if (transcript.scrollTop !== prev) t.stick = false;
     // Back at the bottom of the transcript: the live card resumes following too.
     if (near) {
       const body = t._activityBox?.querySelector('.ta-body');
@@ -7742,18 +7762,46 @@
   transcript.addEventListener('wheel', (e) => {
     const t = activeTab();
     if (!t) return;
+    const inner = nestedScroller(e.target);
+    if (inner) {
+      const maxInner = inner.scrollHeight - inner.clientHeight;
+      const gapInner = maxInner - inner.scrollTop;
+      // A live activity card keeps growing while it follows its newest row: a
+      // row appended between paint frames puts it ~50px from the bottom without
+      // the reader ever scrolling it. Treat that as the bottom so wheel-down
+      // advances the transcript instead of forever feeding the card.
+      const atInnerBottom = gapInner <= (inner.classList.contains('ta-body') && inner._follow !== false ? 120 : 1);
+      if (e.deltaY > 0 ? !atInnerBottom : e.deltaY < 0 && inner.scrollTop > 1) return;
+    }
+    const dy = e.deltaMode === 1 ? e.deltaY * 16
+      : e.deltaMode === 2 ? e.deltaY * transcript.clientHeight : e.deltaY;
     t._userInteracted = true;
     t._userScrollAt = performance.now();
     releasePin(t);
     t.programmaticScroll = false;
+    if (inner && dy > 0) {
+      // At the card's bottom while rows keep streaming in, a positive delta
+      // grows the card instead of advancing the transcript. Drive the transcript
+      // here so the reader can scroll to the newest answer without the Latest pill.
+      e.preventDefault();
+      const max = transcript.scrollHeight - transcript.clientHeight;
+      transcript.scrollTop = Math.min(max, transcript.scrollTop + dy);
+    }
     const near = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 90;
-    t.stick = near && e.deltaY > 0;
+    if (dy > 0) {
+      // Scrolling down must never turn follow off while a streaming turn is
+      // growing: that is what forced repeated Latest clicks.
+      if (t.stick || near) t.stick = true;
+    } else if (dy < 0) {
+      t.stick = false;
+    }
     updateJump();
-  }, { passive: true });
+  }, { passive: false });
 
   transcript.addEventListener('pointerdown', (e) => {
     const t = activeTab();
     if (!t) return;
+    if (e.pointerType && e.pointerType !== 'mouse') return;
     t._userInteracted = true;
     const rect = transcript.getBoundingClientRect();
     if (e.target === transcript && e.clientX >= rect.right - 24) {
@@ -7764,20 +7812,29 @@
     }
   }, { passive: true });
 
-  transcript.addEventListener('touchstart', () => {
+  transcript.addEventListener('touchstart', (e) => {
     const t = activeTab();
-    if (t) {
-      t._userInteracted = true;
-      t._userScrollAt = performance.now();
-      releasePin(t);
-      t.programmaticScroll = false;
-      t.stick = false;
-    }
+    if (!t) return;
+    t._userInteracted = true;
+    t._touchMomentumUntil = 0;
+    t._userScrollAt = performance.now();
+    // Touching inside a scrollable card body is scrolling that card first; if the
+    // gesture chains to the transcript, the scroll listener updates follow intent.
+    if (nestedScroller(e.target)) return;
+    releasePin(t);
+    t.programmaticScroll = false;
+    // Do not drop follow on touch-down: a swipe toward the bottom should keep
+    // following; an upward scroll event flips stick=false by direction.
   }, { passive: true });
 
   transcript.addEventListener('touchmove', () => {
     const t = activeTab();
-    if (t) t._userScrollAt = performance.now();
+    if (t) {
+      t._userScrollAt = performance.now();
+      // Keep inertial scroll events counted after the finger lifts so reaching
+      // the bottom on momentum re-enables follow.
+      t._touchMomentumUntil = performance.now() + 1200;
+    }
   }, { passive: true });
 
   window.addEventListener('pointerup', () => {

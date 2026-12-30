@@ -427,9 +427,9 @@ kbd { font-family: var(--mono); font-size: calc(10px * var(--font-scale)); color
   border-left: 1px solid var(--border-muted);
   max-height: min(52vh, 440px); overflow-y: auto; overflow-anchor: none;
   scrollbar-gutter: stable;
-  /* The card is its own scroll surface: reaching its end must not hand the
-     gesture to the transcript, which read as the page jumping away. */
-  overscroll-behavior: contain;
+  /* Let a wheel/touch that reaches the card's edge continue scrolling the
+     transcript; containing the gesture here stranded readers above the bottom. */
+  overscroll-behavior: auto;
   scrollbar-width: thin;
 }
 .turn-activity .ta-body::-webkit-scrollbar { width: 8px; }

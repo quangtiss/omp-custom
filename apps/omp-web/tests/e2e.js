@@ -326,8 +326,60 @@ const check = (name, ok, detail) => {
     // While a turn runs, the newest row must stay visible inside the card, and the
     // reader's own scroll must be respected (no yanking back to the bottom).
     await page.fill('#input', 'long many tools please');
+    const longStarted = Date.now();
     await page.click('#send');
-    await page.waitForTimeout(5200);
+    await page.waitForTimeout(1700);
+
+    // A wheel-down over the open live card must carry the transcript to the
+    // bottom instead of consuming the gesture into the streaming card body.
+    const sc = await page.evaluate(() => {
+      const tr = document.getElementById('transcript').getBoundingClientRect();
+      return { x: tr.left + 8, y: tr.top + tr.height / 2 };
+    });
+    await page.mouse.move(sc.x, sc.y);
+    await page.mouse.wheel(0, -110);
+    await page.waitForTimeout(150);
+    const scrolledUp = await page.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const jump = document.getElementById('jump');
+      const trr = tr.getBoundingClientRect();
+      // A manually opened card from an earlier turn may still be open; target the
+      // live card of the streaming turn that is visible inside the viewport.
+      const liveBox = [...document.querySelectorAll('.turn-activity .turn-status.live')]
+        .map((s) => s.closest('.turn-activity')).filter(Boolean).pop();
+      const body = liveBox && liveBox.open ? liveBox.querySelector('.ta-body') : null;
+      if (!body || body.clientHeight <= 40) return { done: false };
+      const br = body.getBoundingClientRect();
+      const top = Math.max(br.top, trr.top + 10);
+      const bottom = Math.min(br.bottom, trr.bottom - 10);
+      return {
+        gap: Math.round(tr.scrollHeight - tr.scrollTop - tr.clientHeight),
+        jumpShown: !jump.classList.contains('hidden'),
+        // Stay left of the centered floating Latest pill; a wheel over the pill
+        // itself belongs to the button, not the transcript.
+        x: br.left + Math.min(br.width * 0.25, 180),
+        y: bottom - top >= 30 ? (top + bottom) / 2 : null,
+      };
+    });
+    if (scrolledUp.y != null) {
+      await page.mouse.move(scrolledUp.x, scrolledUp.y);
+      await page.mouse.wheel(0, 900);
+      await page.waitForTimeout(220);
+    }
+    const afterCardDown = await page.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const jump = document.getElementById('jump');
+      return {
+        gap: Math.round(tr.scrollHeight - tr.scrollTop - tr.clientHeight),
+        jumpHidden: jump.classList.contains('hidden'),
+      };
+    });
+    check('wheel-down over the live activity card scrolls the transcript to the bottom',
+      scrolledUp.y != null && scrolledUp.gap > 90 && scrolledUp.jumpShown
+        && afterCardDown.gap <= 2 && afterCardDown.jumpHidden,
+      JSON.stringify({ scrolledUp, afterCardDown }));
+
+    await page.waitForTimeout(Math.max(100, 5200 - (Date.now() - longStarted)));
     const follow = await page.evaluate(() => {
       const card = [...document.querySelectorAll('.turn-activity')].filter((c) => c.open).pop();
       const body = card && card.querySelector('.ta-body');
@@ -393,6 +445,33 @@ const check = (name, ok, detail) => {
       () => !document.getElementById('composer').classList.contains('busy'),
       { timeout: 40000 },
     ).catch(() => {});
+    await page.waitForTimeout(250);
+    // The composer grows as a draft wraps; the transcript viewport shrinks and
+    // must stay at the newest row without waiting for the Latest pill.
+    await page.evaluate(() => {
+      const jump = document.getElementById('jump');
+      if (!jump.classList.contains('hidden')) jump.click();
+    });
+    await page.waitForTimeout(150);
+    const growBefore = await page.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      return { gap: Math.round(tr.scrollHeight - tr.scrollTop - tr.clientHeight) };
+    });
+    await page.fill('#input', Array.from({ length: 10 }, (_, i) => `draft line ${i}`).join('\n'));
+    await page.waitForTimeout(300);
+    const growAfter = await page.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      return {
+        gap: Math.round(tr.scrollHeight - tr.scrollTop - tr.clientHeight),
+        jumpHidden: document.getElementById('jump').classList.contains('hidden'),
+        composerH: Math.round(document.querySelector('.composer').getBoundingClientRect().height),
+      };
+    });
+    check('growing the composer keeps the transcript pinned to the bottom',
+      growBefore.gap <= 2 && growAfter.gap <= 2 && growAfter.jumpHidden && growAfter.composerH >= 80,
+      JSON.stringify({ growBefore, growAfter }));
+    await page.fill('#input', '');
+    await page.waitForTimeout(200);
     await page.fill('#input', 'long many tools please');
     await page.click('#send');
     await page.waitForTimeout(2200);

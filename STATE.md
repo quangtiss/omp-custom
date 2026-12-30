@@ -4,6 +4,27 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-30.
 
+## Scroll xuống cuối không kẹt, nút Latest đáng tin (2026-12-30, v0.8.24)
+
+- **Case:** chat dài đang stream, cuộn xuống bằng wheel/touch đôi khi không tới
+  đáy; phải bấm Latest liên tục. Tái hiện bằng Playwright: (1) wheel-down làm
+  `t.stick=false` nếu chưa trong 90px cuối, nên nội dung mới kéo xuống liên tục
+  mất follow; (2) `.turn-activity .ta-body` có `overscroll-behavior: contain` và
+  tự append row, wheel rơi hết vào card khiến transcript đứng yên; (3) ResizeObserver
+  chỉ theo stream, không theo `.transcript` nên composer/textarea cao lên cắt mất
+  đáy; (4) `follow(true)` (Latest/End) không gỡ `turnSpacer` khi `_pinTurn` còn.
+- **Fix:** wheel-down không bao giờ tắt stick, chỉ giữ/bật stick khi near; scroll
+  handler bỏ nhánh tắt stick khi scroll xuống; wheel/touch bên trong nested scroller
+  giữ nguyên cho tới biên, tới đáy card streaming thì `preventDefault` điều khiển
+  transcript (dung sai 120px cho `.ta-body` đang follow) và đổi `.ta-body`
+  `overscroll-behavior: auto`; touchstart không drop stick, thêm cửa sổ inertia
+  1200ms, pointerdown drag scrollbar chỉ mouse; `transcriptRO` observe cả
+  `.transcript` + gọi updateJump; `follow(force)` gọi `releasePin` xoá spacer.
+- **Test:** E2E thêm wheel-down trên live activity card đang stream phải về đáy
+  (jump ẩn), composer cao 10 dòng phải giữ đáy; Rust 38, unit/live/spirit/
+  install-update/todo-progress giữ xanh; ảnh desktop/mobile audit
+  (`/tmp/omp-scroll-shots`, không commit).
+
 ## Goal sống qua F5, thẻ goal thu gọn + đứng sau plan (2026-12-30, v0.8.23)
 
 - **Reload goal không bị pause giả:** đọc source `omp` 19.8.16 thấy RPC
