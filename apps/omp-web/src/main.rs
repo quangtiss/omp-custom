@@ -169,6 +169,7 @@ async fn main() {
         .route("/purify.min.js", get(purify))
         .route("/format.js", get(format_js))
         .route("/commands.js", get(commands_js))
+        .route("/file-links.js", get(file_links_js))
         .route("/fonts/{name}", get(font))
         .route("/tool-image/{name}", get(tool_image))
         .route("/local-image", get(local_image))
@@ -268,6 +269,10 @@ async fn format_js() -> Response {
 
 async fn commands_js() -> Response {
     web_asset("application/javascript; charset=utf-8", include_str!("../web/commands.js"))
+}
+
+async fn file_links_js() -> Response {
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/file-links.js"))
 }
 
 async fn local_image(State(app): State<App>, Query(q): Query<LocalImageQuery>) -> Response {

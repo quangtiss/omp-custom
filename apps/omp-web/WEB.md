@@ -9,8 +9,8 @@ Ngắn gọn, chỉ ràng buộc. Mọi thứ khác đọc `README.md`.
 - Thêm một file asset = thêm 1 route trong `src/main.rs` + 1 `include_str!`
   (`web_asset` lo phần dev-mode đọc từ đĩa).
 - `web/app.js` là một IIFE, không import. Hàm thuần nào cần test phải nằm ở file
-  riêng export UMD (xem `web/stream-md.js`, `web/format.js`), không nhét test hook
-  vào `app.js`.
+  riêng export UMD (xem `web/stream-md.js`, `web/format.js`, `web/commands.js`,
+  `web/file-links.js`), không nhét test hook vào `app.js`.
 - Web không gọi model trực tiếp. Test UI dùng `tests/fake-omp.js` qua `OMP_BIN`.
 - Không animate layout: chỉ `transform`/`opacity`, tôn trọng `prefers-reduced-motion`.
 

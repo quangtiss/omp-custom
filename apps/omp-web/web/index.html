@@ -8,7 +8,11 @@
   // Set the theme before the stylesheet paints, or a light user sees a dark flash.
   try {
     var prefs = JSON.parse(localStorage.getItem('omp-web-prefs-v1') || '{}');
-    document.documentElement.dataset.theme = prefs.theme === 'light' ? 'light' : 'dark';
+    var theme = prefs.theme;
+    if (theme === 'system') {
+      theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
   } catch (e) { document.documentElement.dataset.theme = 'dark'; }
 </script>
 <title>omp</title>
@@ -83,13 +87,16 @@
         </div>
       </div>
       <div class="chat-find hidden" id="chatFind" role="search" aria-label="Find in chat" data-i18n-aria="Find in chat">
-        <div class="chat-find-field">
-          <input class="chat-find-input" id="chatFindInput" type="text" placeholder="Find in chat…" data-i18n-placeholder="Find in chat…" aria-label="Find in chat" data-i18n-aria="Find in chat" enterkeyhint="search" autocomplete="off" spellcheck="false">
-          <span class="chat-find-count" id="chatFindCount" role="status" aria-live="polite"></span>
+        <div class="chat-find-row">
+          <div class="chat-find-field">
+            <input class="chat-find-input" id="chatFindInput" type="text" placeholder="Find in chat…" data-i18n-placeholder="Find in chat…" aria-label="Find in chat" data-i18n-aria="Find in chat" enterkeyhint="search" autocomplete="off" spellcheck="false">
+            <span class="chat-find-count" id="chatFindCount" role="status" aria-live="polite"></span>
+          </div>
+          <button class="chat-find-btn" id="chatFindPrev" type="button" title="Previous match (Shift+Enter)" data-i18n-title="Previous match (Shift+Enter)" aria-label="Previous match" data-i18n-aria="Previous match" data-icon="arrow-up" disabled></button>
+          <button class="chat-find-btn" id="chatFindNext" type="button" title="Next match (Enter)" data-i18n-title="Next match (Enter)" aria-label="Next match" data-i18n-aria="Next match" data-icon="arrow-down" disabled></button>
+          <button class="chat-find-btn chat-find-close" id="chatFindClose" type="button" title="Close find (Esc)" data-i18n-title="Close find (Esc)" aria-label="Close find" data-i18n-aria="Close find" data-icon="x"></button>
         </div>
-        <button class="chat-find-btn" id="chatFindPrev" type="button" title="Previous match (Shift+Enter)" data-i18n-title="Previous match (Shift+Enter)" aria-label="Previous match" data-i18n-aria="Previous match" data-icon="arrow-up" disabled></button>
-        <button class="chat-find-btn" id="chatFindNext" type="button" title="Next match (Enter)" data-i18n-title="Next match (Enter)" aria-label="Next match" data-i18n-aria="Next match" data-icon="arrow-down" disabled></button>
-        <button class="chat-find-btn chat-find-close" id="chatFindClose" type="button" title="Close find (Esc)" data-i18n-title="Close find (Esc)" aria-label="Close find" data-i18n-aria="Close find" data-icon="x"></button>
+        <button class="chat-find-more hidden" id="chatFindMore" type="button"></button>
       </div>
     </div>
 
@@ -206,10 +213,13 @@
       <div class="files" id="fileList"><span class="muted" data-i18n="No files.">No files.</span></div>
       <div class="file-bar hidden" id="fileBar">
         <span class="file-name" id="fileName"></span>
+        <button class="chip hidden" id="filePreviewToggle" type="button" data-i18n="Preview">Preview</button>
+        <button class="chip" id="fileCopyPath" type="button" data-i18n="Copy path">Copy path</button>
         <button class="chip" id="fileReveal" type="button" data-i18n="Reveal in Finder">Reveal in Finder</button>
       </div>
       <img class="file-image hidden" id="fileImage" alt="">
       <pre class="file-view hidden" id="fileView"></pre>
+      <div class="file-md md hidden" id="fileMdPreview"></div>
     </div>
     <div class="side-body hidden" id="sideTasks" role="tabpanel">
       <div class="side-head"><span data-i18n="Tasks">Tasks</span><span id="taskCount" class="side-count"></span><button class="icon-btn" id="tasksRefresh" data-icon="refresh" title="Refresh tasks" data-i18n-title="Refresh tasks"></button></div>
@@ -243,6 +253,7 @@
 <script src="/i18n.js"></script>
 <script src="/format.js"></script>
 <script src="/commands.js"></script>
+<script src="/file-links.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

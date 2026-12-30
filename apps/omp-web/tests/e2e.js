@@ -3363,6 +3363,7 @@ const check = (name, ok, detail) => {
     const findDir = path.join(PROJECT_DIR, 'findtest');
     fs.mkdirSync(findDir, { recursive: true });
     fs.writeFileSync(path.join(findDir, 'note.txt'), 'first line\nsecond line\nthird line\n');
+    fs.writeFileSync(path.join(findDir, 'guide.md'), '# Guide\n\nSome **bold** text and [link](https://example.com).\n');
     const writeFindFixture = (name, rows, baseMs) => {
       const lines = [{
         type: 'session', version: 3, id: `find-${name}`,
@@ -3393,7 +3394,7 @@ const check = (name, ok, detail) => {
     }
     writeFindFixture('big', bigFindRows, findBase + 100000);
 
-    const findCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const findCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
     const findPage = await findCtx.newPage();
     const findErrors = [];
     findPage.on('pageerror', (e) => findErrors.push(e.message));
@@ -3514,6 +3515,41 @@ const check = (name, ok, detail) => {
       names: [...document.querySelectorAll('#fileList .file-entry-label')].map((e) => e.textContent),
     }));
     check('Files filter narrows the tree', filesFiltered.count === 1 && filesFiltered.names[0] === 'note.txt', JSON.stringify(filesFiltered));
+    await findPage.fill('#fileSearch', 'guide');
+    await findPage.waitForTimeout(150);
+    await findPage.evaluate(() => document.querySelector('#fileList .file-entry')?.click());
+    await findPage.waitForFunction(() => /Guide/.test(document.getElementById('fileView').textContent || '')
+      && !document.getElementById('filePreviewToggle').classList.contains('hidden'), null, { timeout: 8000 });
+    const markdownSource = await findPage.evaluate(() => ({
+      name: document.getElementById('fileName').textContent,
+      toggle: document.getElementById('filePreviewToggle').textContent,
+      view: document.getElementById('fileView').textContent,
+      previewHidden: document.getElementById('fileMdPreview').classList.contains('hidden'),
+    }));
+    check('Markdown files show a Preview toggle beside their source',
+      markdownSource.name === 'findtest/guide.md' && /Preview|Xem trước/.test(markdownSource.toggle)
+        && /# Guide/.test(markdownSource.view) && markdownSource.previewHidden,
+      JSON.stringify(markdownSource));
+    await findPage.click('#filePreviewToggle');
+    await findPage.waitForFunction(() => !document.getElementById('fileMdPreview').classList.contains('hidden'), null, { timeout: 3000 });
+    const markdownPreview = await findPage.evaluate(() => ({
+      strong: document.querySelector('#fileMdPreview strong')?.textContent || '',
+      link: document.querySelector('#fileMdPreview a')?.getAttribute('href') || '',
+      toggle: document.getElementById('filePreviewToggle').textContent,
+      sourceHidden: document.getElementById('fileView').classList.contains('hidden'),
+    }));
+    check('Markdown preview renders formatted content and toggles back',
+      markdownPreview.strong === 'bold' && markdownPreview.link === 'https://example.com'
+        && /Source|Nguồn/.test(markdownPreview.toggle) && markdownPreview.sourceHidden,
+      JSON.stringify(markdownPreview));
+    await findPage.click('#fileCopyPath');
+    await findPage.waitForTimeout(100);
+    check('file bar copies the selected path', /sao chép|copied/i.test(await findPage.textContent('#ghost')));
+    await findPage.click('#filePreviewToggle');
+    await findPage.waitForTimeout(100);
+    check('toggling back restores source view',
+      await findPage.evaluate(() => !document.getElementById('fileView').classList.contains('hidden')
+        && document.getElementById('fileMdPreview').classList.contains('hidden')));
     await findPage.fill('#fileSearch', '');
 
     await findPage.keyboard.press('Control+k');
@@ -3540,18 +3576,30 @@ const check = (name, ok, detail) => {
       earlier: !!document.querySelector('.history-more'),
     }));
     await findPage.keyboard.press('Control+f');
-    await findPage.waitForFunction(() => document.querySelectorAll('.msg.user').length === 130, null, { timeout: 10000 });
     await findPage.waitForTimeout(350);
-    const bigRevealed = await findPage.evaluate(() => ({
+    const bigOpened = await findPage.evaluate(() => ({
       users: document.querySelectorAll('.msg.user').length,
       earlier: !!document.querySelector('.history-more'),
       focused: document.activeElement === document.getElementById('chatFindInput'),
     }));
-    check('opening find materializes earlier history for a whole-chat search',
-      bigBefore.users === 110 && bigBefore.earlier && bigRevealed.users === 130 && !bigRevealed.earlier && bigRevealed.focused,
-      JSON.stringify({ bigBefore, bigRevealed }));
+    check('opening find keeps the transcript history window lazy',
+      bigBefore.users === 110 && bigBefore.earlier && bigOpened.users === 110 && bigOpened.earlier && bigOpened.focused,
+      JSON.stringify({ bigBefore, bigOpened }));
     await findPage.fill('#chatFindInput', 'needle early token');
-    await findPage.waitForTimeout(350);
+    await findPage.waitForTimeout(300);
+    const beforeLoad = await findPage.evaluate(() => ({
+      count: document.getElementById('chatFindCount').textContent,
+      moreHidden: document.getElementById('chatFindMore').classList.contains('hidden'),
+      label: document.getElementById('chatFindMore').textContent,
+      users: document.querySelectorAll('.msg.user').length,
+    }));
+    check('find offers explicit earlier-history loading without materializing it',
+      /Không có kết quả|No matches/.test(beforeLoad.count) && !beforeLoad.moreHidden
+        && /80|ẩn|hidden/.test(beforeLoad.label) && beforeLoad.users === 110,
+      JSON.stringify(beforeLoad));
+    await findPage.click('#chatFindMore');
+    await findPage.waitForFunction(() => document.querySelectorAll('.msg.user').length === 130, null, { timeout: 10000 });
+    await findPage.waitForTimeout(400);
     const bigHit = await findPage.evaluate(() => {
       const tr = document.getElementById('transcript');
       const visible = [...document.querySelectorAll('.msg.user')].filter((el) => {
@@ -3559,13 +3607,36 @@ const check = (name, ok, detail) => {
         const wr = tr.getBoundingClientRect();
         return r.top >= wr.top - 24 && r.top <= wr.top + 180;
       }).map((el) => el.textContent.trim());
-      return { count: document.getElementById('chatFindCount').textContent, visible, scroll: tr.scrollTop };
+      return {
+        count: document.getElementById('chatFindCount').textContent,
+        visible,
+        scroll: tr.scrollTop,
+        moreHidden: document.getElementById('chatFindMore').classList.contains('hidden'),
+      };
     });
-    check('find reveals a match from earlier history',
-      /1\/1|1 of 1/.test(bigHit.count) && bigHit.visible.some((t) => t.includes('needle early token')) && bigHit.scroll < 120,
+    check('loading earlier history from find reveals a match from earliest history',
+      /1\/1|1 of 1/.test(bigHit.count) && bigHit.visible.some((t) => t.includes('needle early token'))
+        && bigHit.scroll < 120 && bigHit.moreHidden,
       JSON.stringify(bigHit));
     await findPage.keyboard.press('Escape');
     check('no page errors in the Paseo parity pass', findErrors.length === 0, findErrors.join('; '));
+
+    await findPage.keyboard.press('Alt+,');
+    await findPage.waitForSelector('[data-settings-tab="appearance"]', { timeout: 4000 });
+    await findPage.click('[data-settings-tab="appearance"]');
+    await findPage.waitForSelector('#setTheme', { state: 'visible' });
+    await findPage.selectOption('#setTheme', 'system');
+    await findPage.waitForTimeout(150);
+    const systemTheme = await findPage.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      option: document.getElementById('setTheme').value,
+    }));
+    check('System theme follows the OS colour scheme', systemTheme.theme === 'light' && systemTheme.option === 'system', JSON.stringify(systemTheme));
+    await findPage.reload();
+    await findPage.waitForSelector('#input', { timeout: 10000 });
+    await findPage.waitForTimeout(350);
+    check('System theme preference survives reload',
+      await findPage.evaluate(() => document.documentElement.dataset.theme === 'light'));
     await findCtx.close();
     fs.rmSync(findDir, { recursive: true, force: true });
 

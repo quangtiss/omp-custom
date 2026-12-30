@@ -1,8 +1,77 @@
 # omp-custom: trạng thái & quyết định đã chốt
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
-Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-Cập nhật: 2026-12-30.
+ Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
+  Cập nhật: 2026-12-30.
+
+## Audit Paseo + chống lệch tinh thần (2026-12-30, v0.8.27)
+
+- **Sửa 2 điểm v0.8.26 chưa hợp tinh thần:**
+  - In-chat find không còn tự đặt `msgStart=0` + render toàn bộ history khi
+    Ctrl/Cmd+F; giờ giữ cửa sổ lazy 220 message, thêm nút rõ ràng
+    `Search earlier messages · N hidden` (VI: `Tìm thêm tin nhắn cũ · N ẩn`) gọi
+    `loadEarlierMessages()` rồi chạy lại find và nhảy tới match; đóng find ẩn
+    nút; refresh debounce vẫn dùng CSS highlights, không thêm DOM.
+  - Pure parser cho file links tách khỏi `app.js` thành UMD
+    `web/file-links.js` (`window.OmpFileLinks`: `parseLineSuffix`, `parseInline`,
+    `parseMarkdownHref` nhận `{cwd, knownFile}`), route `/file-links.js` +
+    `include_str!`; `app.js` chỉ còn wrapper lấy `activeTab().cwd` và
+    `knownProjectFile`; unit test riêng cho line suffix, inline chip, markdown
+    href, absolute/relative/`file://`, reject URL/outside/api/#.
+- **Feature/UX Paseo đưa vào:**
+  - **System theme:** Settings → Appearance có `Dark / Light / System`; `theme=system`
+    theo `prefers-color-scheme` và đổi live khi OS đổi scheme; preload script
+    (trước app boot) resolve đúng để không nháy nền; persist localStorage; e2e
+    kiểm tra colorScheme light → `data-theme="light"` và sống qua F5.
+  - **Files panel Markdown preview + Copy path:** file `.md/.markdown` mở source
+    như cũ, có nút `Preview/Source` render qua `marked` + `DOMPurify`; nút
+    `Copy path` copy path đang chọn; response image/error/khác vẫn giữ hành vi cũ;
+    unit/e2e kiểm tra preview bold/link, toggle về source, copy path; ảnh audit
+    `/tmp/omp-paseo-audit/v27-*.png` (không commit).
+  - **Command palette:** thêm agent actions `Switch model` (`Alt K`),
+    `Thinking effort`, panel actions `Tasks tab`, `Appearance` (mở Settings →
+    Appearance); giữ tìm kiếm action/chat/file như cũ.
+- **Ledger rà toàn bộ Paseo (nguồn: source `/tmp/paseo-reference` v0.23.2, DMG
+  `/tmp/paseo-app` v0.23.1, toàn bộ `packages/app/src/i18n/resources/en.ts`,
+  `docs/*.md`, `public-docs/*.md`, readme screenshots; REA
+  `inspect_electron_fuses` + `inspect_desktop_application`; live Electron
+  capture/asar analyze lỗi/không khả dụng nên không claim hành vi runtime):**
+  - **Đã có sẵn / tương đương (không làm lại):** rail session theo project,
+    pin/archive/search/rename/delete/resume/fork list; một chat active + chat
+    chạy nền sống qua F5; streaming markdown/thinking/tool/plan/timeline
+    events/activity cards gập theo turn; composer queue/steer/slash/`@`/file &
+    image attachments; command palette actions/chats/files; shortcuts modal;
+    conversation outline; in-chat find; assistant file links; Files tree/filter;
+    Diff panel; Tasks/subagents panel; goal mode + reload; model/effort pickers;
+    dark/light theme; VI/EN; notifications/chime; update flow.
+  - **Đưa vào trong đợt rà (v0.8.25→27):** outline, PaneFind, assistant file
+    links, Files tree/filter + Markdown preview + Copy path, palette file search +
+    model/effort/Tasks/Appearance actions, composer recall, lazy find + explicit
+    older-history row, file-links UMD, System theme.
+  - **Bỏ qua vì lệch kiến trúc/engine (browser-only, omp RPC, không tự cài lại
+    logic engine bằng JS):** terminal/ghostty, browser automation/computer-use,
+    worktrees/workspaces isolation + setup scripts/services/tunnels/ports,
+    git commit/push/PR/checks/merge/review/forge, schedules/heartbeats/cron,
+    agent profiles, plugins runtime, provider accounts/usage plan meters,
+    relay/hosts/pairing/devices/native mobile/macOS/Expo/two-way-audio, voice
+    dictation overlay, per-turn rewind/fork tại cursor (cần RPC omp), import
+    session provider khác, file explorer write ops (server Files cố tình read-only),
+    external editor open.
+  - **Bỏ qua vì không đáng/không cần cho bản web:** bộ dark theme Paseo
+    (zinc/midnight/claude/ghostty/nikus/pureBlack) và custom content width —
+    omp-web giữ hệ visual riêng; font family/size tách interface/content/code;
+    rebindable shortcuts + collision (shortcut hiện cố định, không muốn nhân đôi
+    keybinding); copy partial selection thành Markdown + paste HTML→Markdown
+    (textarea, không vendor thêm parser); folded turn summary counts/turn stats/
+    Copy turn (per-message copy đã có, stats đầy đủ cần RPC token); diff split
+    view/hide whitespace/commit list; file explorer sort/hidden/context menu;
+    composer fullscreen/pasted-text HTML conversion; Paseo message
+    heartbeats/question/todo cards đã có tương đương ở omp-web hoặc không có
+    RPC tương ứng.
+- **Kiểm tra v0.8.27:** unit pass (thêm file-links), cargo test/build, e2e (thêm
+  Markdown preview/copy path, System theme, lazy find 130-turn), live,
+  install-update, todo-progress, spirit-check; ảnh audit find lazy/loaded,
+  Markdown preview, Settings System trong `/tmp/omp-paseo-audit/` (không commit).
 
 ## Audit Paseo + parity đợt 2 (2026-12-30, v0.8.26)
 
@@ -21,7 +90,8 @@ Cập nhật: 2026-12-30.
   phải transcript, focus input, đếm `Kết quả x/N`, highlight toàn bộ match
   bằng CSS Custom Highlight API (`omp-chat-find` vàng, active cam), Enter /
   Shift+Enter và nút ↑/↓ xoay vòng, Escape/nút X đóng và trả focus; tự mở toàn
-  bộ history đang ẩn (giữ anchor) để tìm khắp chat, tự bung user/goal message
+  bộ history đang ẩn (giữ anchor) để tìm khắp chat [v0.8.27 đổi sang nút tải
+  lịch sử cũ rõ ràng, giữ lazy], tự bung user/goal message
   đang gập khi nhảy tới match; refresh debounced khi transcript stream/render;
   thêm action `Find in chat` vào Command palette, bảng shortcut và i18n VI.
 - **Assistant file links + Files explorer:** link markdown local (`src/app.js:42`,

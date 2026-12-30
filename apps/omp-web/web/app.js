@@ -594,10 +594,18 @@
     }
   }
 
+  function resolveThemePreference(theme) {
+    if (theme === 'light') return 'light';
+    if (theme === 'system') {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    return 'dark';
+  }
+
   function applyPrefs() {
     const p = S.prefs;
     if (window.I18N && window.I18N.language !== (p.language || 'vi')) window.I18N.setLanguage(p.language || 'vi');
-    document.documentElement.dataset.theme = p.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = resolveThemePreference(p.theme);
     document.documentElement.style.setProperty('--font-scale', String(p.fontScale));
     document.documentElement.style.setProperty('--rail-w', `${p.railWidth}px`);
     document.documentElement.style.setProperty('--activity-w', `${p.activityWidth}px`);
@@ -2548,9 +2556,39 @@
   let fileFilter = '';
   const fileClosedDirs = new Set();
 
+  function renderFilePreview() {
+    const toggle = $('filePreviewToggle');
+    const view = $('fileView');
+    const md = $('fileMdPreview');
+    if (!toggle || !view || !md) return;
+    const f = S.files || {};
+    const can = !!f.isMarkdown && typeof f.text === 'string' && f.text.length > 0;
+    toggle.classList.toggle('hidden', !can);
+    if (!can) {
+      md.classList.add('hidden');
+      md.textContent = '';
+      return;
+    }
+    const preview = !!f.previewMode;
+    toggle.textContent = preview ? T('Source') : T('Preview');
+    toggle.setAttribute('aria-pressed', String(preview));
+    if (preview) {
+      md.innerHTML = DOMPurify.sanitize(parseMarkdown(f.text));
+      md.classList.remove('hidden');
+      view.classList.add('hidden');
+    } else {
+      md.classList.add('hidden');
+      md.textContent = '';
+      view.classList.remove('hidden');
+    }
+  }
+
   function hideFilePanel() {
     $('fileBar').classList.add('hidden');
     $('fileView').classList.add('hidden');
+    $('filePreviewToggle').classList.add('hidden');
+    $('fileMdPreview').classList.add('hidden');
+    $('fileMdPreview').textContent = '';
     const img = $('fileImage');
     img.classList.add('hidden');
     img.removeAttribute('src');
@@ -2565,9 +2603,18 @@
     $('fileBar').classList.toggle('hidden', !name);
     const view = $('fileView');
     const img = $('fileImage');
+    const preview = $('fileMdPreview');
     view.classList.add('hidden');
     img.classList.add('hidden');
     img.removeAttribute('src');
+    preview.classList.add('hidden');
+    preview.textContent = '';
+    $('filePreviewToggle').classList.add('hidden');
+    if (S.files) {
+      S.files.text = '';
+      S.files.isMarkdown = false;
+      S.files.previewMode = false;
+    }
     if (!v.ok) {
       view.textContent = String(v.error || T('Preview unavailable'));
       view.classList.remove('hidden');
@@ -2582,6 +2629,12 @@
     }
     view.textContent = String(v.text || '') + (v.truncated ? '\n… truncated' : '');
     view.classList.remove('hidden');
+    if (S.files) {
+      S.files.text = String(v.text || '');
+      S.files.isMarkdown = /\.(?:md|markdown)$/i.test(name);
+      S.files.previewMode = false;
+    }
+    renderFilePreview();
     const pending = S.files && S.files.pendingLine;
     if (pending > 0) {
       const lineHeight = parseFloat(getComputedStyle(view).lineHeight) || 16;
@@ -4638,63 +4691,26 @@
     return '';
   }
 
+  const FileLinks = window.OmpFileLinks;
+
+  function fileLinkOptions() {
+    const t = activeTab();
+    return {
+      cwd: t ? t.cwd || '' : '',
+      knownFile: (path) => knownProjectFile(path),
+    };
+  }
+
   function parseFileLineSuffix(text) {
-    let path = String(text || '').trim();
-    let line = 0;
-    const m = /^(.+?):(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/.exec(path);
-    if (m && !path.includes('://')) {
-      path = m[1];
-      line = parseInt(m[2], 10) || 0;
-    }
-    path = path.replace(/^['"`]/, '').replace(/['"`]$/, '').replace(/\\/g, '/');
-    return { path, line };
+    return FileLinks.parseLineSuffix(text);
   }
 
   function parseInlineFileRef(raw) {
-    const text = String(raw || '').trim();
-    if (!text || /\s/.test(text) || /^(?:https?:\/\/|www\.|mailto:)/i.test(text)) return null;
-    if (/^file:\/\//i.test(text)) return parseMarkdownFileLink(text);
-    const parsed = parseFileLineSuffix(text);
-    const path = parsed.path;
-    if (!path || path.startsWith('#') || path.startsWith('-') || path.startsWith('~') || path.includes('://')) return null;
-    const known = knownProjectFile(path);
-    if (known) return { path: known, line: parsed.line };
-    const cwd = String(activeTab()?.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    if (cwd && path.startsWith(`${cwd}/`)) return { path: path.slice(cwd.length + 1), line: parsed.line };
-    if (path.startsWith('/') || path.startsWith('../')) return null;
-    const hasExt = /\.[A-Za-z0-9]{1,10}$/.test(path);
-    if (!hasExt) return null;
-    if (!path.includes('/') && !parsed.line) return null;
-    return { path: path.replace(/^\.\//, ''), line: parsed.line };
+    return FileLinks.parseInline(raw, fileLinkOptions());
   }
 
   function parseMarkdownFileLink(href) {
-    let text = String(href || '').trim();
-    if (!text || text.startsWith('#') || text.startsWith('//')) return null;
-    if (text.startsWith('/local-image') || text.startsWith('/tool-image/') || text.startsWith('/api/')) return null;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^file:/i.test(text)) return null;
-    let line = 0;
-    const hash = /^(.*?)#L?(\d+)(?:-L?(\d+))?$/i.exec(text);
-    if (hash) {
-      line = parseInt(hash[2], 10) || 0;
-      text = hash[1];
-    }
-    let path;
-    if (/^file:/i.test(text)) {
-      try { path = decodeURIComponent(new URL(text).pathname); } catch { return null; }
-    } else {
-      try { path = decodeURIComponent(text); } catch { path = text; }
-    }
-    const suffix = parseFileLineSuffix(path);
-    if (!line) line = suffix.line;
-    path = suffix.path.replace(/\\/g, '/');
-    if (!path || path.startsWith('~') || path.includes('://')) return null;
-    const known = knownProjectFile(path);
-    if (known) return { path: known, line };
-    const cwd = String(activeTab()?.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '');
-    if (cwd && path.startsWith(`${cwd}/`)) return { path: path.slice(cwd.length + 1), line };
-    if (path.startsWith('/') || path.startsWith('../')) return null;
-    return { path: path.replace(/^\.\//, ''), line };
+    return FileLinks.parseMarkdownHref(href, fileLinkOptions());
   }
 
   function decoratePaths(root) {
@@ -6085,8 +6101,10 @@
 
   function commandItems(query) {
     const q = query.trim().toLowerCase();
-    const items = [
-      { label: T('New chat'), hint: 'Alt N', match: 'new chat', run: () => createTab({}) },
+      const items = [
+        { label: T('New chat'), hint: 'Alt N', match: 'new chat', run: () => createTab({}) },
+        { label: T('Switch model'), hint: 'Alt K', match: 'model provider switch', section: T('Agent'), run: openModelPicker },
+        { label: T('Thinking effort'), match: 'effort reasoning thinking', section: T('Agent'), run: openEffortPicker },
       {
         label: T('Find in chat'),
         hint: /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘F' : 'Ctrl+F',
@@ -6102,8 +6120,10 @@
       { label: T('Retry last turn'), match: 'retry again', section: T('Actions'), run: () => runQuickCommand('retry') },
       { label: T('Export HTML'), match: 'export download transcript', section: T('Actions'), run: () => runQuickCommand('export') },
       { label: T('Clear context'), match: 'clear reset context', section: T('Actions'), run: requestClearContext },
-      { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files') },
-      { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff') },
+        { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files') },
+        { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff') },
+        { label: T('Tasks tab'), match: 'tasks subagents background', section: T('Panel'), run: () => setSideTab('tasks') },
+        { label: T('Appearance'), match: 'theme appearance light dark', section: T('Panel'), run: () => openSettings('appearance') },
       { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
       { label: S.prefs.showActivity ? T('Hide panel') : T('Show panel'), match: 'panel activity', run: toggleActivity },
     ];
@@ -7017,7 +7037,7 @@
                 <div class="settings-card">
                   <h3 class="settings-title">${esc(T('Theme & language'))}</h3>
                   <div class="settings-field"><label for="setLanguage">${esc(T('Interface language'))}</label><select id="setLanguage">${I18N.languages.map((l) => `<option value="${esc(l.code)}" ${p.language === l.code ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></div>
-                  <div class="settings-field"><label for="setTheme">${esc(T('Theme'))}</label><select id="setTheme"><option value="dark" ${p.theme === 'light' ? '' : 'selected'}>${esc(T('Dark'))}</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>${esc(T('Light'))}</option></select></div>
+                  <div class="settings-field"><label for="setTheme">${esc(T('Theme'))}</label><select id="setTheme"><option value="dark" ${p.theme === 'light' || p.theme === 'system' ? '' : 'selected'}>${esc(T('Dark'))}</option><option value="light" ${p.theme === 'light' ? 'selected' : ''}>${esc(T('Light'))}</option><option value="system" ${p.theme === 'system' ? 'selected' : ''}>${esc(T('System'))}</option></select></div>
                   <p class="settings-inline-note">${esc(T('Motion respects prefers-reduced-motion; no animation is required to understand state.'))}</p>
                 </div>
                 <div class="settings-card">
@@ -7163,7 +7183,7 @@
       setTimeout(() => openSettings('appearance'), 0);
     };
     $('setTheme').onchange = (e) => {
-      p.theme = e.target.value === 'light' ? 'light' : 'dark';
+      p.theme = ['light', 'system'].includes(e.target.value) ? e.target.value : 'dark';
       applyPrefs();
       savePrefs();
       renderSettingsPreview();
@@ -9150,6 +9170,7 @@
     prev: $('chatFindPrev'),
     next: $('chatFindNext'),
     close: $('chatFindClose'),
+    more: $('chatFindMore'),
     open: false,
     tabId: null,
     query: '',
@@ -9206,6 +9227,12 @@
     if (!query) chatFind.count.textContent = '';
     else if (!n) chatFind.count.textContent = T('No matches');
     else chatFind.count.textContent = T('Match {0} of {1}', { 0: chatFind.index + 1, 1: n });
+    const t = activeTab();
+    const hidden = t && t.msgStart > 0 ? t.msgStart : 0;
+    if (chatFind.more) {
+      chatFind.more.classList.toggle('hidden', !query || !hidden);
+      if (hidden && query) chatFind.more.textContent = T('Search earlier messages · {0} hidden', { 0: hidden });
+    }
     const supported = typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function';
     if (!supported) return;
     CSS.highlights.delete('omp-chat-find');
@@ -9284,31 +9311,13 @@
     }, 110);
   }
 
-  function chatFindRevealAllHistory(t) {
+  function chatFindSearchEarlier() {
+    const t = activeTab();
     if (!t || !(t.msgStart > 0)) return;
-    const trRect = transcript.getBoundingClientRect();
-    let anchor = null;
-    let anchorTop = 0;
-    for (const el of transcript.querySelectorAll('.msg')) {
-      const rect = el.getBoundingClientRect();
-      if (rect.bottom > trRect.top + 1) {
-        anchor = el._msg || null;
-        anchorTop = rect.top - trRect.top;
-        break;
-      }
-    }
-    t.stick = false;
-    t._pinTurn = false;
-    releasePin(t);
-    t.msgStart = 0;
-    renderTranscript();
-    if (anchor && anchor._el) {
-      const nextTop = anchor._el.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
-      transcript.scrollTop = Math.max(0, transcript.scrollTop + (nextTop - anchorTop));
-    }
-    t.scrollTop = transcript.scrollTop;
-    updateJump();
-    scheduleOutlineActive();
+    loadEarlierMessages();
+    clearTimeout(chatFind.refreshTimer);
+    chatFind.refreshTimer = 0;
+    chatFindRefresh({ scroll: true, keepIndex: false });
   }
 
   function closeChatFind(restoreFocus = true) {
@@ -9329,6 +9338,7 @@
     chatFind.count.textContent = '';
     chatFind.prev.disabled = true;
     chatFind.next.disabled = true;
+    if (chatFind.more) chatFind.more.classList.add('hidden');
     const previous = chatFind.lastFocus;
     chatFind.lastFocus = null;
     if (restoreFocus && wasOpen) {
@@ -9354,7 +9364,6 @@
       ? document.activeElement
       : null;
     chatFind.tabId = t.id;
-    chatFindRevealAllHistory(t);
     chatFind.open = true;
     chatFind.el.classList.remove('hidden');
     chatFind.input.value = chatFind.query;
@@ -9391,6 +9400,7 @@
   chatFind.prev?.addEventListener('click', () => chatFindStep(-1));
   chatFind.next?.addEventListener('click', () => chatFindStep(1));
   chatFind.close?.addEventListener('click', () => closeChatFind());
+  chatFind.more?.addEventListener('click', () => chatFindSearchEarlier());
   document.addEventListener('keydown', (event) => {
     if (event.isComposing) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
@@ -9439,6 +9449,17 @@
   $('fileSearch').addEventListener('input', (e) => {
     fileFilter = e.target.value;
     if (S.files && Array.isArray(S.files.list)) renderFileList(S.files.list);
+  });
+  $('filePreviewToggle').addEventListener('click', () => {
+    if (!S.files || !S.files.isMarkdown) return;
+    S.files.previewMode = !S.files.previewMode;
+    renderFilePreview();
+  });
+  $('fileCopyPath').addEventListener('click', async () => {
+    const file = S.files && S.files.selected;
+    if (!file) return;
+    await copyText(file);
+    ghost(T('Copied'));
   });
   $('fileReveal').addEventListener('click', () => {
     const file = S.files && S.files.selected;
@@ -9553,6 +9574,12 @@
   }
   booting = false;
   setSideTab(activeSide());
+  if (window.matchMedia) {
+    const themeQuery = window.matchMedia('(prefers-color-scheme: light)');
+    const onThemeChange = () => { if (S.prefs.theme === 'system') applyPrefs(); };
+    if (themeQuery.addEventListener) themeQuery.addEventListener('change', onThemeChange);
+    else if (themeQuery.addListener) themeQuery.addListener(onThemeChange);
+  }
   drawDragon();
   if (window.ResizeObserver) new ResizeObserver(drawDragon).observe($('composer'));
   window.addEventListener('resize', drawDragon);

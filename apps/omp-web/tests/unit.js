@@ -155,6 +155,29 @@ t('lostAfterScan flags only chats missing from a complete scan', () => {
 // Command catalog parity: web host commands are visible, UI duplicates hidden,
 // skill entries sort after core commands, and TUI-only goal text parses cleanly.
 const Cmd = require('../web/commands.js');
+const FileLinks = require('../web/file-links.js');
+t('file link parser: line suffixes, inline paths and markdown hrefs', () => {
+  assert.deepStrictEqual(FileLinks.parseLineSuffix('src/app.js:42:7-50'), { path: 'src/app.js', line: 42 });
+  assert.deepStrictEqual(FileLinks.parseLineSuffix("'a.txt'"), { path: 'a.txt', line: 0 });
+  const opts = { cwd: '/repo', knownFile: (p) => (p === 'docs/guide.md' ? 'docs/guide.md' : '') };
+  assert.deepStrictEqual(FileLinks.parseInline('src/app.js:42', opts), { path: 'src/app.js', line: 42 });
+  assert.deepStrictEqual(FileLinks.parseInline('a.txt:2', {}), { path: 'a.txt', line: 2 });
+  assert.deepStrictEqual(FileLinks.parseInline('./local.css', {}), { path: 'local.css', line: 0 });
+  assert.deepStrictEqual(FileLinks.parseInline('/repo/src/app.js:7', opts), { path: 'src/app.js', line: 7 });
+  assert.strictEqual(FileLinks.parseInline('https://example.com/a.js', opts), null);
+  assert.strictEqual(FileLinks.parseInline('../outside.js', opts), null);
+  assert.strictEqual(FileLinks.parseInline('/outside/a.js', opts), null);
+  assert.deepStrictEqual(FileLinks.parseInline('src/app.js', {}), { path: 'src/app.js', line: 0 });
+  assert.strictEqual(FileLinks.parseInline('app.js', {}), null);
+  assert.deepStrictEqual(FileLinks.parseMarkdownHref('src/app.js#L42', opts), { path: 'src/app.js', line: 42 });
+  assert.deepStrictEqual(FileLinks.parseMarkdownHref('docs/my%20file.md', opts), { path: 'docs/my file.md', line: 0 });
+  assert.deepStrictEqual(FileLinks.parseMarkdownHref('/repo/docs/guide.md:9', opts), { path: 'docs/guide.md', line: 9 });
+  assert.deepStrictEqual(FileLinks.parseMarkdownHref('file:///repo/docs/guide.md#L2', opts), { path: 'docs/guide.md', line: 2 });
+  assert.strictEqual(FileLinks.parseMarkdownHref('https://example.com/a', opts), null);
+  assert.strictEqual(FileLinks.parseMarkdownHref('#section', opts), null);
+  assert.strictEqual(FileLinks.parseMarkdownHref('/api/files', opts), null);
+  assert.strictEqual(FileLinks.parseMarkdownHref('/outside/x.md', opts), null);
+});
 t('command catalog hides UI-covered commands and keeps advanced ones', () => {
   const merged = Cmd.merge([
     { name: 'switch', source: 'builtin', description: 'Switch model' },
