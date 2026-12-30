@@ -49,6 +49,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - a sent prompt pins to the top with a viewport of room for the reply; the view
   follows automatically once the reply fills that space
 - scroll lock while replying plus a jump-to-latest button: wheel/touch down never drops follow, a live card's inner scroll hands off to the transcript at its bottom, the transcript stays at the bottom when the composer grows, and Latest clears the pinned spacer to reach real content
+- conversation outline on the chat's left edge: one thin tick per user turn, hover/focus previews the prompt + assistant reply, click jumps; past 24 turns the rail caps at 24 proportional ticks and hovering opens a scrubbable, virtualized outline list (touch tap opens the list); active tick follows the reading position, keyboard arrows/focus/Escape work, Appearance has a toggle, and narrow screens hide it
 - tool cards with collapsible output, activity rail, plan/todo card
 - image tool results (computer-use screenshots, image reads) are cached under `~/.cache/omp-web/tool-images` and served as `/tool-image/...` URLs, so history carries no base64; click opens full size
 - parallel tool calls are tracked by call id; once a turn ends every unfinished row is settled, so nothing stays “running” after the reply

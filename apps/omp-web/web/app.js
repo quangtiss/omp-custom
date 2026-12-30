@@ -49,6 +49,7 @@
 
   const app = $('app');
   const transcript = $('transcript');
+  const transcriptWrap = $('transcriptWrap');
   const emptyRoot = $('empty');
   const input = $('input');
   const token = new URLSearchParams(location.search).get('token') || '';
@@ -115,6 +116,7 @@
     activityWidth: 260,
     showRail: true,
     showActivity: true,
+    outline: true,
     archived: [],
   pinned: [],
   snoozed: {},
@@ -603,6 +605,7 @@
     app.classList.toggle('activity-hidden', !p.showActivity);
     refreshUserFolds();
     refreshGoalFolds();
+    syncOutlineWidth(true);
   }
 
   const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
@@ -1050,6 +1053,7 @@
       if (this === activeTab()) {
         ensureStream();
         appendMsgEl(m);
+        if (m.role === 'user') renderOutline(this, false);
         updatePending();
         this.follow(false);
       }
@@ -2322,6 +2326,7 @@
     if (roRaf) return;
     roRaf = requestAnimationFrame(() => {
       roRaf = 0;
+      syncOutlineWidth();
       const t = activeTab();
       if (!t) return;
       if (t._pinTurn) { pinTurn(t); return; }
@@ -2338,7 +2343,10 @@
   });
   // The viewport itself changes height when the composer grows or a soft
   // keyboard appears; observing only the message stream left the bottom clipped.
-  if (transcriptRO) transcriptRO.observe(transcript);
+  if (transcriptRO) {
+    transcriptRO.observe(transcript);
+    transcriptRO.observe(transcriptWrap);
+  }
 
   // Keep the newest prompt at the top with one viewport of room for the reply.
   // The spacer shrinks as the reply grows; once it is gone, normal follow takes over.
@@ -2479,13 +2487,14 @@
     const box = $('composer');
     const svg = document.querySelector('.dragon');
     if (!box || !svg) return;
+    const wave = typeof phase === 'number' && Number.isFinite(phase) ? phase : 0;
     // The svg reaches DRAGON_PAD px past the composer on every side; the viewBox
     // must match that box exactly or preserveAspectRatio stretches the wave.
     const w = box.clientWidth + DRAGON_PAD * 2;
     const h = box.clientHeight + DRAGON_PAD * 2;
     if (w < 40 || h < 16) return;
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    const d = dragonPath(w, h, phase || 0, DRAGON_PAD + 2);
+    const d = dragonPath(w, h, wave, DRAGON_PAD + 2);
     const base = svg.querySelector('.dragon-a');
     const head = svg.querySelector('.dragon-b');
     if (base) base.setAttribute('d', d);
@@ -3015,6 +3024,7 @@
 
   function renderTranscript() {
     const t = activeTab();
+    closeOutlineOverlays(true);
     transcript.textContent = '';
     streamEl = null;
     if (!t || !t.msgs.length) {
@@ -3034,6 +3044,7 @@
         renderStarters();
       }
       $('jump').classList.add('hidden');
+      renderOutline(t, true);
       return;
     }
     emptyEl().hidden = true;
@@ -3089,6 +3100,8 @@
     }
     updatePending();
     updateJump();
+    renderOutline(t, true);
+    scheduleOutlineActive();
   }
 
   // One collapsible card per contiguous run of turn activity. A run is a stretch of
@@ -6757,6 +6770,7 @@
                   <div class="settings-toggles">
                     <label class="settings-toggle"><span><strong>${esc(T('Session sidebar'))}</strong><small>${esc(T('Folder groups and chat history'))}</small></span><input id="setShowRail" type="checkbox" ${p.showRail ? 'checked' : ''}></label>
                     <label class="settings-toggle"><span><strong>${esc(T('Activity rail'))}</strong><small>${esc(T('Plan, context, tool activity'))}</small></span><input id="setShowAct" type="checkbox" ${p.showActivity ? 'checked' : ''}></label>
+                    <label class="settings-toggle"><span><strong>${esc(T('Conversation outline'))}</strong><small>${esc(T('Thin turn ticks with prompt and reply previews'))}</small></span><input id="setShowOutline" type="checkbox" ${p.outline !== false ? 'checked' : ''}></label>
                   </div>
                 </div>
                 <button type="button" class="btn" id="setReset">${esc(T('Reset appearance'))}</button>
@@ -6870,6 +6884,7 @@
       p.activityWidth = Number($('setAct').value);
       p.showRail = $('setShowRail').checked;
       p.showActivity = $('setShowAct').checked;
+      p.outline = $('setShowOutline') ? $('setShowOutline').checked : p.outline !== false;
       if ($('setSound')) p.sound = $('setSound').checked;
       if ($('setVol')) p.soundVolume = Number($('setVol').value);
       $('setFontVal').textContent = `${Math.round(p.fontScale * 100)}%`;
@@ -6896,7 +6911,7 @@
       renderSettingsPreview();
     };
     ['setFont', 'setRail', 'setAct', 'setVol'].forEach((id) => $(id)?.addEventListener('input', update));
-    ['setShowRail', 'setShowAct', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
+    ['setShowRail', 'setShowAct', 'setShowOutline', 'setSound'].forEach((id) => $(id)?.addEventListener('change', update));
     renderSettingsPreview();
     $('settingsModel').onclick = () => { closeSettings(); setTimeout(openModelPicker, 0); };
     const setEffort = $('setEffort');
@@ -6929,7 +6944,7 @@
     };
     renderNotifyState();
     $('setReset').onclick = () => {
-      p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true;
+      p.fontScale = 1; p.railWidth = 272; p.activityWidth = 260; p.showRail = true; p.showActivity = true; p.outline = true;
       savePrefs(); applyPrefs(); openSettings('appearance');
     };
     $('settingsRefreshCommands')?.addEventListener('click', () => { t?.send({ type: 'commands' }); ghost(T('Loading command catalog from omp…')); });
@@ -7729,6 +7744,7 @@
   transcript.addEventListener('scroll', () => {
     const t = activeTab();
     if (!t) return;
+    scheduleOutlineActive();
     if (performance.now() < (t._scrollGuardUntil || 0)) {
       t.programmaticScroll = false;
       t.scrollTop = transcript.scrollTop;
@@ -7857,6 +7873,973 @@
   $('jump').addEventListener('click', () => {
     const t = activeTab();
     if (t) { t.stick = true; t.follow(true); updateJump(); }
+  });
+
+  // ── conversation outline: thin turn ticks with prompt + reply previews ──
+  // Paseo-style chat outline: a rail on the chat pane's left edge, one tick per
+  // user turn (capped at 24 ticks above 24 turns, where hovering opens a
+  // virtualized outline list). Hover previews include the prompt and a short
+  // assistant reply excerpt; clicking jumps to that prompt.
+  const OUTLINE_MIN_WIDTH = 700;
+  const OUTLINE_MAX_TICKS = 24;
+  const OUTLINE_ADJUST_DELAY = 150;
+  const OUTLINE_CLOSE_GRACE = 160;
+  const OUTLINE_MAG_RADIUS = 3;
+  const OUTLINE_ROW_HEIGHT = 44;
+  const OUTLINE_ROW_PAD = 8;
+  const OUTLINE_LIST_HEIGHT = 7 * OUTLINE_ROW_HEIGHT + OUTLINE_ROW_PAD * 2;
+  const outlineRoot = $('chatOutlineRoot');
+  const outlineRail = $('chatOutline');
+  const outlinePreview = $('outlinePreview');
+  const outlineList = $('outlineList');
+  const outlineListScroll = $('outlineListScroll');
+  const outlineListSpacer = $('outlineListSpacer');
+  const outlineListWindow = $('outlineListWindow');
+  const outlineState = {
+    tabId: null,
+    turns: [],
+    sig: '',
+    long: false,
+    wide: false,
+    activeSeq: null,
+    activeTick: null,
+    hoverIndex: null,
+    focusIndex: null,
+    pendingHover: null,
+    hoverTimer: 0,
+    hoverArmed: false,
+    pointerInsideRail: false,
+    pointerInsideList: false,
+    pointerType: 'mouse',
+    listOpen: false,
+    listFollowing: true,
+    listRange: null,
+    listHeight: OUTLINE_LIST_HEIGHT,
+    touchPinned: false,
+    hoverSuppressed: false,
+    hoverSuppressX: 0,
+    hoverSuppressY: 0,
+    lastPointerX: 0,
+    lastPointerY: 0,
+    closeTimer: 0,
+    liveTimer: 0,
+    listRaf: 0,
+    activeRaf: 0,
+    previewSeq: null,
+  };
+
+  function outlineReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function outlineCollapse(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function outlineClamp(text, max) {
+    const s = outlineCollapse(text);
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  }
+
+  function outlineCleanReply(text) {
+    return String(text || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/[*_~`>#|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function outlinePromptText(m) {
+    const raw = outlineCollapse(m && m.text);
+    if (raw && raw !== '[image]') return raw;
+    const n = Array.isArray(m && m.attachments) ? m.attachments.length : 0;
+    if (n) return `${T('Attachment')}${n > 1 ? ` ×${n}` : ''}`;
+    return raw || '—';
+  }
+
+  function outlineReplyRange(t, start, end) {
+    let reply = '';
+    let notice = '';
+    for (let i = start; i < end; i += 1) {
+      const m = t.msgs[i];
+      if (!m) continue;
+      if (m.role === 'assistant' && m.text && String(m.text).trim()) {
+        const clean = outlineCleanReply(m.text);
+        if (clean) reply = clean;
+      } else if (m.role === 'notice' && !reply && m.text) {
+        const clean = outlineCleanReply(m.text);
+        if (clean) notice = clean;
+      }
+    }
+    if (reply) return { text: outlineClamp(reply, 160), empty: false };
+    if (notice) return { text: outlineClamp(notice, 160), empty: false };
+    return { text: '', empty: true };
+  }
+
+  function outlineRefreshTurnReply(t, turn) {
+    if (!t || !turn) return turn;
+    const turns = outlineState.turns;
+    const index = turns.indexOf(turn);
+    const end = index >= 0 && index + 1 < turns.length ? turns[index + 1].msgIndex : t.msgs.length;
+    const found = outlineReplyRange(t, turn.msgIndex + 1, end);
+    if (found.text) {
+      turn.reply = found.text;
+      turn.replyEmpty = false;
+    } else if (t.busy && index === turns.length - 1) {
+      turn.reply = T('Replying…');
+      turn.replyEmpty = true;
+    } else {
+      turn.reply = T('No reply yet');
+      turn.replyEmpty = true;
+    }
+    return turn;
+  }
+
+  function outlineCollectTurns(t) {
+    const turns = [];
+    let cur = null;
+    for (let i = 0; i < t.msgs.length; i += 1) {
+      const m = t.msgs[i];
+      if (m.role === 'user') {
+        const prompt = outlinePromptText(m);
+        cur = {
+          seq: turns.length + 1,
+          msgIndex: i,
+          msg: m,
+          prompt,
+          preview: outlineClamp(prompt, 120),
+          reply: '',
+          replyEmpty: true,
+        };
+        turns.push(cur);
+      } else if (cur && m.role === 'assistant' && m.text && String(m.text).trim()) {
+        const clean = outlineCleanReply(m.text);
+        if (clean) {
+          cur.reply = outlineClamp(clean, 160);
+          cur.replyEmpty = false;
+        }
+      } else if (cur && cur.replyEmpty && m.role === 'notice' && m.text) {
+        const clean = outlineCleanReply(m.text);
+        if (clean) {
+          cur.reply = outlineClamp(clean, 160);
+          cur.replyEmpty = false;
+        }
+      }
+    }
+    for (let i = 0; i < turns.length; i += 1) {
+      if (turns[i].reply) continue;
+      turns[i].reply = t.busy && i === turns.length - 1 ? T('Replying…') : T('No reply yet');
+      turns[i].replyEmpty = true;
+    }
+    return turns;
+  }
+
+  function outlineTurnAria(turn, total) {
+    const detail = turn.reply && !turn.replyEmpty ? `${turn.preview} — ${turn.reply}` : turn.preview;
+    return T('Turn {0} of {1}: {2}', { 0: turn.seq, 1: total, 2: detail });
+  }
+
+  function outlineTickRange(tickIndex, count) {
+    if (count <= 0) return { tickIndex: 0, start: 0, end: 0 };
+    const k = Math.max(0, Math.min(OUTLINE_MAX_TICKS - 1, tickIndex));
+    return {
+      tickIndex: k,
+      start: Math.floor((k * count) / OUTLINE_MAX_TICKS),
+      end: Math.floor(((k + 1) * count) / OUTLINE_MAX_TICKS),
+    };
+  }
+
+  function outlineActiveTick(turnIndex, count, long) {
+    if (count <= 0 || turnIndex == null || turnIndex < 0 || turnIndex >= count) return null;
+    if (!long) return turnIndex;
+    return Math.max(0, Math.min(OUTLINE_MAX_TICKS - 1, Math.floor(((turnIndex + 1) * OUTLINE_MAX_TICKS - 1) / count)));
+  }
+
+  function outlineRepresentative(tickIndex, count) {
+    if (count <= 0) return null;
+    const k = Math.max(0, Math.min(OUTLINE_MAX_TICKS - 1, tickIndex));
+    if (k === 0) return 0;
+    if (k === OUTLINE_MAX_TICKS - 1) return count - 1;
+    const range = outlineTickRange(k, count);
+    if (range.end <= range.start) return Math.min(count - 1, range.start);
+    return Math.floor((range.start + range.end - 1) / 2);
+  }
+
+  function outlineAttentionTick() {
+    return outlineState.hoverIndex != null ? outlineState.hoverIndex : outlineState.focusIndex;
+  }
+
+  function outlineTurnBySeq(seq) {
+    return outlineState.turns.find((turn) => turn.seq === seq) || null;
+  }
+
+  function outlineWrapWidth() {
+    return transcriptWrap ? transcriptWrap.getBoundingClientRect().width : 0;
+  }
+
+  function outlineHidePreview() {
+    if (!outlinePreview) return;
+    outlinePreview.classList.add('hidden');
+    outlineState.previewSeq = null;
+  }
+
+  function outlinePreviewParts() {
+    let prompt = outlinePreview.querySelector('.outline-preview-prompt');
+    let reply = outlinePreview.querySelector('.outline-preview-reply');
+    if (!prompt || !reply) {
+      outlinePreview.textContent = '';
+      prompt = document.createElement('div');
+      prompt.className = 'outline-preview-prompt';
+      reply = document.createElement('div');
+      reply.className = 'outline-preview-reply';
+      outlinePreview.append(prompt, reply);
+    }
+    return { prompt, reply };
+  }
+
+  function positionOutlinePreview() {
+    if (!outlinePreview || outlinePreview.classList.contains('hidden')) return;
+    const turn = outlineTurnBySeq(outlineState.previewSeq);
+    if (!turn) return;
+    const btn = outlineRail.children[turn.seq - 1];
+    if (!btn) return;
+    const wrapRect = transcriptWrap.getBoundingClientRect();
+    const tickRect = btn.getBoundingClientRect();
+    const height = outlinePreview.offsetHeight || 60;
+    const top = Math.max(
+      wrapRect.top + 8,
+      Math.min(wrapRect.bottom - height - 8, tickRect.top + tickRect.height / 2 - height / 2),
+    );
+    outlinePreview.style.top = `${Math.round(top - wrapRect.top)}px`;
+  }
+
+  function showOutlinePreview(turn) {
+    if (!outlinePreview || !turn) { outlineHidePreview(); return; }
+    const t = activeTab();
+    if (t) outlineRefreshTurnReply(t, turn);
+    const { prompt, reply } = outlinePreviewParts();
+    prompt.textContent = turn.preview;
+    reply.textContent = turn.reply;
+    reply.classList.toggle('is-empty', turn.replyEmpty === true);
+    outlinePreview.classList.remove('hidden');
+    outlineState.previewSeq = turn.seq;
+    positionOutlinePreview();
+    startOutlineLive();
+  }
+
+  function drawOutlineTicks(attentionTick) {
+    if (!outlineRail) return;
+    const reduce = outlineReducedMotion();
+    for (const btn of outlineRail.children) {
+      const index = Number(btn.dataset.outlineTick);
+      const active = outlineState.activeTick === index;
+      const attention = attentionTick === index;
+      btn.classList.toggle('is-active', active);
+      btn.classList.toggle('is-attention', attention);
+      if (active) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+      const pill = btn.querySelector('.outline-pill');
+      if (!pill) continue;
+      const resting = active ? 18 : 10;
+      let mag = 0;
+      if (attentionTick != null && !reduce) {
+        const distance = Math.abs(index - attentionTick);
+        if (distance < OUTLINE_MAG_RADIUS) {
+          mag = (1 + Math.cos((Math.PI * distance) / OUTLINE_MAG_RADIUS)) / 2;
+        }
+      }
+      pill.style.width = `${(resting + mag * (26 - resting)).toFixed(2)}px`;
+      pill.style.height = `${(2 + mag * 2).toFixed(2)}px`;
+    }
+  }
+
+  function paintOutlineAttention() {
+    const attention = outlineAttentionTick();
+    drawOutlineTicks(attention);
+    if (!outlineState.long) {
+      if (attention == null) outlineHidePreview();
+      else {
+        const turn = outlineState.turns[attention];
+        if (turn) showOutlinePreview(turn);
+      }
+    } else {
+      outlineHidePreview();
+      if (outlineList) outlineList.classList.toggle('hidden', !outlineState.listOpen);
+    }
+  }
+
+  function positionOutlineList() {
+    if (!outlineList) return;
+    const wrapRect = transcriptWrap.getBoundingClientRect();
+    const height = Math.max(
+      OUTLINE_ROW_HEIGHT + OUTLINE_ROW_PAD * 2,
+      Math.min(OUTLINE_LIST_HEIGHT, wrapRect.height - 16),
+    );
+    outlineList.style.height = `${height}px`;
+    const top = Math.max(8, Math.min(wrapRect.height - height - 8, Math.round(wrapRect.height / 2 - height / 2)));
+    outlineList.style.top = `${top}px`;
+    outlineState.listHeight = height;
+  }
+
+  function outlineComputeListScrollTop(center, count, listHeight) {
+    const rowHeight = OUTLINE_ROW_HEIGHT;
+    const pad = OUTLINE_ROW_PAD;
+    const visibleRows = 7;
+    const fullHeight = visibleRows * rowHeight + pad * 2;
+    const contentHeight = count * rowHeight + pad * 2;
+    const maxScroll = Math.max(0, contentHeight - listHeight);
+    let raw;
+    if (listHeight >= fullHeight) {
+      raw = Math.round(center - (visibleRows - 1) / 2) * rowHeight;
+    } else {
+      raw = Math.round(pad + (center + 0.5) * rowHeight - listHeight / 2);
+    }
+    return Math.max(0, Math.min(maxScroll, raw));
+  }
+
+  function scrollOutlineListToTick(tickIndex, smooth) {
+    if (!outlineState.listOpen || !outlineListScroll) return;
+    const count = outlineState.turns.length;
+    if (!count) return;
+    const range = outlineTickRange(tickIndex, count);
+    const center = range.end <= range.start ? range.start : (range.start + range.end - 1) / 2;
+    outlineState.listRange = range;
+    const target = outlineComputeListScrollTop(center, count, outlineState.listHeight);
+    if (Math.abs(outlineListScroll.scrollTop - target) < 1) {
+      scheduleOutlineListRows();
+      return;
+    }
+    if (smooth && !outlineReducedMotion() && typeof outlineListScroll.scrollTo === 'function') {
+      outlineListScroll.scrollTo({ top: target, behavior: 'smooth' });
+    } else {
+      outlineListScroll.scrollTop = target;
+    }
+    scheduleOutlineListRows();
+  }
+
+  function renderOutlineListRows() {
+    if (!outlineState.listOpen || !outlineListWindow || !outlineListScroll) return;
+    const t = activeTab();
+    if (!t || outlineState.tabId !== t.id) return;
+    const turns = outlineState.turns;
+    if (!turns.length) { outlineListWindow.textContent = ''; return; }
+    const rowHeight = OUTLINE_ROW_HEIGHT;
+    const pad = OUTLINE_ROW_PAD;
+    outlineListSpacer.style.height = `${turns.length * rowHeight}px`;
+    const viewport = outlineListScroll.clientHeight || outlineState.listHeight;
+    const contentTop = Math.max(0, outlineListScroll.scrollTop - pad);
+    const first = Math.floor(contentTop / rowHeight);
+    const visible = Math.ceil(viewport / rowHeight) + 1;
+    const start = Math.max(0, first - 4);
+    const end = Math.min(turns.length, first + visible + 4);
+    outlineListWindow.style.top = `${start * rowHeight}px`;
+    outlineListWindow.textContent = '';
+    for (let i = start; i < end; i += 1) {
+      const turn = outlineRefreshTurnReply(t, turns[i]);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'outline-list-row';
+      btn.dataset.outlineSeq = String(turn.seq);
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-label', outlineTurnAria(turn, turns.length));
+      const active = turn.seq === outlineState.activeSeq;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (outlineState.listFollowing && outlineState.listRange
+        && i >= outlineState.listRange.start && i < outlineState.listRange.end) {
+        btn.classList.add('in-range');
+      }
+      btn.innerHTML = '<span class="outline-list-marker"></span><span class="outline-list-copy"><span class="outline-list-prompt"></span><span class="outline-list-reply"></span></span><span class="outline-list-index"></span>';
+      btn.querySelector('.outline-list-prompt').textContent = turn.preview;
+      const reply = btn.querySelector('.outline-list-reply');
+      reply.textContent = turn.reply;
+      reply.classList.toggle('is-empty', turn.replyEmpty === true);
+      btn.querySelector('.outline-list-index').textContent = String(i + 1);
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        jumpToOutlineTurn(turn.seq);
+        closeOutlineOverlays(true);
+      });
+      outlineListWindow.appendChild(btn);
+    }
+  }
+
+  function scheduleOutlineListRows() {
+    if (outlineState.listRaf) return;
+    outlineState.listRaf = requestAnimationFrame(() => {
+      outlineState.listRaf = 0;
+      renderOutlineListRows();
+    });
+  }
+
+  function openOutlineList(tickIndex) {
+    const count = outlineState.turns.length;
+    if (!count || !outlineList) return;
+    clearOutlineCloseTimer();
+    outlineState.listOpen = true;
+    outlineState.listFollowing = true;
+    outlineState.listRange = outlineTickRange(tickIndex, count);
+    outlineHidePreview();
+    outlineList.classList.remove('hidden');
+    positionOutlineList();
+    outlineListSpacer.style.height = `${count * OUTLINE_ROW_HEIGHT}px`;
+    renderOutlineListRows();
+    scrollOutlineListToTick(tickIndex, false);
+    renderOutlineListRows();
+    startOutlineLive();
+    drawOutlineTicks(outlineAttentionTick());
+  }
+
+  function startOutlineLive() {
+    if (outlineState.liveTimer) return;
+    outlineState.liveTimer = setInterval(refreshOutlineLive, 400);
+  }
+
+  function stopOutlineLive() {
+    if (!outlineState.liveTimer) return;
+    clearInterval(outlineState.liveTimer);
+    outlineState.liveTimer = 0;
+  }
+
+  function refreshOutlineLive() {
+    const t = activeTab();
+    if (!t || outlineState.tabId !== t.id
+      || (!outlineState.listOpen && outlinePreview.classList.contains('hidden'))) {
+      stopOutlineLive();
+      return;
+    }
+    if (!outlinePreview.classList.contains('hidden')) {
+      const turn = outlineTurnBySeq(outlineState.previewSeq);
+      if (turn) {
+        outlineRefreshTurnReply(t, turn);
+        const parts = outlinePreviewParts();
+        if (parts.prompt.textContent !== turn.preview) parts.prompt.textContent = turn.preview;
+        if (parts.reply.textContent !== turn.reply) parts.reply.textContent = turn.reply;
+        parts.reply.classList.toggle('is-empty', turn.replyEmpty === true);
+        positionOutlinePreview();
+      }
+    }
+    if (outlineState.listOpen) {
+      for (const row of outlineListWindow.children) {
+        const turn = outlineTurnBySeq(Number(row.dataset.outlineSeq));
+        if (!turn) continue;
+        outlineRefreshTurnReply(t, turn);
+        const reply = row.querySelector('.outline-list-reply');
+        if (reply && reply.textContent !== turn.reply) {
+          reply.textContent = turn.reply;
+          reply.classList.toggle('is-empty', turn.replyEmpty === true);
+        }
+        const label = outlineTurnAria(turn, outlineState.turns.length);
+        if (row.getAttribute('aria-label') !== label) row.setAttribute('aria-label', label);
+      }
+    }
+  }
+
+  function activateOutlineTick(index, source) {
+    if (source === 'hover') outlineState.hoverIndex = index;
+    else outlineState.focusIndex = index;
+    const attention = outlineAttentionTick();
+    if (outlineState.long) {
+      if (!outlineState.listOpen) {
+        openOutlineList(attention);
+      } else {
+        clearOutlineCloseTimer();
+        outlineState.listFollowing = true;
+        outlineState.listRange = outlineTickRange(attention, outlineState.turns.length);
+        outlineList.classList.remove('hidden');
+        drawOutlineTicks(attention);
+        scrollOutlineListToTick(attention, true);
+        renderOutlineListRows();
+        startOutlineLive();
+      }
+      outlineHidePreview();
+    } else {
+      const turn = outlineState.turns[attention];
+      if (turn) showOutlinePreview(turn);
+      drawOutlineTicks(attention);
+    }
+  }
+
+  function clearOutlineCloseTimer() {
+    if (outlineState.closeTimer) {
+      clearTimeout(outlineState.closeTimer);
+      outlineState.closeTimer = 0;
+    }
+  }
+
+  function scheduleOutlineClose() {
+    if (outlineState.closeTimer || outlineState.touchPinned) return;
+    outlineState.closeTimer = setTimeout(() => {
+      outlineState.closeTimer = 0;
+      if (outlineState.pointerInsideRail || outlineState.pointerInsideList) return;
+      if (outlineRoot.contains(document.activeElement)) return;
+      closeOutlineOverlays(true);
+    }, OUTLINE_CLOSE_GRACE);
+  }
+
+  function closeOutlineOverlays(resetFocus = false) {
+    clearOutlineCloseTimer();
+    if (outlineState.hoverTimer) { clearTimeout(outlineState.hoverTimer); outlineState.hoverTimer = 0; }
+    if (outlineState.activeRaf) { cancelAnimationFrame(outlineState.activeRaf); outlineState.activeRaf = 0; }
+    if (outlineState.listRaf) { cancelAnimationFrame(outlineState.listRaf); outlineState.listRaf = 0; }
+    outlineState.pendingHover = null;
+    outlineState.hoverArmed = false;
+    outlineState.hoverIndex = null;
+    outlineState.focusIndex = null;
+    outlineState.pointerInsideRail = false;
+    outlineState.pointerInsideList = false;
+    outlineState.listOpen = false;
+    outlineState.listFollowing = true;
+    outlineState.listRange = null;
+    outlineState.touchPinned = false;
+    outlineHidePreview();
+    if (outlineList) outlineList.classList.add('hidden');
+    if (outlineListWindow) outlineListWindow.textContent = '';
+    if (outlineListScroll) outlineListScroll.scrollTop = 0;
+    stopOutlineLive();
+    drawOutlineTicks(null);
+    if (resetFocus && outlineRoot.contains(document.activeElement)) {
+      try { transcript.focus({ preventScroll: true }); } catch {}
+    }
+  }
+
+  function onOutlineTickPointerEnter(index, event) {
+    if (event.pointerType === 'touch') return;
+    if (outlineState.hoverSuppressed) {
+      if (Math.abs(event.clientX - outlineState.hoverSuppressX) <= 2
+        && Math.abs(event.clientY - outlineState.hoverSuppressY) <= 2) return;
+      outlineState.hoverSuppressed = false;
+    }
+    outlineState.pointerType = event.pointerType || 'mouse';
+    outlineState.pointerInsideRail = true;
+    if (outlineState.long && outlineState.listOpen) {
+      clearOutlineCloseTimer();
+      outlineState.hoverIndex = index;
+      outlineState.hoverArmed = true;
+      outlineState.listFollowing = true;
+      outlineState.listRange = outlineTickRange(index, outlineState.turns.length);
+      listScrollerCancelSmooth();
+      scrollOutlineListToTick(index, true);
+      renderOutlineListRows();
+      startOutlineLive();
+      drawOutlineTicks(outlineAttentionTick());
+      return;
+    }
+    if (outlineState.hoverArmed && outlineState.hoverIndex != null) {
+      activateOutlineTick(index, 'hover');
+      return;
+    }
+    outlineState.pendingHover = index;
+    if (outlineState.hoverTimer) return;
+    outlineState.hoverTimer = setTimeout(() => {
+      outlineState.hoverTimer = 0;
+      const pending = outlineState.pendingHover;
+      outlineState.pendingHover = null;
+      if (pending == null || !outlineState.pointerInsideRail) return;
+      outlineState.hoverArmed = true;
+      activateOutlineTick(pending, 'hover');
+    }, OUTLINE_ADJUST_DELAY);
+  }
+
+  function listScrollerCancelSmooth() {
+    if (!outlineListScroll || typeof outlineListScroll.scrollTo !== 'function') return;
+    outlineListScroll.scrollTo({ top: outlineListScroll.scrollTop, behavior: 'auto' });
+  }
+
+  function onOutlineRailLeave() {
+    outlineState.pointerInsideRail = false;
+    if (outlineState.hoverTimer) { clearTimeout(outlineState.hoverTimer); outlineState.hoverTimer = 0; }
+    outlineState.pendingHover = null;
+    outlineState.hoverArmed = false;
+    outlineState.hoverIndex = null;
+    if (outlineState.long && outlineState.listOpen) {
+      drawOutlineTicks(outlineAttentionTick());
+      scheduleOutlineClose();
+    } else {
+      paintOutlineAttention();
+      if (!outlineState.long && outlineAttentionTick() == null) stopOutlineLive();
+    }
+  }
+
+  function onOutlineListEnter() {
+    clearOutlineCloseTimer();
+    outlineState.pointerInsideList = true;
+    outlineState.listFollowing = false;
+    outlineState.listRange = null;
+    outlineState.hoverIndex = null;
+    outlineState.hoverArmed = false;
+    outlineState.pendingHover = null;
+    listScrollerCancelSmooth();
+    drawOutlineTicks(outlineAttentionTick());
+    renderOutlineListRows();
+  }
+
+  function onOutlineListLeave() {
+    outlineState.pointerInsideList = false;
+    if (outlineRoot.contains(document.activeElement)) return;
+    scheduleOutlineClose();
+  }
+
+  function onOutlineTickFocus(index, event) {
+    if (outlineState.pointerType === 'touch') return;
+    outlineState.focusIndex = index;
+    activateOutlineTick(index, 'focus');
+  }
+
+  function onOutlineTickBlur(index) {
+    if (outlineState.focusIndex !== index) return;
+    outlineState.focusIndex = null;
+    setTimeout(() => {
+      if (outlineRoot.contains(document.activeElement)) return;
+      if (outlineState.long && outlineState.listOpen) {
+        drawOutlineTicks(outlineAttentionTick());
+        scheduleOutlineClose();
+      } else {
+        paintOutlineAttention();
+        if (!outlineState.long && outlineAttentionTick() == null) stopOutlineLive();
+      }
+    }, 0);
+  }
+
+  function onOutlineTickClick(index, event) {
+    const touch = outlineState.pointerType === 'touch';
+    const count = outlineState.turns.length;
+    if (!count) return;
+    if (outlineState.long) {
+      if (touch) {
+        outlineState.touchPinned = true;
+        outlineState.hoverIndex = index;
+        outlineState.listFollowing = true;
+        outlineState.listRange = outlineTickRange(index, count);
+        if (!outlineState.listOpen) openOutlineList(index);
+        else {
+          clearOutlineCloseTimer();
+          listScrollerCancelSmooth();
+          scrollOutlineListToTick(index, true);
+          renderOutlineListRows();
+          startOutlineLive();
+          drawOutlineTicks(outlineAttentionTick());
+        }
+        return;
+      }
+      const representative = outlineRepresentative(index, count);
+      if (representative != null) jumpToOutlineTurn(outlineState.turns[representative].seq);
+      closeOutlineOverlays(true);
+      return;
+    }
+    jumpToOutlineTurn(outlineState.turns[index].seq);
+    closeOutlineOverlays(true);
+  }
+
+  function onOutlineTickKey(event, index) {
+    outlineState.pointerType = 'keyboard';
+    const count = outlineState.long ? OUTLINE_MAX_TICKS : outlineState.turns.length;
+    let next = null;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = Math.min(count - 1, index + 1);
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = Math.max(0, index - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = count - 1;
+    else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOutlineTickClick(index, event);
+      return;
+    } else if (event.key === 'Escape') {
+      if (outlineState.listOpen || !outlinePreview.classList.contains('hidden')) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeOutlineOverlays(true);
+      }
+      return;
+    }
+    if (next != null) {
+      event.preventDefault();
+      const btn = outlineRail.children[next];
+      if (btn) btn.focus();
+    }
+  }
+
+  function updateOutlineListActive() {
+    if (!outlineState.listOpen || !outlineListWindow) return;
+    for (const row of outlineListWindow.children) {
+      const active = Number(row.dataset.outlineSeq) === outlineState.activeSeq;
+      row.classList.toggle('is-active', active);
+      row.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  function scheduleOutlineActive() {
+    if (!outlineState.turns.length || !outlineRoot || outlineRoot.classList.contains('hidden')) return;
+    if (outlineState.activeRaf) return;
+    outlineState.activeRaf = requestAnimationFrame(() => {
+      outlineState.activeRaf = 0;
+      syncOutlineActive();
+    });
+  }
+
+  function syncOutlineActive() {
+    if (!outlineRoot || outlineRoot.classList.contains('hidden')) return;
+    const t = activeTab();
+    if (!t || outlineState.tabId !== t.id || !outlineState.turns.length) return;
+    const els = streamEl ? [...streamEl.querySelectorAll('.msg.user[data-outline-seq]')] : [];
+    let seq = null;
+    if (els.length) {
+      const threshold = transcript.getBoundingClientRect().top + 48;
+      let lo = 0;
+      let hi = els.length - 1;
+      let answer = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (els[mid].getBoundingClientRect().top <= threshold) { answer = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+      if (answer >= 0) seq = Number(els[answer].dataset.outlineSeq);
+    }
+    const turnIndex = seq == null ? -1 : outlineState.turns.findIndex((turn) => turn.seq === seq);
+    const activeTick = outlineActiveTick(turnIndex, outlineState.turns.length, outlineState.long);
+    if (outlineState.activeSeq === seq && outlineState.activeTick === activeTick) return;
+    outlineState.activeSeq = seq;
+    outlineState.activeTick = activeTick;
+    drawOutlineTicks(outlineAttentionTick());
+    updateOutlineListActive();
+  }
+
+  function repositionOutlineOverlays() {
+    if (!outlineRoot || outlineRoot.classList.contains('hidden')) return;
+    if (outlineState.listOpen) {
+      positionOutlineList();
+      scheduleOutlineListRows();
+    }
+    if (outlinePreview && !outlinePreview.classList.contains('hidden')) positionOutlinePreview();
+  }
+
+  function syncOutlineWidth(force = false) {
+    if (!outlineRoot) return;
+    const t = activeTab();
+    const wide = !!t && outlineWrapWidth() >= OUTLINE_MIN_WIDTH;
+    if (!force && wide === outlineState.wide) {
+      repositionOutlineOverlays();
+      return;
+    }
+    outlineState.wide = wide;
+    renderOutline(t, false);
+  }
+
+  function renderOutline(t, forceRebuild = false) {
+    if (!outlineRoot) return;
+    if (!t) {
+      outlineRoot.classList.add('hidden');
+      transcriptWrap.classList.remove('outline-active');
+      closeOutlineOverlays(true);
+      outlineState.tabId = null;
+      outlineState.turns = [];
+      outlineState.sig = '';
+      outlineState.long = false;
+      outlineState.activeSeq = null;
+      outlineState.activeTick = null;
+      outlineRail.textContent = '';
+      return;
+    }
+    const turns = outlineCollectTurns(t);
+    const wide = outlineWrapWidth() >= OUTLINE_MIN_WIDTH;
+    const enabled = S.prefs.outline !== false && wide && turns.length >= 2;
+    outlineState.wide = wide;
+    if (!enabled) {
+      outlineRoot.classList.add('hidden');
+      transcriptWrap.classList.remove('outline-active');
+      if (outlineState.tabId !== t.id || outlineState.sig) closeOutlineOverlays(true);
+      outlineState.tabId = t.id;
+      outlineState.turns = turns;
+      outlineState.sig = '';
+      outlineState.long = false;
+      outlineState.activeSeq = null;
+      outlineState.activeTick = null;
+      outlineRail.textContent = '';
+      outlineRail.classList.remove('is-capped');
+      outlineList.classList.add('hidden');
+      outlineHidePreview();
+      stopOutlineLive();
+      return;
+    }
+    outlineRoot.classList.remove('hidden');
+    transcriptWrap.classList.add('outline-active');
+    outlineState.wide = wide;
+    const sig = `${t.id}|${turns.map((turn) => turn.msgIndex).join(',')}`;
+    if (!forceRebuild && outlineState.tabId === t.id && outlineState.sig === sig) {
+      paintOutlineAttention();
+      scheduleOutlineActive();
+      repositionOutlineOverlays();
+      return;
+    }
+    closeOutlineOverlays(true);
+    outlineState.tabId = t.id;
+    outlineState.turns = turns;
+    outlineState.sig = sig;
+    outlineState.long = turns.length > OUTLINE_MAX_TICKS;
+    outlineRail.classList.toggle('is-capped', outlineState.long);
+    outlineState.activeSeq = null;
+    outlineState.activeTick = null;
+    for (const turn of turns) {
+      const el = turn.msg && turn.msg._el;
+      if (el && el.isConnected) el.dataset.outlineSeq = String(turn.seq);
+    }
+    outlineRail.textContent = '';
+    outlineRail.setAttribute('aria-label', T('Conversation outline'));
+    const count = outlineState.long ? OUTLINE_MAX_TICKS : turns.length;
+    for (let i = 0; i < count; i += 1) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'outline-tick';
+      btn.dataset.outlineTick = String(i);
+      let label;
+      if (outlineState.long) {
+        const range = outlineTickRange(i, turns.length);
+        if (range.end - range.start === 1) {
+          label = T('Turn {0} of {1}: {2}', {
+            0: range.start + 1, 1: turns.length, 2: turns[range.start].preview,
+          });
+        } else {
+          label = T('Turns {0}–{1} of {2}: {3}', {
+            0: range.start + 1, 1: range.end, 2: turns.length, 3: turns[range.start].preview,
+          });
+        }
+      } else {
+        label = outlineTurnAria(turns[i], turns.length);
+      }
+      btn.setAttribute('aria-label', label);
+      btn.innerHTML = '<span class="outline-pill"></span>';
+      btn.addEventListener('pointerenter', (event) => onOutlineTickPointerEnter(i, event));
+      btn.addEventListener('focus', (event) => onOutlineTickFocus(i, event));
+      btn.addEventListener('blur', () => onOutlineTickBlur(i));
+      btn.addEventListener('click', (event) => onOutlineTickClick(i, event));
+      btn.addEventListener('keydown', (event) => onOutlineTickKey(event, i));
+      btn.addEventListener('pointerdown', (event) => {
+        outlineState.pointerType = event.pointerType || 'mouse';
+      });
+      outlineRail.appendChild(btn);
+    }
+    drawOutlineTicks(null);
+    scheduleOutlineActive();
+  }
+
+  function jumpToOutlineTurn(seq) {
+    const t = activeTab();
+    if (!t) return;
+    const turn = outlineTurnBySeq(seq);
+    if (!turn) return;
+    const msgIndex = turn.msgIndex;
+    outlineState.hoverSuppressed = true;
+    outlineState.hoverSuppressX = outlineState.lastPointerX;
+    outlineState.hoverSuppressY = outlineState.lastPointerY;
+    t.stick = false;
+    t._pinTurn = false;
+    releasePin(t);
+    closeOutlineOverlays();
+    if (!turn.msg._el || msgIndex < (t.msgStart ?? 0)) {
+      t.msgStart = Math.max(0, Math.min(t.msgStart ?? 0, msgIndex - 30));
+      t._scrollGuardUntil = performance.now() + 250;
+      renderTranscript();
+    }
+    requestAnimationFrame(() => {
+      if (activeTab() !== t) return;
+      const target = t.msgs[msgIndex];
+      const el = target && target._el;
+      if (!el) return;
+      const trRect = transcript.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      const top = transcript.scrollTop + (er.top - trRect.top) - 16;
+      t._scrollGuardUntil = performance.now() + 120;
+      t.programmaticScroll = true;
+      transcript.scrollTop = Math.max(0, top);
+      t.scrollTop = transcript.scrollTop;
+      updateJump();
+      scheduleOutlineActive();
+    });
+  }
+
+  if (outlineRail) {
+    outlineRail.addEventListener('pointerleave', onOutlineRailLeave);
+    outlineRail.addEventListener('wheel', (event) => {
+      if (!outlineState.long || !outlineState.listOpen) return;
+      if (event.deltaY === 0) return;
+      event.preventDefault();
+      outlineState.listFollowing = false;
+      outlineState.listRange = null;
+      outlineState.touchPinned = false;
+      const scale = event.deltaMode === 1 ? OUTLINE_ROW_HEIGHT
+        : event.deltaMode === 2 ? outlineListScroll.clientHeight : 1;
+      outlineListScroll.scrollTop += event.deltaY * scale;
+      scheduleOutlineListRows();
+    }, { passive: false });
+  }
+  if (outlineList) {
+    outlineList.addEventListener('pointerenter', onOutlineListEnter);
+    outlineList.addEventListener('pointerleave', onOutlineListLeave);
+  }
+  if (outlineListScroll) {
+    outlineListScroll.addEventListener('scroll', scheduleOutlineListRows, { passive: true });
+    outlineListScroll.addEventListener('pointerdown', () => {
+      outlineState.listFollowing = false;
+      outlineState.listRange = null;
+      outlineState.touchPinned = true;
+      drawOutlineTicks(outlineAttentionTick());
+    }, { passive: true });
+  }
+  if (outlineRoot) {
+    outlineRoot.addEventListener('focusout', () => {
+      requestAnimationFrame(() => {
+        if (outlineRoot.contains(document.activeElement)) return;
+        if (outlineState.pointerInsideRail || outlineState.pointerInsideList) return;
+        if (outlineState.long && outlineState.listOpen) scheduleOutlineClose();
+        else {
+          paintOutlineAttention();
+          if (!outlineState.long && outlineAttentionTick() == null) stopOutlineLive();
+        }
+      });
+    });
+  }
+  document.addEventListener('pointermove', (event) => {
+    outlineState.lastPointerX = event.clientX;
+    outlineState.lastPointerY = event.clientY;
+    outlineState.hoverSuppressed = false;
+  }, { passive: true });
+  document.addEventListener('pointerdown', (event) => {
+    outlineState.lastPointerX = event.clientX;
+    outlineState.lastPointerY = event.clientY;
+    if (outlineRoot && outlineRoot.contains(event.target)) {
+      outlineState.pointerType = event.pointerType || 'mouse';
+      return;
+    }
+    if (outlineState.listOpen) closeOutlineOverlays(true);
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    outlineState.pointerType = 'keyboard';
+    if (event.key !== 'Escape') return;
+    if (!outlineRoot || outlineRoot.classList.contains('hidden')) return;
+    if (S.settingsOpen || S.modal || S.menu || S.popover) return;
+    const lightbox = $('lightbox');
+    if (lightbox && !lightbox.classList.contains('hidden')) return;
+    const open = outlineState.listOpen || !outlinePreview.classList.contains('hidden');
+    if (!open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeOutlineOverlays(true);
+  }, true);
+  window.addEventListener('blur', () => {
+    if (outlineState.listOpen || !outlinePreview.classList.contains('hidden')) closeOutlineOverlays(true);
+  });
+  document.addEventListener('pointerout', (event) => {
+    if (!event.relatedTarget && (outlineState.listOpen || !outlinePreview.classList.contains('hidden'))) {
+      closeOutlineOverlays(true);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && (outlineState.listOpen || !outlinePreview.classList.contains('hidden'))) {
+      closeOutlineOverlays(true);
+    }
   });
 
   function openMobileRail() {

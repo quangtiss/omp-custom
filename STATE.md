@@ -4,6 +4,44 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
 Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
 Cập nhật: 2026-12-30.
 
+## Conversation outline kiểu Paseo (2026-12-30, v0.8.25)
+
+- **Feature:** dải vạch mỏng ở mép trái vùng chat, mỗi user prompt một tick
+  (slot 8px, pill resting 10×2, active 18×2); hover/focus sau 150ms intent mở
+  card 320px ở bên phải gồm prompt 2 dòng + trích reply assistant `↳` 2 dòng
+  (placeholder `Đang trả lời…`/`Chưa có trả lời` khi chưa có, tự cập nhật 400ms
+  khi stream); click tick nhảy thẳng tới prompt và tắt overlay; focus bàn phím
+  hiện preview, mũi tên di chuyển tick, Escape đóng. Tick active bám vị trí đọc
+  (prompt cuối có top ≤ transcript top + 48), pill hover phóng to theo hàm
+  raised-cosine bán kính 3 (26×4) và tắt transition khi reduced-motion.
+- **Chat dài (>24 prompt):** rail cố định 24 tick tỉ lệ `[floor(k*n/24),
+  floor((k+1)*n/24))`, cao 192px; hover/focus tick mở popover list 340×~324
+  bên phải, ảo hoá 7 hàng 44px (overscan 4), tự cuộn giữa range đang hover và
+  tô nền `in-range`; wheel trên rail/list cuộn list, pointer vào list thì dừng
+  follow, rời list đóng sau 160ms; click hàng nhảy + đóng; click mouse/keyboard
+  tick nhảy prompt đại diện (đầu/cuối/giữa range) rồi đóng; touch tap tick chỉ
+  mở list (không nhảy), tap hàng mới nhảy, tap ngoài/Escape/blur/pointerout/
+  visibility/pane switch đều đóng. Giữ pointer đứng yên sau jump sang history
+  chưa render sẽ không tự mở lại list nhờ `hoverSuppressed` theo toạ độ pointer.
+- **Dữ liệu & UI:** không đổi server; turn dựng từ `t.msgs` (user mở turn, reply
+  lấy assistant/notice cuối, clamp 120/160 ký tự, clean markdown nhẹ). Panel
+  rộng ≥700px + viewport >640px mới hiện như affordance desktop của Paseo; gutter
+  trái 64px và composer padding đối xứng 64px để cột chat thẳng hàng; màn hẹp/
+  mobile ẩn hoàn toàn và trả padding 32px. Thêm preference `outline` (mặc định
+  bật), toggle `Conversation outline` trong Settings → Appearance, reset
+  appearance bật lại; i18n VI cho nhãn/tooltip/aria.
+- **Sửa kèm:** `drawDragon` nhận entries array từ ResizeObserver khi composer đổi
+  width (outline bật padding) làm path SVG `NaN`; chỉ nhận phase dạng number hữu
+  hạn, mặc định 0.
+- **Test:** E2E fixture 12 turn (short) + 60 turn (long) kiểm tra tick/gutter,
+  active theo scroll, hover-intent preview prompt+reply, rời rail/Escape/blur đóng,
+  click nhảy, focus bàn phím, toggle Appearance, ẩn/trả lại theo viewport, rail
+  24 tick cao 192, list ảo hoá giữa range/in-range/wheel/freeze/grace, click đại
+  diện, outside pointerdown, touch tap mở list/ngoài/hàng nhảy, không page/console
+  error; smoke riêng xác nhận jump turn đầu chưa nạp (fixture 150 turn) và ảnh
+  audit `/tmp/omp-outline-shots` (không commit). Unit, cargo 38 test, live,
+  install-update, todo-progress, spirit-check giữ xanh.
+
 ## Scroll xuống cuối không kẹt, nút Latest đáng tin (2026-12-30, v0.8.24)
 
 - **Case:** chat dài đang stream, cuộn xuống bằng wheel/touch đôi khi không tới

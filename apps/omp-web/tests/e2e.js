@@ -334,7 +334,7 @@ const check = (name, ok, detail) => {
     // bottom instead of consuming the gesture into the streaming card body.
     const sc = await page.evaluate(() => {
       const tr = document.getElementById('transcript').getBoundingClientRect();
-      return { x: tr.left + 8, y: tr.top + tr.height / 2 };
+      return { x: tr.left + 52, y: tr.top + tr.height / 2 };
     });
     await page.mouse.move(sc.x, sc.y);
     await page.mouse.wheel(0, -110);
@@ -2974,6 +2974,389 @@ const check = (name, ok, detail) => {
     check('reloading keeps the goal-first title identical', reloadedTitle === titleObjective, JSON.stringify({ reloadedTitle }));
     await titleCtx.close();
     fs.rmSync(goalSession, { force: true });
+
+    // Conversation outline: thin turn ticks on the chat's left edge, prompt +
+    // reply preview on hover/focus, click-to-jump, active tick from reading
+    // position, capped 24-tick rail + scrubbable virtualized list past 24 turns.
+    const writeOutlineFixture = (name, turns, baseMs) => {
+      const tag = `OUTLINE ${name.toUpperCase()}`;
+      const rows = [{
+        type: 'session', version: 3, id: `outline-${name}`,
+        timestamp: new Date(baseMs).toISOString(), cwd: PROJECT_DIR,
+      }];
+      for (let i = 1; i <= turns; i += 1) {
+        const num = String(i).padStart(3, '0');
+        const t = baseMs + i * 5000;
+        const prompt = `${tag} #${num}: discuss turn ${i} in detail`;
+        const reply = `Reply ${tag} #${num}: answer for turn ${i} with a moderately long explanation that reliably wraps across multiple lines in the transcript.`;
+        rows.push({
+          type: 'message', timestamp: new Date(t).toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: prompt }] },
+        });
+        rows.push({
+          type: 'message', timestamp: new Date(t + 1000).toISOString(),
+          message: { role: 'assistant', content: [{ type: 'text', text: reply }] },
+        });
+      }
+      const file = path.join(SESSION_DIR, `${new Date(baseMs).toISOString().replace(/[:.]/g, '-')}_outline-${name}.jsonl`);
+      fs.mkdirSync(SESSION_DIR, { recursive: true });
+      fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    };
+    writeOutlineFixture('short', 12, Date.now() - 900000);
+    writeOutlineFixture('long', 60, Date.now() - 600000);
+
+    const outlineCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const outlinePage = await outlineCtx.newPage();
+    const outlineErrors = [];
+    outlinePage.on('pageerror', (e) => outlineErrors.push(e.message));
+    outlinePage.on('console', (m) => { if (m.type() === 'error') outlineErrors.push(`console: ${m.text()}`); });
+    await outlinePage.goto(url);
+    await outlinePage.waitForSelector('.session', { timeout: 15000 });
+    const openOutlineSession = async (prefix, users) => {
+      const row = outlinePage.locator('.session', { hasText: prefix }).first();
+      await row.waitFor({ state: 'visible', timeout: 10000 });
+      await row.locator('.session-main').click();
+      await outlinePage.waitForFunction(({ n, label }) => {
+        const msgs = [...document.querySelectorAll('.msg.user')];
+        return msgs.length >= n && msgs.some((m) => m.textContent.includes(label));
+      }, { n: users, label: prefix }, { timeout: 15000 });
+      await outlinePage.waitForSelector('#chatOutlineRoot:not(.hidden)', { timeout: 5000 });
+      await outlinePage.waitForTimeout(700);
+    };
+
+    await openOutlineSession('OUTLINE SHORT #001', 12);
+    const shortOutline = await outlinePage.evaluate(() => ({
+      hidden: document.getElementById('chatOutlineRoot').classList.contains('hidden'),
+      activeWrap: document.getElementById('transcriptWrap').classList.contains('outline-active'),
+      ticks: [...document.querySelectorAll('.outline-tick')].map((b) => ({
+        label: b.getAttribute('aria-label'), active: b.classList.contains('is-active'),
+        current: b.getAttribute('aria-current'),
+      })),
+      capped: document.getElementById('chatOutline').classList.contains('is-capped'),
+      listHidden: document.getElementById('outlineList').classList.contains('hidden'),
+      previewHidden: document.getElementById('outlinePreview').classList.contains('hidden'),
+      composerPad: parseFloat(getComputedStyle(document.getElementById('composerWrap')).paddingLeft),
+    }));
+    check('short chat shows one tick per turn with an aligned composer gutter',
+      !shortOutline.hidden && shortOutline.activeWrap && shortOutline.ticks.length === 12
+        && !shortOutline.capped && shortOutline.ticks[1].label.includes('OUTLINE SHORT #002')
+        && shortOutline.listHidden && shortOutline.previewHidden && Math.abs(shortOutline.composerPad - 64) <= 1,
+      JSON.stringify(shortOutline));
+
+    const tickBox = async (page, index) => await page.locator('.outline-tick').nth(index).boundingBox();
+    const crossPoint = await outlinePage.evaluate(() => {
+      const wr = document.getElementById('transcriptWrap').getBoundingClientRect();
+      return { x: wr.right - 60, y: wr.top + 100 };
+    });
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    await outlinePage.mouse.wheel(0, -5000);
+    await outlinePage.waitForTimeout(300);
+    const topActive = await outlinePage.evaluate(() => ({
+      active: [...document.querySelectorAll('.outline-tick')].findIndex((b) => b.classList.contains('is-active')),
+      current: document.querySelector('.outline-tick')?.getAttribute('aria-current'),
+      scrollTop: Math.round(document.getElementById('transcript').scrollTop),
+    }));
+    check('scrolling to the top selects the first outline tick',
+      topActive.active === 0 && topActive.current === 'true' && topActive.scrollTop <= 2, JSON.stringify(topActive));
+
+    const readingDelta = await outlinePage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const user = document.querySelectorAll('.msg.user')[3];
+      const desired = tr.scrollTop + user.getBoundingClientRect().top - tr.getBoundingClientRect().top - 16;
+      return Math.max(0, desired - tr.scrollTop);
+    });
+    await outlinePage.mouse.wheel(0, readingDelta);
+    await outlinePage.waitForTimeout(300);
+    const readingActive = await outlinePage.evaluate(() => ({
+      active: [...document.querySelectorAll('.outline-tick')].findIndex((b) => b.classList.contains('is-active')),
+      scrollTop: Math.round(document.getElementById('transcript').scrollTop),
+    }));
+    check('reading position moves the active outline tick', readingActive.active === 3 && readingActive.scrollTop > 20, JSON.stringify({ readingDelta, readingActive }));
+    const tick1 = await tickBox(outlinePage, 1);
+    await outlinePage.mouse.move(tick1.x + 12, tick1.y + tick1.height / 2);
+    await outlinePage.waitForTimeout(60);
+    const earlyPreviewHidden = await outlinePage.evaluate(() => document.getElementById('outlinePreview').classList.contains('hidden'));
+    await outlinePage.waitForTimeout(280);
+    const preview = await outlinePage.evaluate(() => {
+      const card = document.getElementById('outlinePreview');
+      const tick = document.querySelectorAll('.outline-tick')[1].getBoundingClientRect();
+      const r = card.getBoundingClientRect();
+      return {
+        hidden: card.classList.contains('hidden'),
+        prompt: card.querySelector('.outline-preview-prompt')?.textContent || '',
+        reply: card.querySelector('.outline-preview-reply')?.textContent || '',
+        empty: card.querySelector('.outline-preview-reply')?.classList.contains('is-empty'),
+        rightOfRail: r.left >= tick.right - 1 && r.right <= innerWidth + 1,
+        pillW: parseFloat(getComputedStyle(document.querySelectorAll('.outline-tick')[1].querySelector('.outline-pill')).width),
+      };
+    });
+    check('hovering a tick previews its prompt and reply after intent delay',
+      earlyPreviewHidden && !preview.hidden && preview.prompt.includes('OUTLINE SHORT #002')
+        && preview.reply.includes('answer for turn 2') && preview.empty === false
+        && preview.rightOfRail && preview.pillW >= 24,
+      JSON.stringify({ earlyPreviewHidden, ...preview }));
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    await outlinePage.waitForTimeout(150);
+    check('leaving the rail hides the preview',
+      await outlinePage.evaluate(() => document.getElementById('outlinePreview').classList.contains('hidden')));
+
+    await outlinePage.mouse.move(tick1.x + 12, tick1.y + tick1.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.mouse.click(tick1.x + 12, tick1.y + tick1.height / 2);
+    await outlinePage.waitForTimeout(500);
+    const jumped = await outlinePage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const visible = [...document.querySelectorAll('.msg.user')].map((el, i) => ({
+        i, top: el.getBoundingClientRect().top - tr.getBoundingClientRect().top,
+      })).filter((x) => x.top > -24 && x.top < 120);
+      return {
+        visible,
+        previewHidden: document.getElementById('outlinePreview').classList.contains('hidden'),
+        active: [...document.querySelectorAll('.outline-tick')].findIndex((b) => b.classList.contains('is-active')),
+      };
+    });
+    check('clicking a short tick jumps to that turn and closes the preview',
+      jumped.previewHidden && jumped.visible.some((x) => x.i === 1 && x.top >= 0 && x.top <= 80) && jumped.active === 1,
+      JSON.stringify(jumped));
+
+    await outlinePage.locator('.outline-tick').nth(2).focus();
+    await outlinePage.waitForTimeout(150);
+    const focusPreview = await outlinePage.evaluate(() => ({
+      hidden: document.getElementById('outlinePreview').classList.contains('hidden'),
+      prompt: document.querySelector('#outlinePreview .outline-preview-prompt')?.textContent || '',
+    }));
+    check('keyboard focus previews the tick', !focusPreview.hidden && focusPreview.prompt.includes('OUTLINE SHORT #003'), JSON.stringify(focusPreview));
+    await outlinePage.keyboard.press('Escape');
+    await outlinePage.waitForTimeout(120);
+    check('Escape closes the outline preview',
+      await outlinePage.evaluate(() => document.getElementById('outlinePreview').classList.contains('hidden')));
+
+    await outlinePage.mouse.move(tick1.x + 12, tick1.y + tick1.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await outlinePage.waitForTimeout(100);
+    check('window blur dismisses the outline preview',
+      await outlinePage.evaluate(() => document.getElementById('outlinePreview').classList.contains('hidden')));
+
+    await outlinePage.keyboard.press('Alt+,');
+    await outlinePage.waitForSelector('[data-settings-tab="appearance"]', { timeout: 4000 });
+    await outlinePage.click('[data-settings-tab="appearance"]');
+    await outlinePage.waitForSelector('#setShowOutline', { state: 'visible' });
+    const outlinePrefDefault = await outlinePage.evaluate(() => document.getElementById('setShowOutline').checked);
+    await outlinePage.click('#setShowOutline');
+    await outlinePage.waitForTimeout(200);
+    const prefOff = await outlinePage.evaluate(() => ({
+      hidden: document.getElementById('chatOutlineRoot').classList.contains('hidden'),
+      activeWrap: document.getElementById('transcriptWrap').classList.contains('outline-active'),
+    }));
+    await outlinePage.click('#setShowOutline');
+    await outlinePage.waitForTimeout(200);
+    const prefOn = await outlinePage.evaluate(() => ({
+      hidden: document.getElementById('chatOutlineRoot').classList.contains('hidden'),
+      ticks: document.querySelectorAll('.outline-tick').length,
+    }));
+    check('Appearance toggle controls the conversation outline',
+      outlinePrefDefault && prefOff.hidden && !prefOff.activeWrap
+        && !prefOn.hidden && prefOn.ticks === 12,
+      JSON.stringify({ outlinePrefDefault, prefOff, prefOn }));
+    await outlinePage.click('#settingsBack');
+    await outlinePage.waitForTimeout(250);
+
+    await outlinePage.setViewportSize({ width: 390, height: 844 });
+    await outlinePage.waitForTimeout(450);
+    const narrowOutline = await outlinePage.evaluate(() => {
+      const root = document.getElementById('chatOutlineRoot');
+      return {
+        display: getComputedStyle(root).display,
+        hidden: root.classList.contains('hidden'),
+        activeWrap: document.getElementById('transcriptWrap').classList.contains('outline-active'),
+        overflow: document.documentElement.scrollWidth <= innerWidth + 1,
+      };
+    });
+    check('narrow screens hide the outline and drop its gutter',
+      narrowOutline.display === 'none' && narrowOutline.hidden && !narrowOutline.activeWrap && narrowOutline.overflow,
+      JSON.stringify(narrowOutline));
+    await outlinePage.setViewportSize({ width: 1440, height: 900 });
+    await outlinePage.waitForTimeout(500);
+    check('widening the chat brings the outline back',
+      await outlinePage.evaluate(() => !document.getElementById('chatOutlineRoot').classList.contains('hidden')
+        && document.querySelectorAll('.outline-tick').length === 12));
+
+    await openOutlineSession('OUTLINE LONG #001', 60);
+    const longOutline = await outlinePage.evaluate(() => {
+      const rail = document.getElementById('chatOutline').getBoundingClientRect();
+      return {
+        ticks: [...document.querySelectorAll('.outline-tick')].map((b) => b.getAttribute('aria-label')),
+        capped: document.getElementById('chatOutline').classList.contains('is-capped'),
+        railH: Math.round(rail.height),
+      };
+    });
+    check('long chats cap the rail at 24 proportional ticks',
+      longOutline.ticks.length === 24 && longOutline.capped && Math.abs(longOutline.railH - 192) <= 2
+        && longOutline.ticks[5].includes('OUTLINE LONG #013'),
+      JSON.stringify(longOutline));
+
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    const tick5 = await tickBox(outlinePage, 5);
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(60);
+    const earlyListHidden = await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden'));
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    await outlinePage.waitForTimeout(300);
+    const crossHidden = await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden'));
+    check('hover intent and horizontal crossing do not open the long outline list',
+      earlyListHidden && crossHidden, JSON.stringify({ earlyListHidden, crossHidden }));
+
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(280);
+    const longList = await outlinePage.evaluate(() => {
+      const list = document.getElementById('outlineList');
+      const wrap = document.getElementById('transcriptWrap').getBoundingClientRect();
+      const r = list.getBoundingClientRect();
+      const rows = [...list.querySelectorAll('.outline-list-row')];
+      return {
+        hidden: list.classList.contains('hidden'),
+        rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+        wrap: { left: wrap.left, right: wrap.right, top: wrap.top, bottom: wrap.bottom },
+        rows: rows.length,
+        scrollerTop: document.getElementById('outlineListScroll').scrollTop,
+        prompts: rows.map((row) => row.querySelector('.outline-list-prompt')?.textContent || ''),
+        replies: rows.map((row) => row.querySelector('.outline-list-reply')?.textContent || ''),
+        inRange: rows.filter((row) => row.classList.contains('in-range')).map((row) => row.querySelector('.outline-list-prompt')?.textContent || ''),
+        previewHidden: document.getElementById('outlinePreview').classList.contains('hidden'),
+      };
+    });
+    check('hovering a capped tick opens a centered, virtualized outline list',
+      !longList.hidden && longList.rows > 0 && longList.rows < 60 && longList.scrollerTop > 0
+        && longList.rect.left >= longList.wrap.left && longList.rect.right <= longList.wrap.right
+        && longList.rect.top >= longList.wrap.top && longList.rect.bottom <= longList.wrap.bottom
+        && longList.inRange.some((p) => p.includes('OUTLINE LONG #013'))
+        && longList.inRange.some((p) => p.includes('OUTLINE LONG #015'))
+        && longList.replies.every((t) => /Reply OUTLINE LONG #?\d+/.test(t))
+        && longList.previewHidden,
+      JSON.stringify(longList));
+
+    const listBox = await outlinePage.locator('#outlineList').boundingBox();
+    await outlinePage.mouse.move(listBox.x + listBox.width / 2, listBox.y + listBox.height / 2);
+    await outlinePage.waitForTimeout(200);
+    const listBeforeWheel = await outlinePage.evaluate(() => ({
+      top: document.getElementById('outlineListScroll').scrollTop,
+      hidden: document.getElementById('outlineList').classList.contains('hidden'),
+    }));
+    await outlinePage.mouse.wheel(0, 600);
+    await outlinePage.waitForTimeout(260);
+    const listAfterWheel = await outlinePage.evaluate(() => ({
+      top: document.getElementById('outlineListScroll').scrollTop,
+      hidden: document.getElementById('outlineList').classList.contains('hidden'),
+      rows: document.querySelectorAll('.outline-list-row').length,
+    }));
+    check('entering the list freezes scrubbing and wheel scrolls it',
+      !listBeforeWheel.hidden && listAfterWheel.top > listBeforeWheel.top && !listAfterWheel.hidden
+        && listAfterWheel.rows > 0 && listAfterWheel.rows < 60,
+      JSON.stringify({ listBeforeWheel, listAfterWheel }));
+
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    await outlinePage.waitForTimeout(360);
+    check('leaving the list closes it after the grace delay',
+      await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden')));
+
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.mouse.click(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(500);
+    const tickJump = await outlinePage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const visible = [...document.querySelectorAll('.msg.user')].map((el) => ({
+        text: el.textContent.trim(), top: el.getBoundingClientRect().top - tr.getBoundingClientRect().top,
+      })).filter((x) => x.top > -24 && x.top < 120);
+      return {
+        visible,
+        listHidden: document.getElementById('outlineList').classList.contains('hidden'),
+        active: [...document.querySelectorAll('.outline-tick')].findIndex((b) => b.classList.contains('is-active')),
+      };
+    });
+    check('mouse click on a capped tick jumps to its representative turn',
+      tickJump.listHidden && tickJump.visible.some((x) => x.text.includes('OUTLINE LONG #014') && x.top >= 0 && x.top <= 80)
+        && tickJump.active === 5,
+      JSON.stringify(tickJump));
+
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.mouse.click(crossPoint.x, crossPoint.y);
+    await outlinePage.waitForTimeout(200);
+    check('outside pointerdown closes the outline list',
+      await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden')));
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.keyboard.press('Escape');
+    await outlinePage.waitForTimeout(120);
+    check('Escape closes the outline list',
+      await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden')));
+    await outlinePage.mouse.move(crossPoint.x, crossPoint.y);
+    await outlinePage.waitForTimeout(200);
+    await outlinePage.mouse.move(tick5.x + 12, tick5.y + tick5.height / 2);
+    await outlinePage.waitForTimeout(280);
+    await outlinePage.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await outlinePage.waitForTimeout(120);
+    check('window blur closes the outline list',
+      await outlinePage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden')));
+    check('no page errors in the outline pass', outlineErrors.length === 0, outlineErrors.join('; '));
+    await outlineCtx.close();
+
+    const touchCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, hasTouch: true });
+    const touchPage = await touchCtx.newPage();
+    const touchErrors = [];
+    touchPage.on('pageerror', (e) => touchErrors.push(e.message));
+    touchPage.on('console', (m) => { if (m.type() === 'error') touchErrors.push(`console: ${m.text()}`); });
+    await touchPage.goto(url);
+    await touchPage.waitForSelector('.session', { timeout: 15000 });
+    const touchRow = touchPage.locator('.session', { hasText: 'OUTLINE LONG #001' }).first();
+    await touchRow.locator('.session-main').click();
+    await touchPage.waitForFunction(() => document.querySelectorAll('.msg.user').length >= 60, null, { timeout: 15000 });
+    await touchPage.waitForSelector('#chatOutlineRoot:not(.hidden)', { timeout: 5000 });
+    await touchPage.waitForTimeout(300);
+    const touchTick5 = await tickBox(touchPage, 5);
+    const beforeTouch = await touchPage.evaluate(() => document.getElementById('transcript').scrollTop);
+    await touchPage.touchscreen.tap(touchTick5.x + touchTick5.width / 2, touchTick5.y + touchTick5.height / 2);
+    await touchPage.waitForTimeout(350);
+    const touchOpened = await touchPage.evaluate(() => ({
+      listHidden: document.getElementById('outlineList').classList.contains('hidden'),
+      scrollTop: document.getElementById('transcript').scrollTop,
+      rows: document.querySelectorAll('.outline-list-row').length,
+    }));
+    check('touch tapping a capped tick opens the list instead of jumping',
+      !touchOpened.listHidden && touchOpened.rows > 0 && Math.abs(touchOpened.scrollTop - beforeTouch) <= 2,
+      JSON.stringify({ beforeTouch, touchOpened }));
+    const touchCross = await touchPage.evaluate(() => {
+      const wr = document.getElementById('transcriptWrap').getBoundingClientRect();
+      return { x: wr.right - 60, y: wr.top + 100 };
+    });
+    await touchPage.touchscreen.tap(touchCross.x, touchCross.y);
+    await touchPage.waitForTimeout(250);
+    check('touch outside closes the outline list',
+      await touchPage.evaluate(() => document.getElementById('outlineList').classList.contains('hidden')));
+    await touchPage.touchscreen.tap(touchTick5.x + touchTick5.width / 2, touchTick5.y + touchTick5.height / 2);
+    await touchPage.waitForTimeout(300);
+    const touchTarget = touchPage.locator('.outline-list-row', { hasText: 'OUTLINE LONG #014' }).first();
+    await touchTarget.waitFor({ state: 'visible', timeout: 3000 });
+    const touchRowBox = await touchTarget.boundingBox();
+    await touchPage.touchscreen.tap(touchRowBox.x + touchRowBox.width / 2, touchRowBox.y + touchRowBox.height / 2);
+    await touchPage.waitForTimeout(450);
+    const touchJump = await touchPage.evaluate(() => {
+      const tr = document.getElementById('transcript');
+      const visible = [...document.querySelectorAll('.msg.user')].map((el) => ({
+        text: el.textContent.trim(), top: el.getBoundingClientRect().top - tr.getBoundingClientRect().top,
+      })).filter((x) => x.top > -24 && x.top < 120);
+      return {
+        visible,
+        listHidden: document.getElementById('outlineList').classList.contains('hidden'),
+      };
+    });
+    check('touch tapping an outline row jumps and closes the list',
+      touchJump.listHidden && touchJump.visible.some((x) => x.text.includes('OUTLINE LONG #014') && x.top >= 0 && x.top <= 80),
+      JSON.stringify(touchJump));
+    check('no page errors in the outline touch pass', touchErrors.length === 0, touchErrors.join('; '));
+    await touchCtx.close();
 
   } finally {
     fs.rmSync(path.join(SESSION_DIR, '.no-session-file'), { force: true });
