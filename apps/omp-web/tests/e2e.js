@@ -2932,6 +2932,59 @@ const check = (name, ok, detail) => {
     });
     check('the mobile rail opens as a drawer inside the viewport',
       mobileRail.open && mobileRail.scrim && mobileRail.expanded === 'true', JSON.stringify(mobileRail));
+    await mobilePage.keyboard.press('Escape');
+    await mobilePage.waitForTimeout(250);
+    const railClosed = await mobilePage.evaluate(() => ({
+      open: document.getElementById('app').classList.contains('mobile-rail-open'),
+      scrim: document.getElementById('railScrim').classList.contains('hidden'),
+    }));
+    check('Escape closes the mobile rail drawer', !railClosed.open && railClosed.scrim, JSON.stringify(railClosed));
+    await mobilePage.click('#mobilePanel');
+    await mobilePage.waitForTimeout(300);
+    const mobilePanel = await mobilePage.evaluate(() => {
+      const panel = document.getElementById('activity');
+      const r = panel.getBoundingClientRect();
+      return {
+        visible: getComputedStyle(panel).display !== 'none',
+        inside: r.left >= 0 && r.width <= innerWidth && r.right <= innerWidth + 1,
+        scrim: !document.getElementById('panelScrim').classList.contains('hidden'),
+        expanded: document.getElementById('mobilePanel').getAttribute('aria-expanded'),
+        tabs: document.querySelectorAll('#sideTabs .side-tab').length,
+        closeVisible: getComputedStyle(document.getElementById('sidePanelClose')).display !== 'none',
+      };
+    });
+    check('the mobile side panel opens as a drawer with all tabs and a close button',
+      mobilePanel.visible && mobilePanel.inside && mobilePanel.scrim && mobilePanel.expanded === 'true'
+        && mobilePanel.tabs === 4 && mobilePanel.closeVisible,
+      JSON.stringify(mobilePanel));
+    await mobilePage.click('#sidePanelClose');
+    await mobilePage.waitForTimeout(200);
+    const panelClosedByX = await mobilePage.evaluate(() => !document.getElementById('app').classList.contains('mobile-panel-open'));
+    check('the close button closes the mobile side panel', panelClosedByX);
+    await mobilePage.click('#mobilePanel');
+    await mobilePage.waitForTimeout(200);
+    await mobilePage.keyboard.press('Escape');
+    await mobilePage.waitForTimeout(250);
+    const panelClosed = await mobilePage.evaluate(() => ({
+      open: document.getElementById('app').classList.contains('mobile-panel-open'),
+      scrim: document.getElementById('panelScrim').classList.contains('hidden'),
+    }));
+    check('Escape closes the mobile side panel drawer', !panelClosed.open && panelClosed.scrim, JSON.stringify(panelClosed));
+    await mobilePage.click('#moreBtn');
+    await mobilePage.waitForSelector('.menu', { timeout: 4000 });
+    await mobilePage.locator('.menu-item', { hasText: /Cài đặt|Settings/i }).first().click();
+    await mobilePage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    await mobilePage.waitForTimeout(250);
+    const mobileSettings = await mobilePage.evaluate(() => {
+      const tabs = [...document.querySelectorAll('[data-settings-tab]')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.dataset.settingsTab, width: Math.round(r.width), left: Math.round(r.left), right: Math.round(r.right) };
+      });
+      return { tabs, firstThreeInView: tabs.slice(0, 3).every((t) => t.left >= 0 && t.right <= innerWidth + 1), compact: tabs.every((t) => t.width < 170) };
+    });
+    check('mobile settings tabs stay compact and scrollable',
+      mobileSettings.tabs.length === 7 && mobileSettings.compact && mobileSettings.firstThreeInView,
+      JSON.stringify(mobileSettings));
     check('no page errors on mobile', mobileErrors.length === 0, mobileErrors.join('; '));
     await mobileCtx.close();
 
@@ -3625,6 +3678,19 @@ const check = (name, ok, detail) => {
     await findPage.waitForSelector('[data-settings-tab="appearance"]', { timeout: 4000 });
     await findPage.click('[data-settings-tab="appearance"]');
     await findPage.waitForSelector('#setTheme', { state: 'visible' });
+    await findPage.click('[data-settings-tab="notifications"]');
+    await findPage.waitForTimeout(200);
+    const notifyLayout = await findPage.evaluate(() => {
+      const btn = document.getElementById('enableNotify').getBoundingClientRect();
+      const state = document.getElementById('notifyState').getBoundingClientRect();
+      return { btnWidth: Math.round(btn.width), btnTop: Math.round(btn.top), stateTop: Math.round(state.top) };
+    });
+    check('notification enable stays a compact inline action', notifyLayout.btnWidth <= 110 && Math.abs(notifyLayout.btnTop - notifyLayout.stateTop) <= 4, JSON.stringify(notifyLayout));
+    await findPage.click('[data-settings-tab="models"]');
+    await findPage.waitForTimeout(200);
+    check('Models settings description is localized', /Mọi provider omp/.test(await findPage.textContent('[data-settings-pane="models"] p')));
+    await findPage.click('[data-settings-tab="appearance"]');
+    await findPage.waitForTimeout(150);
     await findPage.selectOption('#setTheme', 'system');
     await findPage.waitForTimeout(150);
     const systemTheme = await findPage.evaluate(() => ({

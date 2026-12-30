@@ -2,7 +2,42 @@
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-  Cập nhật: 2026-12-30.
+  Cập nhật: 2026-12-31.
+
+## Audit UI/UX toàn bộ + sửa cân đối mobile/desktop (2026-12-31, v0.8.28)
+
+- **Nguồn rà & ảnh audit:** chụp 40 frame trong `/tmp/omp-ui-audit-2026-12-31/`
+  (không commit): empty dark, chat rich 2 turn + outline hover/find, lightbox,
+  find, Settings 7 tab dark + Appearance light, chat light, command palette,
+  plus/more menu, model/effort popover, shortcuts modal, goal compose/active/manage,
+  Files tree/source/Markdown preview, Diffs, Tasks, Session, new-chat options,
+  folder/path modal, tool approval prompt, mobile empty/rail/chat/panel/more/settings.
+  Metrics tự động: 0 overflow ngang ở mọi màn; title dài chỉ ellipsis đúng chủ ý.
+- **Lỗi/lệch tìm và sửa:**
+  - `<1100px` ẩn `.activity` hoàn toàn nên Files/Diffs/Tasks không với tới được:
+    thêm nút topbar `#mobilePanel` + drawer phải 86vw có scrim, nút X
+    `#sidePanelClose`, đóng bằng Escape; `setSideTab(..., true)` từ palette/file
+    link mở panel trên mobile; mobile rail cũng đóng bằng Escape; ẩn panel/rail
+    khi mở cái kia.
+  - Settings mobile: tab nav ngang bị `width:100%` làm mỗi tab chiếm hết hàng;
+    bỏ width → tab gọn, cuộn ngang được; subtitle sidebar wrap 2 dòng thay vì
+    ellipsis cụt.
+  - Notifications: nút `Enable` bị full-width dưới trạng thái; thêm
+    `.settings-field-row` inline gọn.
+  - i18n VI: bổ sung 20 key thiếu (`Command palette`, Models description,
+    `Auto`, `Quote`, `Table`, `Drop files to attach`, các action/tab dropdown,
+    thông báo Folder drop…), sửa câu shortcuts và starter "Review…"; CSS
+    drop-target dùng `attr(data-drop-label)` để dịch theo ngôn ngữ.
+  - GitHub `release omp-web` run đầu của v0.8.27 fail vì runner `macos-15-intel`
+    không cấp job arm64 (cancel sau 15 phút) khi main + tag chạy song song;
+    rerun thành công. Thêm `concurrency: release-omp-web` (không cancel) vào
+    workflow để hai run main/tag xếp hàng tuần tự, tránh tái diễn.
+- **Kiểm tra:** unit pass, cargo 38 test pass, release build pass; e2e **all
+  passed** (bổ sung mobile side-panel drawer nút X/Escape/tabs 4, mobile rail
+  Escape, mobile settings tabs gọn, Settings notifications inline + Models
+  tiếng Việt); live pass, spirit-check pass, todo-progress pass,
+  install-update pass; ảnh audit xác nhận mobile files drawer có nút X,
+  settings tabs gọn; GitHub CI release+smoke xác nhận sau khi push.
 
 ## Audit Paseo + chống lệch tinh thần (2026-12-30, v0.8.27)
 

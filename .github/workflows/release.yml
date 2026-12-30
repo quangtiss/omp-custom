@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+# Pushing main and its version tag seconds apart starts two release runs that
+# both ask for macOS runners; GitHub can then cancel the queued arm64 job
+# ("not acquired by Runner ... multiple attempts"). Serialize release runs.
+concurrency:
+  group: release-omp-web
+  cancel-in-progress: false
+
 jobs:
   build:
     strategy:

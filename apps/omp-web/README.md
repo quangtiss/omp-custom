@@ -92,6 +92,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
   and omp-web together, with a single progress entry in the rail
 - assistant answers get a hover Copy action (whole reply) next to code-block copy
 - dark, light and system themes, remembered across reloads (system follows OS colour scheme live); light mode keeps WCAG AA contrast
+- narrow screens: the session rail and the Files/Diffs/Tasks side panel open as drawers from topbar buttons (scrim, X button or Escape closes them), and settings tabs scroll horizontally instead of overflowing
 - settings control center: runtime toggles, queue behavior, clear context, quick commands, appearance, notifications, shortcuts
 - interface language (Tiếng Việt / English) remembered across reloads
 - image paste/drop sent as real omp image content; small images keep their bytes, larger ones are resized for the model

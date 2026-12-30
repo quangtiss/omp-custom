@@ -604,6 +604,7 @@
 
   function applyPrefs() {
     const p = S.prefs;
+    $('composerWrap')?.setAttribute('data-drop-label', T('Drop files to attach'));
     if (window.I18N && window.I18N.language !== (p.language || 'vi')) window.I18N.setLanguage(p.language || 'vi');
     document.documentElement.dataset.theme = resolveThemePreference(p.theme);
     document.documentElement.style.setProperty('--font-scale', String(p.fontScale));
@@ -2434,13 +2435,14 @@
     t.send({ type: 'panel', op, path: path || '', cwd: t.cwd || '' });
   }
 
-  function setSideTab(name) {
+  function setSideTab(name, reveal = false) {
     if (!SIDE_TABS.includes(name)) return;
     S.prefs.sideTab = name;
     savePrefs();
     for (const n of SIDE_TABS) $(sideBodyId(n)).classList.toggle('hidden', n !== name);
     for (const b of document.querySelectorAll('.side-tab')) b.classList.toggle('on', b.dataset.side === name);
     sideRefresh();
+    if (reveal && innerWidth <= 1100) openMobilePanel();
   }
 
   // The dragon ring is a real path in pixel space: a rounded frame with a sine
@@ -2682,7 +2684,7 @@
     S.files.selected = file;
     S.files.requestedFile = file;
     S.files.pendingLine = line || 0;
-    setSideTab('files');
+    setSideTab('files', true);
     if (hadList) renderFileList(S.files.list);
     $('fileName').textContent = file;
     $('fileBar').classList.remove('hidden');
@@ -6120,9 +6122,9 @@
       { label: T('Retry last turn'), match: 'retry again', section: T('Actions'), run: () => runQuickCommand('retry') },
       { label: T('Export HTML'), match: 'export download transcript', section: T('Actions'), run: () => runQuickCommand('export') },
       { label: T('Clear context'), match: 'clear reset context', section: T('Actions'), run: requestClearContext },
-        { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files') },
-        { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff') },
-        { label: T('Tasks tab'), match: 'tasks subagents background', section: T('Panel'), run: () => setSideTab('tasks') },
+        { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files', true) },
+        { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff', true) },
+        { label: T('Tasks tab'), match: 'tasks subagents background', section: T('Panel'), run: () => setSideTab('tasks', true) },
         { label: T('Appearance'), match: 'theme appearance light dark', section: T('Panel'), run: () => openSettings('appearance') },
       { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
       { label: S.prefs.showActivity ? T('Hide panel') : T('Show panel'), match: 'panel activity', run: toggleActivity },
@@ -6853,11 +6855,11 @@
       { names: ['retry'], label: T('Retry last turn'), desc: T('Retry the last failed agent turn'), run: () => runOmpCommand('retry') },
       { names: ['clear'], label: T('Clear context'), desc: T('Clear model context while keeping the transcript on disk'), run: requestClearContext },
       { names: ['export'], label: T('Export HTML'), desc: T('Export this session to an HTML file'), run: () => runOmpCommand('export') },
-      { names: ['context'], label: T('Context usage'), desc: T('Open the Session panel for context facts'), run: () => setSideTab('session') },
+      { names: ['context'], label: T('Context usage'), desc: T('Open the Session panel for context facts'), run: () => setSideTab('session', true) },
       { names: ['usage'], label: T('Token usage'), desc: T('Ask omp for the token usage report'), run: () => runOmpCommand('usage') },
       { names: ['todo'], label: T('Todo plan'), desc: T('Ask omp for the current todo list'), run: () => runOmpCommand('todo') },
       { names: ['rename'], label: T('Rename chat'), desc: T('Rename the active session'), run: renameActiveTab },
-      { names: ['session'], label: T('Session info'), desc: T('Open the Session panel for facts and plan'), run: () => setSideTab('session') },
+      { names: ['session'], label: T('Session info'), desc: T('Open the Session panel for facts and plan'), run: () => setSideTab('session', true) },
       { names: ['pin', 'unpin'], label: T('Pin / unpin chat'), desc: T('Pin or unpin the active saved chat'), run: toggleActivePin, enabled: (tt) => !!tt?.path },
       { names: ['refresh-models'], label: T('Refresh model catalog'), desc: T('Open the model picker; each provider has a refresh control'), run: openModelPicker },
       { names: ['update'], label: T('Update omp'), desc: T('Update omp-custom, omp-web and the omp engine'), run: openUpdateModal },
@@ -7097,7 +7099,7 @@
             </div>
             <div class="settings-card">
               <h3 class="settings-title">${esc(T('Desktop notifications'))}</h3>
-              <div class="settings-field"><span class="muted" id="notifyState">${esc(T('Checking…'))}</span><button class="btn mini" id="enableNotify" type="button">${esc(T('Enable'))}</button></div>
+              <div class="settings-field settings-field-row"><span class="muted" id="notifyState">${esc(T('Checking…'))}</span><button class="btn mini" id="enableNotify" type="button">${esc(T('Enable'))}</button></div>
               <p class="settings-note">${esc(T('A notification and a chime only fire when the turn finishes while the page is hidden or unfocused. Nothing from the transcript is included.'))}</p>
             </div>
           </section>
@@ -7123,6 +7125,7 @@
     closePopover();
     closeMenu();
     if (typeof closeMobileRail === 'function') closeMobileRail();
+    if (typeof closeMobilePanel === 'function') closeMobilePanel();
     const wasOpen = S.settingsOpen;
     S.settingsOpen = true;
     S.settingsTab = tabName;
@@ -7407,7 +7410,7 @@
         <div class="row"><span class="grow">Choose folder</span><kbd>Alt O</kbd></div>
         <div class="row"><span class="grow">Refresh sessions</span><kbd>Alt R</kbd></div>
         <div class="row"><span class="grow">Settings</span><kbd>Alt ,</kbd></div>
-        <div class="row"><span class="grow">Command palette</span><kbd>${navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd></div>
+        <div class="row"><span class="grow">${T('Command palette')}</span><kbd>${navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}</kbd></div>
         <div class="row"><span class="grow">Find in chat</span><kbd>${navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘F' : 'Ctrl+F'}</kbd></div>
         <div class="row"><span class="grow">Close overlay</span><kbd>Esc</kbd></div>
       </div><p class="muted" style="font-size:calc(11px * var(--font-scale));margin:12px 0 0">${T('Alt (or Cmd on macOS) plus a letter. Cmd+T and Cmd+W stay with the browser.')}</p>`,
@@ -7757,6 +7760,8 @@
       if (S.popover) { closePopover(); return; }
       if (S.menu) { closeMenu(); return; }
       if (S.settingsOpen) { closeSettings(); return; }
+      if (app.classList.contains('mobile-panel-open')) { closeMobilePanel(); return; }
+      if (app.classList.contains('mobile-rail-open')) { closeMobileRail(); return; }
       return;
     }
     if (e.key === '?' && !e.altKey && !e.metaKey && !e.ctrlKey) {
@@ -9422,6 +9427,7 @@
   }, true);
 
   function openMobileRail() {
+    closeMobilePanel();
     app.classList.remove('rail-hidden');
     app.classList.add('mobile-rail-open');
     $('railScrim').classList.remove('hidden');
@@ -9433,6 +9439,17 @@
     $('mobileRail')?.setAttribute('aria-expanded', 'false');
     applyPrefs();
   }
+  function openMobilePanel() {
+    closeMobileRail();
+    app.classList.add('mobile-panel-open');
+    $('panelScrim').classList.remove('hidden');
+    $('mobilePanel')?.setAttribute('aria-expanded', 'true');
+  }
+  function closeMobilePanel() {
+    app.classList.remove('mobile-panel-open');
+    $('panelScrim').classList.add('hidden');
+    $('mobilePanel')?.setAttribute('aria-expanded', 'false');
+  }
 
   /* ── wire buttons ────────────────────────────────────────────── */
 
@@ -9440,7 +9457,13 @@
   $('railToggle').addEventListener('click', () => { if (innerWidth <= 760) closeMobileRail(); else toggleRail(); });
   $('mobileRail').addEventListener('click', openMobileRail);
   $('railScrim').addEventListener('click', closeMobileRail);
-  addEventListener('resize', () => { if (innerWidth > 760) closeMobileRail(); });
+  $('mobilePanel').addEventListener('click', () => {
+    if (app.classList.contains('mobile-panel-open')) closeMobilePanel();
+    else openMobilePanel();
+  });
+  $('panelScrim').addEventListener('click', closeMobilePanel);
+  $('sidePanelClose').addEventListener('click', closeMobilePanel);
+  addEventListener('resize', () => { if (innerWidth > 760) closeMobileRail(); if (innerWidth > 1100) closeMobilePanel(); });
   $('sideTabs').addEventListener('click', (e) => {
     const b = e.target.closest('.side-tab');
     if (b) setSideTab(b.dataset.side);

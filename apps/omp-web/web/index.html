@@ -61,6 +61,7 @@
         <button class="pill" id="modelBtn" title="Choose model (Alt K)"><span class="pill-icon" data-icon="cpu"></span><span id="modelText">default model</span><span class="chev" data-icon="chevron-down"></span></button>
         <button class="pill subtle" id="effortBtn" title="Thinking effort" data-i18n-title="Thinking effort"><span class="pill-icon" data-icon="brain"></span><span id="effortText">effort</span></button>
         <span class="ctx" id="ctxText"></span>
+        <button class="icon-btn mobile-panel-btn" id="mobilePanel" type="button" title="Panel" aria-label="Panel" data-i18n-title="Panel" data-i18n-aria="Panel" aria-expanded="false" data-icon="panel-right"></button>
         <button class="icon-btn" id="refreshBtn" title="Refresh sessions (Alt R)" aria-label="Refresh sessions" data-i18n-title="Refresh sessions (Alt R)" data-i18n-aria="Refresh sessions" data-icon="refresh"></button>
         <button class="icon-btn" id="moreBtn" title="More" aria-label="More" data-i18n-title="More" data-i18n-aria="More" aria-haspopup="menu" data-icon="more"></button>
       </div>
@@ -186,6 +187,7 @@
       <button class="side-tab" role="tab" data-side="files" data-i18n="Files">Files</button>
       <button class="side-tab" role="tab" data-side="diff" data-i18n="Diffs">Diffs</button>
       <button class="side-tab" role="tab" data-side="tasks" data-i18n="Tasks">Tasks</button>
+      <button class="icon-btn side-panel-close" id="sidePanelClose" type="button" title="Close panel" aria-label="Close panel" data-i18n-title="Close panel" data-i18n-aria="Close panel" data-icon="x"></button>
     </div>
     <div class="side-body" id="sideSession" role="tabpanel">
 <section>
@@ -234,6 +236,7 @@
 </div>
 
 <div class="rail-scrim hidden" id="railScrim"></div>
+<div class="rail-scrim hidden" id="panelScrim"></div>
 <div class="scrim hidden" id="scrim"></div>
 <div class="modal-root" id="modalRoot" aria-live="polite"></div>
 <div class="settings-page hidden" id="settingsPage" role="dialog" aria-modal="true" aria-label="Settings"></div>
