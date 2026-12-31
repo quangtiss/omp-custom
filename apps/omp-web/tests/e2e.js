@@ -3828,6 +3828,17 @@ const check = (name, ok, detail) => {
       await findPage.evaluate(() => [...document.querySelectorAll('#transcript .goal-msg-meta')].some((el) => /Hoàn tất/.test(el.textContent || '') && !/complete/i.test(el.textContent || ''))));
     await findPage.waitForTimeout(300);
 
+    await findPage.fill('#input', 'summary check rich turn');
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForFunction(() => [...document.querySelectorAll('.turn-status.done .ts-summary')].some((el) => /Chạy 1 lệnh, đọc 1 tệp và tìm 1 lần/i.test(el.textContent || '')), null, { timeout: 12000 });
+    const summaryText = await findPage.evaluate(() => [...document.querySelectorAll('.turn-status.done .ts-summary')].map((el) => el.textContent).filter((x) => /chạy \d+ lệnh/i.test(x)).pop() || '');
+    check('collapsed activity cards show a Paseo-style work summary',
+      /chạy 1 lệnh, đọc 1 tệp và tìm 1 lần/i.test(summaryText), summaryText);
+    await findPage.waitForFunction(() => {
+      const send = document.getElementById('send'); const stop = document.getElementById('stop');
+      return send && !send.classList.contains('hidden') && stop && stop.classList.contains('hidden') && !document.querySelector('.tool.running');
+    }, null, { timeout: 12000 });
+
     await findPage.keyboard.press('Alt+,');
     await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
     await findPage.click('[data-settings-tab="appearance"]');

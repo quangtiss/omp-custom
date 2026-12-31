@@ -692,6 +692,18 @@
     'aborted': 'đã hủy',
     'background': 'nền',
     '{0} files changed': '{0} tệp thay đổi',
+    'edited {0} file': 'đã sửa {0} tệp',
+    'edited {0} files': 'đã sửa {0} tệp',
+    'ran {0} command': 'chạy {0} lệnh',
+    'ran {0} commands': 'chạy {0} lệnh',
+    'read {0} file': 'đọc {0} tệp',
+    'read {0} files': 'đọc {0} tệp',
+    'searched {0} time': 'tìm {0} lần',
+    'searched {0} times': 'tìm {0} lần',
+    'used {0} other tool': 'dùng {0} công cụ khác',
+    'used {0} other tools': 'dùng {0} công cụ khác',
+    'Thought': 'Suy nghĩ',
+    'and': 'và',
   };
   const LOCALES = {
     vi: { label: 'Tiếng Việt', messages: VI },

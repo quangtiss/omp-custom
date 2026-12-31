@@ -2,7 +2,44 @@
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-  Cập nhật: 2026-12-31.
+  Cập nhật: 2027-01-01.
+
+## So sánh trung lập Paseo vs omp-web + tiếp nhận có chọn lọc (2027-01-01, v0.8.31)
+
+- **Nguồn so sánh:** Paseo `/tmp/paseo-reference` v0.23.2 (`docs/design.md`,
+  `docs/chat-timeline.md`, readme `desktop.png`/`desktop-terminal.png`/`iphone.png`),
+  DMG `/tmp/paseo-app`; omp-web ảnh audit + edge + e2e. Bảng đầy đủ ở
+  `/tmp/omp-edge-2026-12-31/PASEO-COMPARE.md`.
+- **Kết luận trung lập:** Paseo là desktop/native multi-agent workspace rộng hơn
+  hẳn (multi-pane, editor/terminal/browser, PR/checks, worktrees, schedules,
+  plugins, relay, native mobile, 44pt touch, design-system chặt). omp-web là web
+  remote-control một phiên omp: ít chrome, thoáng, dễ thở hơn cho chat đơn lẻ,
+  responsive web không cần cài; Paseo nhỉnh về độ tinh xảo visual/touch và chiều
+  sâu workflow; omp-web nhỉnh về focus/đơn giản/không cần engine desktop.
+- **Đã adopt từ Paseo (v0.8.31):**
+  - **Turn summary khi card thu gọn:** `.ts-summary` trong `.turn-status.done`
+    đếm từ rows DOM (edited distinct files, commands, read distinct files,
+    searches, other tools; fallback `Thought`/`Suy nghĩ`), nối bằng `and`/`và`,
+    viết hoa đầu câu; `doneStatus`/`foldBox`/replay rows đều cập nhật nên live và
+    F5 giống nhau; ẩn khi live (giữ `.ts-step`).
+  - **Typography đọc:** `.md` 13.6→14.2px, user bubble 13.4→14px, composer
+    textarea 13.5→14.2px (giữ meta nhỏ; Paseo dùng 14/15px).
+  - **Settings rhythm:** cột settings chi tiết 1080→900px, Appearance về 1 cột
+    `≤1150px` với preview không sticky ở 1 cột (tránh nén ở 1024–1100; hợp lý
+    theo Paseo §7 density/rhythm).
+  - **Test/ảnh:** e2e thêm kiểm tra `.ts-summary` = "Chạy 1 lệnh, đọc 1 tệp và
+    tìm 1 lần" (fake rich tools) + chờ idle; edge script thêm check summary,
+    ảnh `cmp-summary-chat.png`, `cmp-settings-900.png` (trong
+    `/tmp/omp-edge-2026-12-31/`).
+- **Không adopt:** multi-pane IDE/terminal/browser/PR/schedules/worktrees/plugins/
+  relay/native mobile (engine/desktop); fork/rewind/stats chi tiết (cần RPC);
+  rich selection copy + HTML paste parser (không vendor thêm); theme/font rebind
+  (giữ visual identity/keybinding); 44pt touch toàn bộ (cần redesign toolbar
+  mobile, sẽ ép composer 320px).
+- **Kiểm tra:** edge script **65/65 pass**; e2e **all passed** (gồm summary,
+  model/effort, tasks, goal, XSS, 320); unit pass; cargo 38 pass; release build
+  pass; live/spirit-check/todo-progress/install-update pass; CI release+smoke
+  xác nhận sau push.
 
 ## Rà soát edge-case UI/UX đợt sâu (2026-12-31, v0.8.30)
 

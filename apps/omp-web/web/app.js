@@ -3346,12 +3346,53 @@
     return box;
   }
 
-  // A finished status line: checkmark, no step text, final label.
-  function doneStatus(node, label) {
+  // One sentence of what a folded activity card did, like Paseo's turn summary
+  // ("Edited 1 file, ran 2 commands and read 1 file"). Counts come from the rows
+  // already in the DOM so live and replayed cards derive the same label.
+  function activitySummary(box) {
+    const body = box.querySelector('.ta-body');
+    if (!body) return '';
+    const edited = new Set();
+    const read = new Set();
+    let commands = 0;
+    let searches = 0;
+    let others = 0;
+    let thoughts = 0;
+    [...body.children].forEach((el, i) => {
+      const m = el._msg;
+      if (!m) return;
+      if (m.role === 'thinking') { thoughts += 1; return; }
+      if (m.role !== 'tool') return;
+      const name = String(m.name || '').toLowerCase();
+      const file = String(m.hint || m.file || m.path || `#${i}`).trim() || `#${i}`;
+      if (/write|edit|patch|apply/.test(name)) edited.add(file);
+      else if (/bash|shell|exec|terminal|command|run/.test(name)) commands += 1;
+      else if (/grep|search|find|glob|ls|list/.test(name)) searches += 1;
+      else if (/read|cat|view|open|file/.test(name)) read.add(file);
+      else others += 1;
+    });
+    const count = (n, one, many) => T(n === 1 ? one : many, { 0: n });
+    const parts = [];
+    if (edited.size) parts.push(count(edited.size, 'edited {0} file', 'edited {0} files'));
+    if (commands) parts.push(count(commands, 'ran {0} command', 'ran {0} commands'));
+    if (read.size) parts.push(count(read.size, 'read {0} file', 'read {0} files'));
+    if (searches) parts.push(count(searches, 'searched {0} time', 'searched {0} times'));
+    if (others) parts.push(count(others, 'used {0} other tool', 'used {0} other tools'));
+    if (!parts.length) return thoughts ? T('Thought') : '';
+    const out = parts.length === 1 ? parts[0]
+      : parts.length === 2 ? `${parts[0]} ${T('and')} ${parts[1]}`
+        : `${parts.slice(0, -1).join(', ')} ${T('and')} ${parts.at(-1)}`;
+    return out ? out[0].toLocaleUpperCase() + out.slice(1) : out;
+  }
+
+  // A finished status line: checkmark, optional summary, no step text, final label.
+  function doneStatus(node, label, summary = '') {
     node.classList.remove('live');
     node.classList.add('done');
     const step = node.querySelector('.ts-step');
     if (step) step.textContent = '';
+    const sum = node.querySelector('.ts-summary');
+    if (sum) sum.textContent = summary || '';
     const mark = node.querySelector('.ts-mark');
     if (mark) { mark.dataset.kind = 'check'; mark.innerHTML = icon('check'); }
     if (label) node.querySelector('.ts-time').textContent = label;
@@ -3362,7 +3403,7 @@
     node.className = 'turn-status';
     node.setAttribute('role', 'status');
     node.setAttribute('aria-live', 'polite');
-    node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-step"></span>';
+    node.innerHTML = '<span class="ts-mark"></span><span class="ts-time"></span><span class="ts-summary"></span><span class="ts-step"></span>';
     return node;
   }
 
@@ -3385,7 +3426,7 @@
       box._wantOpen = false;
     }
     const live = box.querySelector('.turn-status');
-    if (live) doneStatus(live, label);
+    if (live) doneStatus(live, label, activitySummary(box));
   }
 
   function turnLabel(ms) {
@@ -3422,6 +3463,12 @@
       const box = activityBox(t, !reuse);
       const body = box.querySelector('.ta-body');
       body.appendChild(el);
+      // Replayed cards carry their duration before rows exist; refresh the summary
+      // as each row lands so a refresh shows the same label as the live turn.
+      if (box._elapsed > 0) {
+        const status = box.querySelector('.turn-status');
+        if (status) doneStatus(status, turnLabel(box._elapsed), activitySummary(box));
+      }
       // Keep the newest row in view unless the reader scrolled this card up.
       stickCard(body);
       if (t) t._lastActivityEl = el;
@@ -3458,7 +3505,7 @@
     if (m.role === 'user' && m.elapsedMs > 0) {
       const done = document.createElement('div');
       done.className = 'turn-status done';
-      done.innerHTML = `<span class="ts-mark">${icon('check')}</span><span class="ts-time"></span>`;
+      done.innerHTML = `<span class="ts-mark">${icon('check')}</span><span class="ts-time"></span><span class="ts-summary"></span>`;
       done.querySelector('.ts-time').textContent = turnLabel(m.elapsedMs);
       if (inFlow) root.insertBefore(done, spacer);
       else root.appendChild(done);
