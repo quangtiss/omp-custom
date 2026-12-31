@@ -3446,6 +3446,10 @@ const check = (name, ok, detail) => {
       bigFindRows.push({ role: 'assistant', content: [{ type: 'text', text: `FIND big reply ${i}` }] });
     }
     writeFindFixture('big', bigFindRows, findBase + 100000);
+    writeFindFixture('xss', [
+      { role: 'user', content: [{ type: 'text', text: 'FIND xss prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Safe **bold** text.\n\n<script>window.__xss = 1</script>\n\n<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" onerror="window.__xss = 2">\n\n[bad](javascript:window.__xss=3) and [good](https://example.com).' }] },
+    ], findBase + 200000);
 
     const findCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
     const findPage = await findCtx.newPage();
@@ -3703,6 +3707,182 @@ const check = (name, ok, detail) => {
     await findPage.waitForTimeout(350);
     check('System theme preference survives reload',
       await findPage.evaluate(() => document.documentElement.dataset.theme === 'light'));
+
+    await openFindSession('FIND prompt alpha one', 3);
+    await findPage.waitForSelector('#effortBtn', { state: 'visible', timeout: 5000 });
+    await findPage.click('#effortBtn');
+    await findPage.waitForSelector('.level-row', { timeout: 4000 });
+    await findPage.locator('.level-row', { hasText: /Thấp|low/i }).first().click();
+    await findPage.waitForFunction(() => /Thấp|low/i.test(document.getElementById('effortText').textContent), null, { timeout: 5000 });
+    await findPage.click('#effortBtn');
+    await findPage.waitForSelector('.level-row', { timeout: 4000 });
+    check('effort picker applies the selected reasoning level',
+      /Thấp|low/i.test(await findPage.textContent('.level-row.current')) && await findPage.isVisible('.popover'));
+    await findPage.keyboard.press('Escape');
+    await findPage.keyboard.press('Alt+k');
+    await findPage.waitForSelector('.model-row', { state: 'visible', timeout: 5000 });
+    const modelPopHeight = await findPage.evaluate(() => Math.round(document.querySelector('.model-popover').getBoundingClientRect().height));
+    check('model picker shrink-wraps a small catalog', modelPopHeight > 120 && modelPopHeight < 560, String(modelPopHeight));
+    await findPage.locator('.model-row', { hasText: /Other Model/i }).first().click();
+    await findPage.waitForFunction(() => /Other Model/i.test(document.getElementById('modelText').textContent), null, { timeout: 6000 });
+    check('selecting a non-reasoning model hides the effort control',
+      await findPage.evaluate(() => document.getElementById('effortBtn').classList.contains('hidden')));
+    await findPage.keyboard.press('Alt+k');
+    await findPage.waitForSelector('.model-row', { state: 'visible', timeout: 5000 });
+    await findPage.fill('#modelSearch', 'zzzz-no-model');
+    await findPage.waitForSelector('.empty-note', { timeout: 4000 });
+    check('model search shows a localized empty state', /Không có mô hình|No models match/i.test(await findPage.textContent('#modelList')));
+    await findPage.fill('#modelSearch', '');
+    await findPage.waitForSelector('.model-row', { state: 'visible', timeout: 4000 });
+    await findPage.locator('.model-row', { hasText: /Fake Model/i }).first().click();
+    await findPage.waitForFunction(() => /Fake Model/i.test(document.getElementById('modelText').textContent), null, { timeout: 6000 });
+    check('switching back restores the effort control',
+      await findPage.evaluate(() => !document.getElementById('effortBtn').classList.contains('hidden')));
+
+    await findPage.mouse.click(900, 500);
+    await findPage.keyboard.press('?');
+    await findPage.waitForSelector('#modalRoot .modal', { timeout: 4000 });
+    const shortcutsText = await findPage.textContent('#modalRoot .modal');
+    check('shortcuts modal is localised with all rows',
+      /Bảng lệnh/.test(shortcutsText) && /Phím tắt/.test(shortcutsText) && !/Command palette/.test(shortcutsText)
+        && (await findPage.locator('#modalRoot .modal .row').count()) >= 9);
+    await findPage.keyboard.press('Escape');
+    await findPage.waitForFunction(() => !document.querySelector('#modalRoot .modal'), null, { timeout: 3000 });
+
+    await findPage.keyboard.press('Meta+k');
+    await findPage.waitForSelector('.cmd-overlay', { timeout: 4000 });
+    await findPage.fill('.cmd-input', 'tác vụ');
+    await findPage.waitForTimeout(200);
+    check('command palette exposes the Tasks action', /Tab tác vụ/.test(await findPage.locator('.cmd-item').first().textContent()));
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForTimeout(250);
+    check('palette Tasks action opens the Tasks tab',
+      await findPage.evaluate(() => document.querySelector('.side-tab[data-side="tasks"]').classList.contains('on')));
+    await findPage.keyboard.press('Meta+k');
+    await findPage.waitForSelector('.cmd-overlay', { timeout: 4000 });
+    await findPage.fill('.cmd-input', 'giao diện');
+    await findPage.waitForTimeout(200);
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    check('palette Appearance action opens Appearance settings',
+      await findPage.evaluate(() => document.querySelector('[data-settings-pane="appearance"]').classList.contains('active')));
+    await findPage.keyboard.press('Escape');
+    await findPage.waitForTimeout(200);
+
+    await findPage.click('#plusBtn');
+    await findPage.waitForSelector('.menu', { timeout: 4000 });
+    await findPage.locator('.menu-item', { hasText: /Commit/i }).first().click();
+    await findPage.waitForSelector('#commandArgs', { timeout: 4000 });
+    check('Commit changes opens the command argument form', (await findPage.textContent('#modalRoot .modal h2')).includes('commit'));
+    await findPage.click('#commandCancel');
+    await findPage.waitForTimeout(200);
+    await findPage.click('#plusBtn');
+    await findPage.waitForSelector('.menu', { timeout: 4000 });
+    await findPage.locator('.menu-item', { hasText: /All actions|Tất cả hành động/i }).first().click();
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    await findPage.waitForTimeout(200);
+    await findPage.fill('#settingsCommandSearch', 'demo');
+    await findPage.waitForTimeout(250);
+    check('Settings Actions search filters both interface and engine commands',
+      await findPage.evaluate(() => document.querySelector('[data-settings-pane="commands"]').classList.contains('active')
+        && document.querySelectorAll('[data-settings-pane="commands"] .settings-command').length >= 1));
+    await findPage.keyboard.press('Escape');
+    await findPage.waitForTimeout(200);
+
+    await openFindSession('FIND prompt alpha one', 3);
+    await findPage.click('.side-tab[data-side="tasks"]');
+    await findPage.fill('#input', '/parallel');
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForSelector('#taskList .task-row', { timeout: 8000 });
+    await findPage.waitForTimeout(450);
+    const tasksLive = await findPage.evaluate(() => ({
+      rows: [...document.querySelectorAll('#taskList .task-row')].map((r) => ({ text: r.textContent, cls: r.className, meta: r.querySelectorAll('.task-meta').length, cancel: !!r.querySelector('.task-cancel') })),
+    }));
+    check('parallel prompt renders live and finished tasks with localised status',
+      tasksLive.rows.length === 2 && /Fixer/.test(tasksLive.rows.map((r) => r.text).join(' '))
+        && /Explore/.test(tasksLive.rows.map((r) => r.text).join(' '))
+        && tasksLive.rows.some((r) => /đang chạy/.test(r.text) && r.cancel)
+        && tasksLive.rows.some((r) => /hoàn tất/.test(r.text))
+        && !/running|completed|background/.test(tasksLive.rows.map((r) => r.text).join(' ')), JSON.stringify(tasksLive));
+    check('task progress line does not duplicate the task description', tasksLive.rows.every((r) => r.meta === 0), JSON.stringify(tasksLive));
+    await findPage.locator('#taskList .task-row.live .task-cancel').first().click();
+    await findPage.waitForFunction(() => !document.querySelector('#taskList .task-cancel'), null, { timeout: 5000 });
+    check('cancelling a task updates its status to aborted',
+      await findPage.evaluate(() => /đã hủy/.test(document.getElementById('taskList').textContent)));
+    await findPage.waitForTimeout(2600);
+
+    await findPage.click('#plusBtn');
+    await findPage.waitForSelector('.menu', { timeout: 4000 });
+    await findPage.locator('.menu-item', { hasText: /Mục tiêu|^Goal/i }).first().click();
+    await findPage.waitForSelector('#goalComposeBar:not(.hidden)', { timeout: 4000 });
+    await findPage.fill('#input', 'E2E goal completion');
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForSelector('#goalBar:not(.hidden)', { timeout: 6000 });
+    await findPage.fill('#input', '/goalcomplete');
+    await findPage.keyboard.press('Enter');
+    await findPage.waitForFunction(() => {
+      const meta = [...document.querySelectorAll('#transcript .goal-msg-meta')].some((el) => /Hoàn tất/.test(el.textContent || '') && !/complete/i.test(el.textContent || ''));
+      return meta && /Goal complete\./i.test(document.getElementById('transcript').innerText);
+    }, null, { timeout: 8000 });
+    check('completed goal status is localised (complete → Hoàn tất)',
+      await findPage.evaluate(() => [...document.querySelectorAll('#transcript .goal-msg-meta')].some((el) => /Hoàn tất/.test(el.textContent || '') && !/complete/i.test(el.textContent || ''))));
+    await findPage.waitForTimeout(300);
+
+    await findPage.keyboard.press('Alt+,');
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    await findPage.click('[data-settings-tab="appearance"]');
+    await findPage.waitForSelector('#setLanguage', { state: 'visible' });
+    await findPage.selectOption('#setLanguage', 'en');
+    await findPage.waitForTimeout(400);
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 4000 });
+    check('English language switch localises settings', /Appearance/.test(await findPage.textContent('#settingsPage')));
+    await findPage.click('#settingsBack');
+    await findPage.waitForTimeout(250);
+    check('English language switch localises chat chrome', /New chat/i.test(await findPage.textContent('#newBtn')));
+    await findPage.keyboard.press('Alt+,');
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    await findPage.click('[data-settings-tab="appearance"]');
+    await findPage.waitForSelector('#setLanguage', { state: 'visible' });
+    await findPage.selectOption('#setLanguage', 'vi');
+    await findPage.waitForTimeout(400);
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 4000 });
+    await findPage.click('#settingsBack');
+    await findPage.waitForTimeout(200);
+
+    await openFindSession('FIND xss prompt', 1);
+    const xssCheck = await findPage.evaluate(() => ({
+      flag: window.__xss,
+      scripts: document.querySelectorAll('#transcript script').length,
+      onerror: document.querySelectorAll('#transcript [onerror]').length,
+      jsHref: [...document.querySelectorAll('#transcript a')].filter((a) => /^javascript:/i.test(a.getAttribute('href') || '')).length,
+      bold: document.querySelector('#transcript strong')?.textContent || '',
+    }));
+    check('markdown sanitises scripts, handlers and javascript links',
+      xssCheck.flag === undefined && xssCheck.scripts === 0 && xssCheck.onerror === 0 && xssCheck.jsHref === 0 && xssCheck.bold === 'bold', JSON.stringify(xssCheck));
+
+    await findPage.setViewportSize({ width: 320, height: 568 });
+    await findPage.waitForTimeout(300);
+    const narrow = await findPage.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth + 1, panelBtn: document.getElementById('mobilePanel').getBoundingClientRect().width > 0 }));
+    check('320px viewport has no horizontal overflow', !narrow.overflow && narrow.panelBtn, JSON.stringify(narrow));
+    await findPage.click('#moreBtn');
+    await findPage.waitForSelector('.menu', { timeout: 4000 });
+    await findPage.locator('.menu-item', { hasText: /Cài đặt|Settings/i }).first().click();
+    await findPage.waitForSelector('#settingsPage:not(.hidden)', { timeout: 5000 });
+    const paneFits = async (tab) => {
+      await findPage.locator(`[data-settings-tab="${tab}"]`).click();
+      await findPage.waitForTimeout(200);
+      return findPage.evaluate(() => {
+        const pane = document.querySelector('.settings-pane.active');
+        return !!pane && pane.scrollWidth <= pane.clientWidth + 1;
+      });
+    };
+    check('320px Appearance and Integrations settings panes do not overflow',
+      await paneFits('appearance') && await paneFits('integrations'));
+    await findPage.locator('#settingsBack').click();
+    await findPage.waitForFunction(() => document.getElementById('settingsPage').classList.contains('hidden'), null, { timeout: 4000 });
+    await findPage.setViewportSize({ width: 1440, height: 900 });
+    await findPage.waitForTimeout(200);
+    check('no page errors in the UI edge pass', findErrors.length === 0, findErrors.join('; '));
     await findCtx.close();
     fs.rmSync(findDir, { recursive: true, force: true });
 

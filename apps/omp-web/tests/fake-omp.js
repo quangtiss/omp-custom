@@ -459,6 +459,30 @@ rl.on('line', (line) => {
       state.data.interruptMode = String(v.mode || 'immediate');
       send({ type: 'response', command: 'set_interrupt_mode', id: v.id, success: true, data: {} });
       break;
+    case 'set_model': {
+      const row = modelPicker.data.rows.find((r) => r.provider === v.provider && r.id === v.modelId);
+      if (!row) {
+        send({ type: 'response', command: 'set_model', id: v.id || 'set-model', success: false, error: 'unknown model' });
+        break;
+      }
+      modelPicker.data.rows.forEach((r) => { r.current = r === row; });
+      state.data.model = { name: row.name, provider: row.provider, id: row.id };
+      state.data.thinkingLevels = row.reasoning ? ['off', 'low', 'high'] : ['off'];
+      if (!state.data.thinkingLevels.includes(state.data.thinkingLevel)) state.data.thinkingLevel = 'off';
+      send({ type: 'response', command: 'set_model', id: v.id || 'set-model', success: true, data: {} });
+      break;
+    }
+    case 'set_thinking_level':
+      if (!state.data.thinkingLevels.includes(String(v.level))) {
+        send({ type: 'response', command: 'set_thinking_level', id: v.id || 'set-level', success: false, error: 'unsupported effort' });
+        break;
+      }
+      state.data.thinkingLevel = String(v.level);
+      send({ type: 'response', command: 'set_thinking_level', id: v.id || 'set-level', success: true, data: {} });
+      break;
+    case 'clear_context':
+      send({ type: 'response', command: 'clear_context', id: v.id || 'clear', success: true, data: { droppedCount: 0 } });
+      break;
     case 'goal': {
       const op = String(v.op || '');
       let error = '';
@@ -506,9 +530,13 @@ rl.on('line', (line) => {
       send({ type: 'response', command: 'cancel_subagent', id: v.id, success: true, data: { cancelled: !!old } });
       break;
     }
-    case 'get_model_picker':
-      send(modelPicker);
+    case 'get_model_picker': {
+      const q = String(v.query || '').trim().toLowerCase();
+      if (!q) { send(modelPicker); break; }
+      const rows = modelPicker.data.rows.filter((r) => `${r.provider} ${r.id} ${r.name}`.toLowerCase().includes(q));
+      send({ type: 'response', command: 'get_model_picker', success: true, data: { ...modelPicker.data, total: rows.length, rows } });
       break;
+    }
     case 'get_available_commands':
       send(commands);
       break;

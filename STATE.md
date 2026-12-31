@@ -4,6 +4,50 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
   Cập nhật: 2026-12-31.
 
+## Rà soát edge-case UI/UX đợt sâu (2026-12-31, v0.8.30)
+
+- **Phạm vi test/ảnh:** script Playwright riêng `/tmp/omp-edge-2026-12-31/edge.js`
+  (55 checks: popover, menu, modal, folder nav, tasks `/parallel`, EN/VI, XSS,
+  viewport 1101/1100/761/760/390/320/844×390, light theme các panel, settings
+  all-tab 320) + ảnh trong `/tmp/omp-edge-2026-12-31/`. `tests/fake-omp.js` bổ sung
+  `set_model`, `set_thinking_level`, `clear_context` và filter query cho
+  `get_model_picker` để test UI đúng trạng thái engine.
+- **Lỗi/lệch tìm và sửa:**
+  - **Tasks panel:** status raw English (`running/completed/aborted/background`)
+    và dòng mô tả bị lặp ở `.task-meta` khi progress trùng desc → dịch bằng
+    `T(...)`, bỏ meta trùng; test `/parallel` live/completed/abort và light theme.
+  - **Model picker:** `height: min(82vh,780px)` làm popover cao trống khi ít
+    model → `height:auto; max-height:min(82vh,720px)`, shrink-wrap; test height
+    và ảnh.
+  - **Tablet/landscape topbar (761–1000px):** rail + context + effort chiếm hết
+    chỗ, title bị ép còn ~50px → ẩn context ≤1000px, ẩn effort pill ≤900px
+    (vẫn có trong Settings Agent/palette); test 761 title ≥110px và 844×390.
+  - **Diff panel:** hiển thị chuỗi git tiếng Anh (`2 changed`, `files changed`)
+    → tổng hợp localized `{0} tệp thay đổi · +N −M` từ section diff, bỏ raw stat.
+  - **320px Settings:** Appearance overflow do grid track min 280/340 +
+    integrations skill card `align-items:flex-start` với path nowrap → thêm
+    `minmax(0,1fr)`, `min-width:0` cho card/grid children, `align-items:stretch`
+    cho `.skill-card`, `.integration-path code` co giãn; test mọi tab 320 không
+    overflow ngang.
+  - **Markdown lỗi:** link `javascript:` sau sanitize còn `<a>` trông như link
+    thường; ảnh lỗi không alt còn icon vỡ → `.md a:not([href])` style text và bắt
+    sự kiện `error` ẩn `img.img-broken`; test XSS `<script>/onerror/javascript:`.
+  - **Goal hoàn tất:** status engine `complete` không có trong map dịch nên goal
+    card hiện `complete` giữa UI VI → alias `complete` → `T('Completed')`
+    (`Hoàn tất`); e2e thêm luồng tạo goal + `/goalcomplete` kiểm tra meta không
+    còn raw `complete`.
+  - **E2E bổ sung:** effort picker chọn level/current, chọn model non-reasoning
+    ẩn effort và đổi lại, model search empty state, shortcuts modal dịch đủ,
+    palette Tasks/Appearance action, Commit args dialog, Settings Actions search,
+    Tasks panel trạng thái VI + không lặp meta + cancel, EN/VI switch, XSS sanitize,
+    320 overflow + settings panes Appearance/Integrations, model popover shrink.
+- **Kiểm tra:** edge script 64/64 pass (gồm goal pause/resume/complete, Clear
+  context confirm, Export HTML start/stop, folder nav, light panels, 320/tablet/
+  landscape); unit pass, cargo 38 test pass, release build pass; e2e **all passed**
+  (bổ sung model/effort/shortcuts/palette/Tasks goal/EN/XSS/320); live,
+  spirit-check, todo-progress, install-update pass; CI release+smoke xác nhận
+  sau khi push.
+
 ## CI release: gộp build macOS một job (2026-12-31, v0.8.29)
 
 - **Nguyên nhân fail GitHub:** run `release omp-web` cho `v0.8.28` (main

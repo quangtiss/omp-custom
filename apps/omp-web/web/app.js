@@ -2065,7 +2065,7 @@
           const op = String(v.op || '');
           if (v.ok === false) {
             if (op === 'files') renderFileList([]);
-            else if (op === 'diff') renderDiffPanel([], '', '');
+            else if (op === 'diff') renderDiffPanel([], '');
             else if (op === 'file') showFilePanel(v);
             else if (op === 'reveal') ghost(String(v.error || T('Could not reveal the file.')));
             break;
@@ -2083,7 +2083,7 @@
             if (cmdEl) refreshPaletteItems();
           }
           else if (op === 'diff') {
-            renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.stat || ''), String(v.patch || ''));
+            renderDiffPanel(Array.isArray(v.files) ? v.files : [], String(v.patch || ''));
           } else if (op === 'file') {
             showFilePanel(v);
           }
@@ -2802,15 +2802,19 @@
     return files;
   }
 
-  function renderDiffPanel(files, stat, patch) {
-    $('diffStat').textContent = files.length ? `${files.length} changed\n${stat}`.trim() : T('No changes.');
+  function renderDiffPanel(files, patch) {
+    const sections = patch ? diffSections(patch) : [];
+    const add = sections.reduce((n, f) => n + f.add, 0);
+    const del = sections.reduce((n, f) => n + f.del, 0);
+    $('diffStat').textContent = files.length
+      ? `${T('{0} files changed', { 0: files.length })}${sections.length ? ` · +${add} −${del}` : ''}`
+      : T('No changes.');
     const view = $('diffPatch');
     if (!patch) {
       view.textContent = '';
       view.classList.add('hidden');
       return;
     }
-    const sections = diffSections(patch);
     if (!sections.length) {
       view.innerHTML = `<pre>${patch.split('\n').map(diffLine).join('\n')}</pre>`;
       view.classList.remove('hidden');
@@ -5356,6 +5360,7 @@
       paused: T('Paused'),
       'budget-limited': T('Budget reached'),
       completed: T('Completed'),
+      complete: T('Completed'),
       stopped: T('Stopped'),
       dropped: T('Dropped'),
     }[s] || (status ? String(status) : '');
@@ -5565,16 +5570,19 @@
       code.textContent = s.agent || 'task';
       const status = document.createElement('span');
       status.className = 'muted';
-      status.textContent = `${s.status || 'running'}${s.detached ? ' · background' : ''}`;
+      const statusKey = done ? (s.status === 'failed' ? 'failed' : s.status === 'aborted' ? 'aborted' : 'completed') : (s.status || 'running');
+      status.textContent = `${T(statusKey)}${s.detached ? ` · ${T('background')}` : ''}`;
       title.append(pipe, code, status);
       const desc = document.createElement('div');
       desc.className = 'task-desc';
-      desc.textContent = s.description || s.task || s.assignment || s.sessionFile || s.id;
+      const descText = s.description || s.task || s.assignment || s.sessionFile || s.id || '';
+      desc.textContent = descText;
       main.append(title, desc);
-      if (s.progress && (s.progress.toolName || s.progress.description)) {
+      const metaText = s.progress && (s.progress.description || s.progress.toolName);
+      if (metaText && ![s.description, s.task, s.assignment, descText].includes(metaText)) {
         const meta = document.createElement('div');
         meta.className = 'task-meta';
-        meta.textContent = s.progress.description || s.progress.toolName;
+        meta.textContent = metaText;
         main.appendChild(meta);
       }
       row.appendChild(main);
@@ -7908,6 +7916,10 @@
     lightboxImg.style.height = '';
     lightboxReveal = null;
   }
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img instanceof HTMLImageElement && img.closest?.('.md') && !img.alt) img.classList.add('img-broken');
+  }, true);
   document.addEventListener('click', (e) => {
     const img = e.target.closest?.('.attachment.image img, .bubble-attachment.image img, .md img, .file-image, .tool-images img');
     if (!img) return;

@@ -688,6 +688,10 @@
     'Update omp': 'Cập nhật omp',
     'Close panel': 'Đóng bảng',
     "Folder drop isn't supported — use Attach by path": 'Không hỗ trợ thả thư mục — dùng Đính kèm theo đường dẫn',
+    'completed': 'hoàn tất',
+    'aborted': 'đã hủy',
+    'background': 'nền',
+    '{0} files changed': '{0} tệp thay đổi',
   };
   const LOCALES = {
     vi: { label: 'Tiếng Việt', messages: VI },
