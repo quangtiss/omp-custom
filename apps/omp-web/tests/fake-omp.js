@@ -8,6 +8,219 @@ const fs = require('fs');
 const os = require('os');
 const pathlib = require('path');
 
+// `omp ps` stand-in for the Background Processes page. State lives in a file
+// keyed by the server process so every CLI call sees the previous action.
+if (process.argv[2] === 'ps') {
+  process.exit(handlePsCli(process.argv.slice(3)));
+}
+
+function handlePsCli(args) {
+  const fakeCwd = process.env.OMP_FAKE_CWD || process.cwd();
+  const stateDir = process.env.OMP_E2E_SESSION_DIR || pathlib.join(os.tmpdir(), 'omp-fake-ps');
+  const stateFile = process.env.OMP_FAKE_PS_FILE
+    || pathlib.join(stateDir, `.fake-ps-${process.ppid}.json`);
+  const now = () => Date.now();
+  const initial = () => ({
+    seq: 1,
+    actions: [],
+    units: [
+      {
+        id: 'ps-global-agents', kind: 'agents', scope: { kind: 'global' }, key: 'room', label: 'agent mesh',
+        state: 'ready', pids: [], createdAt: now() - 86400000, startedAt: now() - 86400000,
+        restartCount: 0, outputBytes: 0, leases: 2, supervised: true,
+        policy: { hold: 'leases', idleMs: 0, onIdle: 'stop', restart: 'no', survive: 'none' },
+      },
+      {
+        id: 'ps-global-relay', kind: 'proc', scope: { kind: 'global' }, key: 'omp.browser.relay', label: 'Browser relay',
+        state: 'exited', pids: [], createdAt: now() - 3600000, startedAt: now() - 3600000,
+        exitCode: 0, exitReason: 'idle', exitedAt: now() - 1800000, restartCount: 0,
+        outputBytes: 241, leases: 0, command: 'omp browser-relay --port 9224', cwd: fakeCwd, supervised: true,
+        policy: { hold: 'leases', idleMs: 3000, onIdle: 'stop', restart: 'no', survive: 'detached' },
+      },
+      {
+        id: 'ps-dev', kind: 'proc', scope: { kind: 'project', dir: fakeCwd }, key: 'dish-dev', label: 'dish-dev',
+        state: 'ready', pids: [32693], createdAt: now() - 3 * 86400000, startedAt: now() - 3 * 86400000,
+        restartCount: 0, outputBytes: 128, leases: 0, command: 'rtk npm run dev', cwd: fakeCwd, supervised: true,
+        policy: { hold: 'persist', idleMs: 0, onIdle: 'stop', restart: 'no', survive: 'exec' },
+      },
+      {
+        id: 'ps-mcp', kind: 'mcp', scope: { kind: 'project', dir: fakeCwd }, key: 'mcp rea', label: 'mcp rea',
+        state: 'ready', pids: [], createdAt: now() - 3600000, startedAt: now() - 3600000,
+        restartCount: 0, outputBytes: 0, leases: 1, supervised: true,
+        policy: { hold: 'leases', idleMs: 300000, onIdle: 'stop', restart: 'no', survive: 'exec' },
+      },
+      {
+        id: 'ps-worker', kind: 'proc', scope: { kind: 'project', dir: fakeCwd }, key: 'old-worker', label: 'old-worker',
+        state: 'exited', pids: [], createdAt: now() - 7200000, startedAt: now() - 7200000,
+        exitCode: 0, exitedAt: now() - 600000, restartCount: 1, outputBytes: 64, leases: 0,
+        command: 'npm run build', cwd: fakeCwd, supervised: true,
+        policy: { hold: 'leases', idleMs: 0, onIdle: 'stop', restart: 'no', survive: 'none' },
+      },
+      {
+        id: 'ps-other', kind: 'proc', scope: { kind: 'project', dir: '/tmp/other-project' }, key: 'api-dev', label: 'api-dev',
+        state: 'ready', pids: [45120], createdAt: now() - 7200000, startedAt: now() - 7200000,
+        restartCount: 0, outputBytes: 16, leases: 0, command: 'npm run api', cwd: '/tmp/other-project', supervised: true,
+        policy: { hold: 'persist', idleMs: 0, onIdle: 'stop', restart: 'no', survive: 'exec' },
+      },
+      {
+        id: 'ps-session', kind: 'proc', scope: { kind: 'session', id: 'fake-session', dir: fakeCwd }, key: 'tail-log', label: 'tail-log',
+        state: 'ready', pids: [45200], createdAt: now() - 600000, startedAt: now() - 600000,
+        restartCount: 0, outputBytes: 8, leases: 0, command: 'tail -f server.log', cwd: fakeCwd, supervised: true,
+        policy: { hold: 'leases', idleMs: 0, onIdle: 'stop', restart: 'no', survive: 'session' },
+      },
+    ],
+    logs: {
+      'ps-global-agents': ['[agent mesh: ready]', 'agent mesh online'],
+      'ps-global-relay': [
+        'Waiting for the OMP Browser Relay extension to connect (omp browser-relay install)...',
+        '  extension endpoint  ws://127.0.0.1:9224/ext',
+        '[omp.browser.relay: exited]',
+      ],
+      'ps-dev': [
+        'VITE v6.2.0  ready in 320 ms', 'Local:   http://localhost:5199/',
+        'Network: use --host to expose', 'GET / 200 4ms', 'GET /src/main.ts 200 2ms',
+      ],
+      'ps-mcp': ['[mcp rea: ready]'],
+      'ps-worker': ['[old-worker: exited]', 'build finished in 1.2s'],
+      'ps-other': ['[api-dev: ready]', 'api listening on 4010'],
+      'ps-session': ['[tail-log: ready]', 'watching server.log'],
+    },
+  });
+  const readState = () => {
+    try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return initial(); }
+  };
+  const saveState = (state) => {
+    try {
+      fs.mkdirSync(pathlib.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+    } catch {}
+  };
+  const fail = (msg, code = 2) => {
+    process.stderr.write(`${msg}\n`);
+    return code;
+  };
+  const flags = { json: false, all: false, dir: '', lines: 300, head: false };
+  const pos = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '-j' || a === '--json') flags.json = true;
+    else if (a === '--all' || a === '-a') flags.all = true;
+    else if (a === '--dir') flags.dir = args[++i] || '';
+    else if (a === '-n' || a === '--lines') flags.lines = Number(args[++i]) || 300;
+    else if (a === '--head') flags.head = true;
+    else if (a === '-f' || a === '--follow' || a === '--plain') { /* accepted */ }
+    else if (a === '--grep') { i += 1; }
+    else if (!a.startsWith('-')) pos.push(a);
+  }
+  const action = pos[0] || 'list';
+  const name = pos[1] || '';
+  const value = pos[2];
+  const state = readState();
+  const dir = flags.dir || fakeCwd;
+  const findUnit = (needle) => state.units.find((u) => u.id === needle || u.key === needle || u.label === needle);
+  const visible = () => state.units.filter((u) => {
+    if (flags.all) return true;
+    if (u.scope.kind === 'global') return true;
+    return u.scope.kind === 'project' && (u.scope.dir === dir || u.scope.dir === fakeCwd);
+  });
+  const reports = (units) => {
+    const out = [];
+    const byScope = new Map();
+    for (const u of units) {
+      const k = `${u.scope.kind}:${u.scope.dir || ''}:${u.scope.id || ''}`;
+      if (!byScope.has(k)) {
+        const report = { scope: u.scope, units: [] };
+        byScope.set(k, report);
+        out.push(report);
+      }
+      byScope.get(k).units.push(u);
+    }
+    return out;
+  };
+  if (action === 'list') {
+    const payload = {
+      daemon: { pid: 2329, build: 'fake-ps', startedAt: now() - 5 * 86400000 },
+      reports: reports(visible()),
+    };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return 0;
+  }
+  if (action === 'info') {
+    const unit = findUnit(name);
+    if (!unit) return fail(`unknown unit: ${name}`);
+    process.stdout.write(`${JSON.stringify(unit, null, 2)}\n`);
+    return 0;
+  }
+  if (action === 'logs') {
+    const unit = findUnit(name);
+    if (!unit) return fail(`unknown unit: ${name}`);
+    let lines = Array.isArray(state.logs[unit.id]) ? [...state.logs[unit.id]] : [];
+    const max = Math.max(1, Math.min(1000, flags.lines));
+    lines = flags.head ? lines.slice(0, max) : lines.slice(-max);
+    lines.push(`[${unit.label || unit.key}: ${unit.state}]`);
+    process.stdout.write(`${lines.join('\n')}\n`);
+    return 0;
+  }
+  if (action === 'send') {
+    const unit = findUnit(name);
+    if (!unit) return fail(`unknown unit: ${name}`);
+    if (value === undefined) return fail('missing input');
+    const decoded = String(value).replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '\r');
+    state.logs[unit.id] = state.logs[unit.id] || [];
+    for (const line of decoded.split('\n')) state.logs[unit.id].push(`[stdin] ${line}`);
+    unit.lastInput = String(value);
+    state.actions.push({ action, name: unit.id, value: String(value), at: now() });
+    saveState(state);
+    process.stdout.write(`sent input to ${unit.label || unit.key}\n`);
+    return 0;
+  }
+  if (action === 'mode') {
+    const unit = findUnit(name);
+    if (!unit) return fail(`unknown unit: ${name}`);
+    if (!['persist', 'session', 'detached'].includes(value)) return fail(`invalid mode: ${value}`);
+    unit.policy = unit.policy || {};
+    unit.policy.mode = value;
+    unit.policy.hold = value === 'persist' ? 'persist' : 'leases';
+    unit.policy.survive = value === 'persist' ? 'exec' : value === 'detached' ? 'detached' : 'session';
+    state.logs[unit.id] = state.logs[unit.id] || [];
+    state.logs[unit.id].push(`[mode] ${value}`);
+    state.actions.push({ action, name: unit.id, value, at: now() });
+    saveState(state);
+    process.stdout.write(`mode ${value} for ${unit.label || unit.key}\n`);
+    return 0;
+  }
+  if (['stop', 'kill', 'restart'].includes(action)) {
+    const unit = findUnit(name);
+    if (!unit) return fail(`unknown unit: ${name}`);
+    state.logs[unit.id] = state.logs[unit.id] || [];
+    if (action === 'restart') {
+      state.seq += 1;
+      unit.state = 'ready';
+      unit.pids = [50000 + state.seq];
+      unit.restartCount = Number(unit.restartCount) + 1;
+      unit.startedAt = now();
+      unit.readyAt = now();
+      delete unit.exitedAt;
+      delete unit.exitCode;
+      delete unit.exitReason;
+      state.logs[unit.id].push('[restart] process restarted');
+      process.stdout.write(`restarted ${unit.label || unit.key}\n`);
+    } else {
+      unit.state = action === 'kill' ? 'failed' : 'exited';
+      unit.pids = [];
+      unit.exitCode = action === 'kill' ? 137 : 143;
+      unit.exitReason = action;
+      unit.exitedAt = now();
+      state.logs[unit.id].push(`[${action}] ${action === 'kill' ? 'killed' : 'stopped'}`);
+      process.stdout.write(`${action === 'kill' ? 'killed' : 'stopped'} ${unit.label || unit.key}\n`);
+    }
+    state.actions.push({ action, name: unit.id, at: now() });
+    saveState(state);
+    return 0;
+  }
+  return fail(`unknown action: ${action}`);
+}
+
 const send = (v) => process.stdout.write(`${JSON.stringify(v)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

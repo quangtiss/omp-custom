@@ -686,6 +686,27 @@ const check = (name, ok, detail) => {
     check('alt+enter steers', steered.chips === 1 && steered.inTranscript.includes('steer-now'),
       JSON.stringify(steered));
 
+    // Paseo queue track Send now: promote the remaining queued chip into the
+    // running turn without touching the composer draft.
+    await page.fill('#input', 'draft stays here');
+    const sendNow = await page.evaluate(() => {
+      const chip = document.querySelector('.queue-chip');
+      const btn = chip?.querySelector('.queue-send');
+      if (!btn) return { clicked: false, chip: chip?.textContent || '' };
+      btn.click();
+      return { clicked: true, chip: chip.textContent.trim() };
+    });
+    await page.waitForTimeout(350);
+    const afterSendNow = await page.evaluate(() => ({
+      chips: document.querySelectorAll('.queue-chip').length,
+      inTranscript: [...document.querySelectorAll('.msg.user .bubble')].map((b) => b.textContent.trim()),
+      draft: document.getElementById('input').value,
+    }));
+    check('queued message can be sent now as steer without touching the draft',
+      sendNow.clicked && afterSendNow.chips === 0 && afterSendNow.inTranscript.includes('queued-b') && afterSendNow.draft === 'draft stays here',
+      JSON.stringify({ sendNow, afterSendNow }));
+    await page.fill('#input', '');
+
     // A single long thinking row that grows in place is the hardest follow case:
     // no new row is appended, only the existing one expands.
     await page.waitForFunction(
@@ -3905,6 +3926,86 @@ const check = (name, ok, detail) => {
     await findPage.waitForFunction(() => document.getElementById('settingsPage').classList.contains('hidden'), null, { timeout: 4000 });
     await findPage.setViewportSize({ width: 1440, height: 900 });
     await findPage.waitForTimeout(200);
+
+    // Background processes page (omp ps): list, logs, stdin, mode, stop/restart/kill,
+    // all scopes, and clearing every action through the fake CLI.
+    await findPage.click('#railPsBtn');
+    await findPage.waitForSelector('#processesPage:not(.hidden) .ps-row', { timeout: 8000 });
+    const psList = await findPage.evaluate(() => ({
+      title: document.querySelector('#processesPage h1')?.textContent || '',
+      rows: document.querySelectorAll('.ps-row').length,
+      scope: document.querySelector('[data-ps-scope].on')?.dataset.psScope,
+      labels: [...document.querySelectorAll('.ps-title strong')].map((e) => e.textContent),
+      badge: document.getElementById('railPsCount')?.textContent,
+      overflow: document.documentElement.scrollWidth > innerWidth + 1,
+    }));
+    check('background processes page lists daemon units and fits',
+      /Tiến trình|Background|Process/.test(psList.title) && psList.rows === 5 && psList.scope === 'project'
+      && psList.labels.includes('dish-dev') && !psList.labels.includes('api-dev') && psList.badge === '3' && !psList.overflow,
+      JSON.stringify(psList));
+    const psRow = (id) => findPage.locator(`.ps-row[data-ps-row="${id}"]`);
+    await psRow('ps-dev').locator('[data-ps-act="logs"]').click();
+    await findPage.waitForSelector('.ps-row.open .ps-logs', { timeout: 6000 });
+    const psLogs = await psRow('ps-dev').locator('.ps-logs').textContent();
+    check('background process logs read the CLI tail', /VITE v6\.2\.0/.test(psLogs), psLogs.slice(0, 100));
+    await psRow('ps-dev').locator('[data-ps-input]').fill('reload\\n');
+    await psRow('ps-dev').locator('[data-ps-act="send"]').click();
+    await findPage.waitForFunction(() => /\[stdin\] reload/.test(document.querySelector('.ps-row.open .ps-logs')?.textContent || ''), null, { timeout: 8000 });
+    check('background process stdin send reaches the unit', true);
+    await psRow('ps-dev').locator('[data-ps-mode]').selectOption('detached');
+    await findPage.waitForFunction(() => /\[mode\] detached/.test(document.querySelector('.ps-row.open .ps-logs')?.textContent || ''), null, { timeout: 8000 });
+    check('background process mode change applies', true);
+    await psRow('ps-dev').locator('[data-ps-act="stop"]').click();
+    await findPage.waitForFunction(() => document.querySelector('.ps-row[data-ps-row="ps-dev"] .ps-state')?.classList.contains('off'), null, { timeout: 8000 });
+    check('stop marks the process exited and removes stop/kill',
+      !(await psRow('ps-dev').locator('[data-ps-act="stop"]').count()) && !(await psRow('ps-dev').locator('[data-ps-act="kill"]').count()));
+    await psRow('ps-dev').locator('[data-ps-act="restart"]').click();
+    await findPage.waitForFunction(() => document.querySelector('.ps-row[data-ps-row="ps-dev"] .ps-state')?.classList.contains('ok'), null, { timeout: 8000 });
+    check('restart returns the process to ready with a new pid', /PID/.test(await psRow('ps-dev').locator('.ps-meta').textContent()));
+    await psRow('ps-dev').locator('[data-ps-act="kill"]').click();
+    await findPage.waitForSelector('.modal', { timeout: 4000 });
+    const psKillTitle = await findPage.locator('.modal h2').textContent();
+    await findPage.click('#psKillCancel');
+    await psRow('ps-dev').locator('[data-ps-act="kill"]').click();
+    await findPage.waitForSelector('.modal', { timeout: 4000 });
+    await findPage.click('#psKillOk');
+    await findPage.waitForFunction(() => document.querySelector('.ps-row[data-ps-row="ps-dev"] .ps-state')?.classList.contains('bad'), null, { timeout: 8000 });
+    check('kill is confirmed before forcing the process to fail',
+      /dish-dev/.test(psKillTitle) && await psRow('ps-dev').locator('.ps-state').evaluate((el) => el.classList.contains('bad')));
+    await psRow('ps-dev').locator('[data-ps-act="restart"]').click();
+    await findPage.waitForFunction(() => document.querySelector('.ps-row[data-ps-row="ps-dev"] .ps-state')?.classList.contains('ok'), null, { timeout: 8000 });
+    await findPage.click('[data-ps-scope="all"]');
+    await findPage.waitForFunction(() => [...document.querySelectorAll('.ps-title strong')].some((e) => e.textContent === 'api-dev'), null, { timeout: 8000 });
+    const psAll = await findPage.evaluate(() => ({
+      rows: document.querySelectorAll('.ps-row').length,
+      labels: [...document.querySelectorAll('.ps-title strong')].map((e) => e.textContent),
+      groups: document.querySelectorAll('.ps-group').length,
+    }));
+    check('all scopes adds other project and session units',
+      psAll.rows === 7 && psAll.labels.includes('api-dev') && psAll.labels.includes('tail-log') && psAll.groups === 4,
+      JSON.stringify(psAll));
+    await findPage.click('#psBack');
+    await findPage.waitForFunction(() => document.getElementById('processesPage').classList.contains('hidden'), null, { timeout: 4000 });
+    await findPage.setViewportSize({ width: 320, height: 568 });
+    await findPage.waitForTimeout(250);
+    await findPage.click('#mobileRail');
+    await findPage.waitForSelector('#railPsBtn', { state: 'visible', timeout: 4000 });
+    await findPage.click('#railPsBtn');
+    await findPage.waitForSelector('#processesPage:not(.hidden) .ps-row', { timeout: 8000 });
+    const psMobile = await findPage.evaluate(() => {
+      const body = document.getElementById('psBody');
+      return {
+        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+        bodyOverflow: body.scrollWidth > body.clientWidth + 1,
+        rowOverflow: [...document.querySelectorAll('.ps-row')].some((el) => el.scrollWidth > el.clientWidth + 1),
+      };
+    });
+    check('background processes page fits 320px inside the mobile rail', !psMobile.overflow && !psMobile.bodyOverflow && !psMobile.rowOverflow, JSON.stringify(psMobile));
+    await findPage.click('#psBack');
+    await findPage.waitForFunction(() => document.getElementById('processesPage').classList.contains('hidden'), null, { timeout: 4000 });
+    await findPage.setViewportSize({ width: 1440, height: 900 });
+    await findPage.waitForTimeout(200);
+
     check('no page errors in the UI edge pass', findErrors.length === 0, findErrors.join('; '));
     await findCtx.close();
     fs.rmSync(findDir, { recursive: true, force: true });

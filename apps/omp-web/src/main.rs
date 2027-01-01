@@ -170,6 +170,7 @@ async fn main() {
         .route("/format.js", get(format_js))
         .route("/commands.js", get(commands_js))
         .route("/file-links.js", get(file_links_js))
+        .route("/ps.js", get(ps_js))
         .route("/fonts/{name}", get(font))
         .route("/tool-image/{name}", get(tool_image))
         .route("/local-image", get(local_image))
@@ -273,6 +274,10 @@ async fn commands_js() -> Response {
 
 async fn file_links_js() -> Response {
     web_asset("application/javascript; charset=utf-8", include_str!("../web/file-links.js"))
+}
+
+async fn ps_js() -> Response {
+    web_asset("application/javascript; charset=utf-8", include_str!("../web/ps.js"))
 }
 
 async fn local_image(State(app): State<App>, Query(q): Query<LocalImageQuery>) -> Response {
@@ -794,6 +799,64 @@ async fn handle_command(
         }
         // Read-only workspace panel: file tree, file preview, git diff. Kept off the
         // agent's RPC on purpose — it is the host looking at the folder, not the model.
+        // Daemon-supervised background processes (`omp ps`). Kept on spawn_blocking
+        // so a slow CLI never stalls the socket; arguments are passed as argv (no
+        // shell), validated, and scoped to the active chat folder or --all.
+        "ps_list" => {
+            let all = v["all"].as_bool().unwrap_or(false);
+            let cwd = ps_target_cwd(&v, session.as_ref(), &app);
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(ps_list_reply(&cwd, all));
+            });
+        }
+        "ps_logs" => {
+            let Some(name) = ps_unit_name(v["name"].as_str().unwrap_or_default()) else {
+                let _ = tx.send(json!({"type": "ps_logs_result", "ok": false, "message": "invalid unit"}));
+                return;
+            };
+            let lines = v["lines"].as_u64().unwrap_or(300).clamp(1, 1000) as u32;
+            let cwd = ps_target_cwd(&v, session.as_ref(), &app);
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(ps_logs_reply(&cwd, &name, lines));
+            });
+        }
+        "ps_action" => {
+            let action = v["action"].as_str().unwrap_or_default();
+            let Some(name) = ps_unit_name(v["name"].as_str().unwrap_or_default()) else {
+                let _ = tx.send(json!({"type": "ps_action_result", "ok": false, "action": action, "message": "invalid unit"}));
+                return;
+            };
+            let mut value: Option<String> = None;
+            match action {
+                "stop" | "kill" | "restart" => {}
+                "send" => match ps_input_value(v["value"].as_str().unwrap_or_default()) {
+                    Some(s) => value = Some(s),
+                    None => {
+                        let _ = tx.send(json!({"type": "ps_action_result", "ok": false, "action": action, "name": name, "message": "invalid input"}));
+                        return;
+                    }
+                },
+                "mode" => match v["value"].as_str().unwrap_or_default() {
+                    "persist" | "session" | "detached" => value = Some(v["value"].as_str().unwrap_or_default().to_string()),
+                    _ => {
+                        let _ = tx.send(json!({"type": "ps_action_result", "ok": false, "action": action, "name": name, "message": "invalid mode"}));
+                        return;
+                    }
+                },
+                _ => {
+                    let _ = tx.send(json!({"type": "ps_action_result", "ok": false, "action": action, "name": name, "message": "unknown action"}));
+                    return;
+                }
+            }
+            let cwd = ps_target_cwd(&v, session.as_ref(), &app);
+            let action = action.to_string();
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = tx.send(ps_action_reply(&cwd, &action, &name, value.as_deref()));
+            });
+        }
         "panel" => {
             let cwd = v["cwd"]
                 .as_str()
@@ -2427,6 +2490,122 @@ fn scan_sessions(cache: &Arc<Mutex<HashMap<PathBuf, (u64, u64, Value)>>>) -> Opt
     // Forks share a cache key but are distinct conversations with their own transcript.
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     Some(rows.into_iter().map(|(_, _, row)| row).collect())
+}
+
+// -- background processes (omp ps) ------------------------------------
+fn ps_target_cwd(v: &Value, session: Option<&Session>, app: &App) -> String {
+    v["cwd"]
+        .as_str()
+        .filter(|c| !c.is_empty() && Path::new(c).is_dir())
+        .map(str::to_string)
+        .or_else(|| session.map(|s| s.cwd.clone()).filter(|c| !c.is_empty() && Path::new(c).is_dir()))
+        .unwrap_or_else(|| app.cwd.as_str().to_string())
+}
+
+fn ps_unit_name(raw: &str) -> Option<String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.len() > 200
+        || name.starts_with('-')
+        || name.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn ps_input_value(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.chars().count() > 8000 || raw.contains('\0') {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+fn ps_cli(args: &[String], cwd: &str) -> Result<String, String> {
+    let mut cmd = Command::new(omp_bin());
+    cmd.arg("ps");
+    for arg in args {
+        cmd.arg(arg);
+    }
+    if !cwd.is_empty() {
+        cmd.arg("--dir").arg(cwd);
+    }
+    if Path::new(cwd).is_dir() {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = cmd.output().map_err(|e| format!("omp ps: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let msg = if stderr.is_empty() { stdout.trim().to_string() } else { stderr };
+        return Err(if msg.is_empty() {
+            format!("omp ps exited with {}", out.status)
+        } else {
+            msg
+        });
+    }
+    Ok(stdout)
+}
+
+fn ps_tail_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut cut = text.len() - max;
+    while cut < text.len() && !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    format!("…{}", &text[cut..])
+}
+
+fn ps_list_reply(cwd: &str, all: bool) -> Value {
+    let mut args = vec!["-j".to_string()];
+    if all {
+        args.push("--all".to_string());
+    }
+    match ps_cli(&args, cwd).and_then(|raw| {
+        serde_json::from_str::<Value>(&raw).map_err(|e| format!("bad omp ps JSON: {e}"))
+    }) {
+        Ok(data) => json!({"type": "ps_list_result", "ok": true, "data": data}),
+        Err(message) => json!({"type": "ps_list_result", "ok": false, "message": message}),
+    }
+}
+
+fn ps_logs_reply(cwd: &str, name: &str, lines: u32) -> Value {
+    let args = vec![
+        "logs".to_string(),
+        name.to_string(),
+        "-n".to_string(),
+        lines.to_string(),
+    ];
+    match ps_cli(&args, cwd) {
+        Ok(raw) => json!({
+            "type": "ps_logs_result", "ok": true, "name": name,
+            "text": ps_tail_text(&raw, 500_000),
+        }),
+        Err(message) => json!({"type": "ps_logs_result", "ok": false, "name": name, "message": message}),
+    }
+}
+
+fn ps_action_reply(cwd: &str, action: &str, name: &str, value: Option<&str>) -> Value {
+    let mut args = vec![action.to_string(), name.to_string()];
+    if let Some(v) = value {
+        args.push(v.to_string());
+    }
+    match ps_cli(&args, cwd) {
+        Ok(out) => {
+            let msg: String = out.trim().chars().take(500).collect();
+            json!({
+                "type": "ps_action_result", "ok": true, "action": action,
+                "name": name, "message": msg,
+            })
+        }
+        Err(message) => json!({
+            "type": "ps_action_result", "ok": false, "action": action,
+            "name": name, "message": message,
+        }),
+    }
 }
 
 // -- workspace panel ---------------------------------------------------
@@ -5253,6 +5432,19 @@ mod tests {
             None
         );
         assert_eq!(parse_update_progress("warning: something"), None);
+    }
+
+    #[test]
+    fn ps_validators_reject_flags_controls_and_empty() {
+        assert_eq!(ps_unit_name("   "), None);
+        assert_eq!(ps_unit_name("-x"), None);
+        assert_eq!(ps_unit_name("a\nb"), None);
+        assert_eq!(ps_unit_name("  dish dev "), Some("dish dev".into()));
+        assert_eq!(ps_input_value(""), None);
+        assert_eq!(ps_input_value("a\0b"), None);
+        assert_eq!(ps_input_value("rs\\n"), Some("rs\\n".into()));
+        assert_eq!(ps_tail_text("abcdef", 4), "…cdef");
+        assert_eq!(ps_tail_text("abc", 10), "abc");
     }
 
     #[test]

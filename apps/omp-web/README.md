@@ -90,6 +90,13 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - Tasks side panel: live background/parallel subagents from RPC
   `subagent_lifecycle`/`subagent_progress`, restored via `get_subagents` after
   reload, with Cancel per task
+- Background processes page (`omp ps`): lists daemon-supervised units by scope
+  (this project or all scopes), shows state/PID/uptime/command, tails logs,
+  sends stdin, changes a process mode, and stops/restarts/kills `proc` units
+  (Kill asks for confirmation; daemon internals stay read-only). Open from the
+  rail button with active count, More menu, or Command palette; auto-refreshes
+  while visible, respects drafts, fits 320px, and follows the same read-only
+  engine-first rule as the rest of the bridge
 - update modal has one unified Update action that updates omp engine, omp-custom
   and omp-web together, with a single progress entry in the rail
 - assistant answers get a hover Copy action (whole reply) next to code-block copy

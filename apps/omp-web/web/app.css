@@ -1740,3 +1740,83 @@ body { font-size: calc(14px * var(--font-scale)); }
 .file-entry-icon { flex: 0 0 auto; font-size: calc(11px * var(--font-scale)); color: var(--dim); }
 .file-entry-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-empty { padding: 4px 2px; color: var(--dim); font-size: calc(11px * var(--font-scale)); }
+
+/* ── background processes page (omp ps) ───────────────────────────── */
+.rail-ps-btn { position: relative; }
+.rail-ps-btn .rail-count { margin-left: auto; }
+.rail-count { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent-dim); color: var(--accent-bright); font-family: var(--mono); font-size: calc(9.5px * var(--font-scale)); line-height: 17px; text-align: center; }
+.ps-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 22px clamp(20px, 3.5vw, 48px) 54px; }
+.ps-inner { max-width: 900px; margin: 0 auto; }
+.ps-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.ps-seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); }
+.ps-seg-btn { border: 0; background: transparent; color: var(--dim); padding: 5px 10px; border-radius: 6px; font-size: calc(11px * var(--font-scale)); font-weight: 500; }
+.ps-seg-btn:hover { color: var(--text); }
+.ps-seg-btn.on { background: var(--accent-dim); color: var(--accent-bright); }
+.ps-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ps-summary { margin-left: auto; color: var(--dim); font-size: calc(11px * var(--font-scale)); white-space: nowrap; }
+.ps-loading { display: inline-flex; align-items: center; gap: 7px; color: var(--dim); font-size: calc(11.5px * var(--font-scale)); padding: 14px 2px; }
+.ps-loading::before { content: ""; width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+.ps-busy { opacity: .55; cursor: default; }
+.ps-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--error); font-size: calc(11px * var(--font-scale)); overflow-wrap: anywhere; padding: 8px 2px; }
+.ps-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 34px 16px; border: 1px dashed var(--border); border-radius: 10px; color: var(--dim); text-align: center; font-size: calc(11.5px * var(--font-scale)); }
+.ps-empty strong { color: var(--text2); font-weight: 500; font-size: calc(12.5px * var(--font-scale)); }
+.ps-group { margin-bottom: 16px; }
+.ps-group-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 4px 2px 8px; color: var(--dim); font-size: calc(10px * var(--font-scale)); text-transform: uppercase; letter-spacing: .8px; }
+.ps-group-title code { text-transform: none; letter-spacing: 0; color: var(--dim); font-family: var(--mono); font-size: calc(10px * var(--font-scale)); overflow-wrap: anywhere; }
+.ps-row { border: 1px solid var(--border-muted); border-radius: 10px; background: var(--bg2); margin-bottom: 8px; overflow: hidden; }
+.ps-row.open { border-color: var(--border-strong); }
+.ps-row-head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 10px 10px 8px; }
+.ps-toggle { width: 28px; height: 28px; flex: 0 0 28px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--dim); }
+.ps-toggle:hover { background: var(--selected); color: var(--text); }
+.ps-toggle svg { width: 14px; height: 14px; transition: transform .12s ease; }
+.ps-row.open .ps-toggle svg { transform: rotate(90deg); }
+.ps-unit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ps-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ps-title strong { color: var(--text); font-weight: 600; font-size: calc(12.5px * var(--font-scale)); overflow-wrap: anywhere; }
+.ps-tag { font-family: var(--mono); font-size: calc(9px * var(--font-scale)); padding: 1px 6px; border: 1px solid var(--border); border-radius: 99px; color: var(--dim); }
+.ps-state { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: calc(10.5px * var(--font-scale)); }
+.ps-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.ps-state.ok { color: var(--success); }
+.ps-state.ok::before { background: var(--success); }
+.ps-state.warn { color: var(--warning); }
+.ps-state.warn::before { background: var(--warning); }
+.ps-state.bad { color: var(--error); }
+.ps-state.bad::before { background: var(--error); }
+.ps-meta { color: var(--dim); font-family: var(--mono); font-size: calc(10px * var(--font-scale)); overflow-wrap: anywhere; }
+.ps-cmd { color: var(--dim); font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: 0 0 auto; }
+.ps-actions .btn { min-height: 27px; padding: 4px 8px; font-size: calc(10.5px * var(--font-scale)); }
+.ps-detail { border-top: 1px solid var(--border-muted); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.ps-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--dim); font-family: var(--mono); font-size: calc(10px * var(--font-scale)); }
+.ps-facts span { overflow-wrap: anywhere; }
+.ps-facts code { color: var(--text2); font-family: var(--mono); }
+.ps-send { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ps-send input { flex: 1 1 220px; min-width: 0; min-height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: calc(11px * var(--font-scale)); outline: none; }
+.ps-send input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
+.ps-send select { min-height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font-size: calc(11px * var(--font-scale)); }
+.ps-logs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ps-logs-head strong { color: var(--text2); font-size: calc(11px * var(--font-scale)); font-weight: 500; }
+.ps-logs-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+.ps-logs { margin: 0; padding: 8px 9px; max-height: 240px; overflow: auto; border: 1px solid var(--border-muted); border-radius: 8px; background: var(--bg); color: var(--text2); font-family: var(--mono); font-size: calc(10.5px * var(--font-scale)); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ps-logs-empty { color: var(--dim); font-size: calc(11px * var(--font-scale)); padding: 2px; }
+#processesPage .settings-top-right .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#processesPage .settings-top-right .btn svg { width: 14px; height: 14px; }
+@media (max-width: 760px) {
+  #processesPage .settings-top { padding: 10px 12px; gap: 8px; }
+  #processesPage .settings-heading h1 { font-size: calc(16px * var(--font-scale)); overflow-wrap: anywhere; }
+  #processesPage .ps-body { padding: 16px 12px 40px; }
+  .ps-row-head { flex-wrap: wrap; }
+  .ps-actions { flex: 1 1 100%; width: 100%; box-sizing: border-box; padding-left: 44px; justify-content: flex-start; margin-left: 0; }
+  .ps-actions .btn { min-height: 36px; padding: 6px 10px; font-size: calc(11.5px * var(--font-scale)); }
+  .ps-summary { margin-left: 0; width: 100%; white-space: normal; }
+  .ps-send input { flex-basis: 100%; min-height: 40px; font-size: 16px; }
+  .ps-send select { min-height: 40px; }
+  .ps-logs-head .btn { min-height: 36px; }
+  .ps-toggle { width: 36px; height: 36px; flex-basis: 36px; }
+  .ps-unit { min-width: 0; }
+}
+@media (max-width: 520px) {
+  #processesPage .settings-heading small { display: none; }
+  #processesPage .settings-top-right .btn { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  #processesPage .settings-top-right .btn span { display: none; }
+}

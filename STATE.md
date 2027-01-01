@@ -4,6 +4,55 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
   Cập nhật: 2027-01-01.
 
+## Background Processes page (`omp ps`) + Paseo parity còn lại (2027-01-01, v0.8.33)
+
+- **Quyết định page HTML:** người dùng hỏi có nên làm page HTML riêng để kiểm
+  soát "phiên không nhủ" (daemon-supervised services/jobs) vì phải vào terminal
+  gõ `omp ps ...`. Không làm server/page rời (trùng port/token/config, vi phạm
+  một bề mặt web + engine-first). Thay vào đó thêm **full page `#processesPage`
+  ngay trong omp-web**, dùng chung auth/URL/chrome Settings, gọi đúng CLI
+  `omp ps` qua bridge WS (không viết lại logic engine bằng JS). Design ngắn:
+  `docs/superpowers/specs/2027-01-01-background-processes-page-design.md`.
+- **Kiến trúc bridge:** `ps_list` (`omp ps -j`, `--all` khi scope All),
+  `ps_logs` (`omp ps logs <id> -n 300`, cap 1..1000/500KB tail), `ps_action`
+  (`stop|kill|restart|send|mode`), chạy trong `spawn_blocking`, argv không qua
+  shell; validate unit name (không rỗng/flag/control/≤200), input ≤8000 ký tự,
+  mode whitelist; `--dir` là cwd chat hiện tại (fallback server cwd).
+- **UI:** mở từ rail button `#railPsBtn` (badge đếm active), More menu, Command
+  palette; scope "Dự án này / Mọi phạm vi"; group Global/Project/Session/Other;
+  row state dot + PID/uptime/exit/restarts/leases/policy/command; chi tiết inline
+  gồm logs (copy/refresh), stdin (Enter gửi, `\n` cho newline), mode chỉ cho
+  `proc`; Stop/Restart/Kill chỉ cho `proc` (active mới có Stop/Kill; agents/
+  session-leases/MCP chỉ xem logs để tránh phá daemon); Kill có confirm modal;
+  auto-refresh 4s khi page mở & tab visible nhưng không rebuild DOM khi đang gõ
+  input/select; Escape/Back trả focus; mobile 320/390 không overflow.
+- **Paseo parity đợt cuối (feasible, không cần engine mới):**
+  - Paseo BackgroundWork (list + Stop) → Background Processes page, mở rộng hơn
+    Paseo (logs/stdin/restart/mode/scope); khác biệt có chủ ý: Paseo là per-agent
+    shell/monitor, omp `ps` là daemon units theo scope nên không nhét pill vào
+    composer toàn cục.
+  - Paseo queue track **Send now** → nút `.queue-send` trên chip queued khi
+    busy: steer ngay vào lượt đang chạy, không xoá draft/attachments composer;
+    replay reload vẫn giữ queue cũ; e2e thêm check draft giữ nguyên.
+  - Paseo design §11 loading inline: spinner dẫn đầu ở Settings Models/
+    Integrations và page Processes; hide capability fields thay vì disable (send
+    ẩn khi inactive, mode chỉ `proc`); destructive chỉ trong confirm (Kill);
+    control disabled chỉ giảm opacity.
+- **Paseo lessons còn lại — không adopt vì thiếu capability ngoài omp RPC/CLI:**
+  terminal/PTY worker, browser pane, worktree/workspace isolation, forge
+  PR/checks/merge/review, schedules/heartbeats/cron, plugins runtime, relay/
+  hosts/pairing/devices/native mobile/voice, agent profiles, rewind/fork-at-
+  cursor/import provider khác. Phần UI/RPC khả dụng đã adopt hết; không còn
+  điểm UI nào học thêm được từ Paseo mà không cần engine/daemon mới.
+- **Kiểm tra:** `web/ps.js` pure helpers + unit pass; Rust `cargo test` **39
+  passed** (thêm validator `ps_unit_name`/`ps_input_value`/`ps_tail_text`),
+  release build pass; audit riêng `/tmp/omp-ps-audit-2027-01-01/audit.js`
+  **30/30 pass** (ảnh `p01`…`p08`: desktop dark/light/logs/kill-confirm/all-
+  scopes, EN, 1024, mobile 390/320, focus restore, 0 page errors); e2e đầy đủ
+  (thêm ps page + Send now); edge 65/65; live/spirit/todo-progress/
+  install-update pass; CI release+smoke xác nhận sau push. `fake-omp` thêm
+  state `omp ps` theo parent pid (fixture global/project/session/other).
+
 ## Rà soát sâu Settings & giao diện chat (2027-01-01, v0.8.32)
 
 - **Phạm vi:** script `/tmp/omp-settings-chat-audit-2027-01-01/audit.js`

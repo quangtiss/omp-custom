@@ -218,6 +218,47 @@ t('local slash parsing handles new, clear and goal only', () => {
   assert.deepStrictEqual(Cmd.parseLocal('/goal resume'), { kind: 'goal', action: 'resume' });
   assert.strictEqual(Cmd.parseLocal('/new notes'), null);
 });
+t('background process helpers: scopes, states, durations and capability actions', () => {
+  const Ps = require('../web/ps.js');
+  const payload = {
+    daemon: { pid: 1 },
+    reports: [
+      { scope: { kind: 'global' }, units: [
+        { id: 'g', kind: 'agents', label: 'mesh', state: 'ready', pids: [], leases: 2, startedAt: 1000 },
+        { id: 'r', kind: 'proc', key: 'relay', state: 'exited', pids: [], exitCode: 0, policy: { survive: 'detached' } },
+      ] },
+      { scope: { kind: 'project', dir: '/repo' }, units: [
+        { id: 'd', kind: 'proc', label: 'dev', state: 'running', pids: [42], startedAt: 1000, policy: { hold: 'persist' } },
+      ] },
+      { scope: { kind: 'session', id: 's1' }, units: [] },
+    ],
+  };
+  const groups = Ps.groups(payload);
+  assert.strictEqual(groups.length, 2);
+  assert.strictEqual(Ps.countTotal(payload), 3);
+  assert.strictEqual(Ps.countActive(payload), 2);
+  assert.strictEqual(Ps.scopeKey({ kind: 'project', dir: '/a' }), 'project:/a');
+  assert.strictEqual(Ps.scopeKind({ kind: 'weird' }), 'other');
+  assert.strictEqual(Ps.scopeDetail({ kind: 'project', dir: '/a' }), '/a');
+  assert.strictEqual(Ps.unitLabel({ key: 'k' }), 'k');
+  assert.strictEqual(Ps.stateLabel({ state: 'exited' }), 'Exited');
+  assert.strictEqual(Ps.stateTone({ state: 'failed' }), 'bad');
+  assert.strictEqual(Ps.stateTone({ state: 'running' }), 'ok');
+  assert.strictEqual(Ps.stateTone({ state: 'exited' }), 'off');
+  assert.strictEqual(Ps.isActive({ state: 'ready' }), true);
+  assert.strictEqual(Ps.isActive({ state: 'exited', pids: [1] }), false);
+  assert.strictEqual(Ps.duration(3 * 86400000 + 4 * 3600000), '3d 4h');
+  assert.strictEqual(Ps.duration(2 * 3600000 + 5 * 60000), '2h 5m');
+  assert.strictEqual(Ps.duration(9000), '9s');
+  assert.strictEqual(Ps.bytes(2048), '2.0 KB');
+  assert.strictEqual(Ps.normalizeLogs('a\r\nb\0\n\n'), 'a\nb');
+  const meta = Ps.unitMeta(payload.reports[1].units[0], 1000 + 90000);
+  assert.ok(meta.some((x) => x === 'PID 42') && meta.some((x) => /^1m 30s$/.test(x)) && meta.some((x) => x === 'persist'), JSON.stringify(meta));
+  assert.strictEqual(Ps.actionAvailable(payload.reports[0].units[0], 'stop'), true);
+  assert.strictEqual(Ps.actionAvailable(payload.reports[0].units[1], 'stop'), false);
+  assert.strictEqual(Ps.actionAvailable(payload.reports[0].units[1], 'restart'), true);
+});
+
 t('goal objective carries attached file paths, including every continuation', () => {
   const out = Cmd.goalObjective('ship it', [
     { path: '/tmp/a.png', mime: 'image/png' },

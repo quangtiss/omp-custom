@@ -35,6 +35,7 @@
     </label>
     <div class="rail-scroll" id="sessionList"></div>
     <div class="rail-update">
+      <button class="rail-update-btn rail-ps-btn" id="railPsBtn" type="button" title="Background processes" data-i18n-title="Background processes"><span data-icon="terminal"></span><span data-i18n="Background processes">Background processes</span><span class="rail-count hidden" id="railPsCount"></span></button>
       <button class="rail-update-btn" id="railUpdateBtn" type="button" title="Update omp-custom, omp-web and the omp engine" data-i18n-title="Update omp-custom, omp-web and the omp engine"><span data-icon="refresh"></span><span id="railUpdateText" data-i18n="Update">Update</span></button>
       <div class="rail-update-track hidden" id="railUpdateBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-i18n-aria="Update progress"><i id="railUpdateFill"></i></div>
       <div class="rail-update-note hidden" id="railUpdateNote"></div>
@@ -240,6 +241,7 @@
 <div class="scrim hidden" id="scrim"></div>
 <div class="modal-root" id="modalRoot" aria-live="polite"></div>
 <div class="settings-page hidden" id="settingsPage" role="dialog" aria-modal="true" aria-label="Settings"></div>
+<div class="settings-page hidden" id="processesPage" role="dialog" aria-modal="true" aria-label="Background processes"></div>
 <div class="menu-root" id="menuRoot"></div>
 <div class="ghost" id="ghost" role="status" aria-live="polite"></div>
 
@@ -257,6 +259,7 @@
 <script src="/format.js"></script>
 <script src="/commands.js"></script>
 <script src="/file-links.js"></script>
+<script src="/ps.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

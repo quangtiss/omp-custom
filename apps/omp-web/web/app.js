@@ -178,6 +178,12 @@
     settingsOpen: false,
     settingsTab: 'agent',
     settingsOpener: null,
+    processesOpen: false,
+    processesOpener: null,
+    ps: {
+      data: null, all: false, openId: '', logs: {}, logsLoading: {}, logsError: {},
+      busy: {}, drafts: {}, error: '', loading: false, timer: 0, pendingRender: false,
+    },
     skillQuery: '',
     pathPending: null,
     modalOpener: null,
@@ -2092,6 +2098,11 @@
           }
           break;
         }
+        case 'ps_list_result':
+        case 'ps_logs_result':
+        case 'ps_action_result':
+          psHandleEvent(v);
+          break;
         case 'renamed':
           S.sessions = S.sessions.map((s) => samePath(s.path, v.path) ? { ...s, title: v.title } : s);
           // The reply lands on whichever socket sent the rename; apply it to the
@@ -5199,7 +5210,14 @@
       x.setAttribute('aria-label', T('Remove queued message'));
       x.appendChild(svgEl('x'));
       x.addEventListener('click', () => removeQueued(item.id));
-      chip.append(kind, s, edit, x);
+      const sendNowBtn = document.createElement('button');
+      sendNowBtn.type = 'button';
+      sendNowBtn.className = 'queue-send';
+      sendNowBtn.title = T('Send now');
+      sendNowBtn.setAttribute('aria-label', T('Send now'));
+      sendNowBtn.appendChild(svgEl('arrow-up'));
+      sendNowBtn.addEventListener('click', () => sendQueuedNow(item.id));
+      chip.append(kind, s, ...(t.busy && t.ready && !t.offline ? [sendNowBtn] : []), edit, x);
       root.appendChild(chip);
     }
     for (const item of external) {
@@ -5385,6 +5403,32 @@
     saveQueue(t);
     renderQueue();
     if (!sendNow(t, item)) { t.pending.unshift(item); saveQueue(t); }
+  }
+
+  // Paseo queue track: Send now promotes a queued message into the running turn
+  // (steer) instead of waiting for the long turn to finish. The composer draft
+  // and attachments are left untouched.
+  function sendQueuedNow(id) {
+    const t = activeTab();
+    if (!t || !t.busy || !t.ready || t.offline) return;
+    const i = t.pending.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const [item] = t.pending.splice(i, 1);
+    saveQueue(t);
+    const payload = promptPayload(t, item.text, item.attachments || []);
+    payload.streamingBehavior = 'steer';
+    if (!t.send(payload)) {
+      t.pending.splice(i, 0, item);
+      saveQueue(t);
+      renderQueue();
+      ghost(T('Connection lost'));
+      return;
+    }
+    t.addMsg({ role: 'user', text: item.text, attachments: sentAttachments(item.attachments || []) });
+    renderQueue();
+    t.stick = true;
+    t.follow(true);
+    ghost(T('Sent now'));
   }
 
   function editQueued(id) {
@@ -6194,6 +6238,7 @@
         { label: T('Files tab'), match: 'files panel', section: T('Panel'), run: () => setSideTab('files', true) },
         { label: T('Diffs tab'), match: 'diff changes panel', section: T('Panel'), run: () => setSideTab('diff', true) },
         { label: T('Tasks tab'), match: 'tasks subagents background', section: T('Panel'), run: () => setSideTab('tasks', true) },
+        { label: T('Background processes'), match: 'processes services daemon ps jobs', section: T('Panel'), run: openProcessesPage },
         { label: T('Appearance'), match: 'theme appearance light dark', section: T('Panel'), run: () => openSettings('appearance') },
       { label: S.prefs.showRail ? T('Hide sidebar') : T('Show sidebar'), match: 'sidebar rail', run: toggleRail },
       { label: S.prefs.showActivity ? T('Hide panel') : T('Show panel'), match: 'panel activity', run: toggleActivity },
@@ -6284,6 +6329,7 @@
   function openPalette() {
     closePalette();
     closeSettings();
+    closeProcessesPage();
     closeChatFind();
     const t = activeTab();
     if (t && (!S.files || S.files.cwd !== t.cwd || !S.files.list.length)) {
@@ -6517,6 +6563,7 @@
       { label: 'Refresh sessions', icon: 'refresh', shortcut: 'Alt R', action: refreshSessions },
       { label: 'Settings', icon: 'settings', shortcut: 'Alt ,', action: openSettings },
       { label: 'New chat options', icon: 'settings', action: openNewChatOptions },
+      { label: 'Background processes', icon: 'terminal', action: openProcessesPage },
       { label: 'Choose folder', icon: 'folder', shortcut: 'Alt O', action: openFolderModal },
       { sep: true },
       { label: S.prefs.showRail ? 'Hide sidebar' : 'Show sidebar', icon: 'panel-left', action: toggleRail },
@@ -7034,8 +7081,415 @@
     if (label) label.textContent = `${Math.round((Number(p.fontScale) || 1) * 100)}% · ${document.documentElement.dataset.theme === 'light' ? T('Light') : T('Dark')}`;
   }
 
+  /* ── background processes (omp ps) ─────────────────────────────── */
+  function psUnitId(u) {
+    return String((u && (u.id || u.key || u.label)) || '');
+  }
+
+  function psTab() {
+    return activeTab() || S.tabs.find((t) => t.connected) || S.tabs[0];
+  }
+
+  function psFindUnit(id) {
+    if (!id || !S.ps.data || !window.OmpPs) return null;
+    return OmpPs.flatten(S.ps.data).find((u) => psUnitId(u) === id) || null;
+  }
+
+  function psTyping() {
+    const el = document.activeElement;
+    const body = $('psBody');
+    return !!(el && body && body.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  }
+
+  function psSend(payload) {
+    const t = psTab();
+    if (!t || !t.send(payload)) { ghost(T('Connection lost')); return false; }
+    return true;
+  }
+
+  function renderPsRailBadge() {
+    const el = $('railPsCount');
+    if (!el) return;
+    const n = S.ps.data && window.OmpPs ? OmpPs.countActive(S.ps.data) : 0;
+    el.textContent = n ? String(n) : '';
+    el.classList.toggle('hidden', !n);
+  }
+
+  function psRequestList(silent = false) {
+    const t = psTab();
+    if (!t) return;
+    if (!silent) {
+      S.ps.loading = true;
+      S.ps.error = '';
+      S.ps.pendingRender = false;
+    }
+    const btn = $('psRefresh');
+    if (btn) { btn.disabled = true; btn.classList.add('ps-busy'); }
+    if (psSend({ type: 'ps_list', all: !!S.ps.all, cwd: t.cwd || '' }) && S.processesOpen && !silent) {
+      renderProcessesBody(true);
+    }
+  }
+
+  function psFetchLogs(id) {
+    if (!id || S.ps.logsLoading[id]) return;
+    S.ps.logsLoading[id] = true;
+    delete S.ps.logsError[id];
+    if (psSend({ type: 'ps_logs', name: id, lines: 300, cwd: psTab()?.cwd || '' }) === false) {
+      delete S.ps.logsLoading[id];
+      S.ps.logsError[id] = T('Connection lost');
+    }
+    if (S.processesOpen) renderProcessesBody(true);
+  }
+
+  function psSendAction(unit, action, value) {
+    const id = psUnitId(unit);
+    if (!id || S.ps.busy[id]) return false;
+    if (action === 'send') {
+      const input = [...($('psBody')?.querySelectorAll('[data-ps-input]') || [])]
+        .find((el) => el.dataset.psInput === id);
+      S.ps.drafts[id] = input ? input.value : (S.ps.drafts[id] || '');
+    }
+    const payload = { type: 'ps_action', action, name: id, cwd: psTab()?.cwd || '' };
+    if (value !== undefined) payload.value = value;
+    if (!psSend(payload)) return false;
+    S.ps.busy[id] = action;
+    renderProcessesBody(true);
+    return true;
+  }
+
+  function psHandleEvent(v) {
+    if (v.type === 'ps_list_result') {
+      S.ps.loading = false;
+      const btn = $('psRefresh');
+      if (btn) { btn.disabled = false; btn.classList.remove('ps-busy'); }
+      if (v.ok) {
+        S.ps.data = v.data && typeof v.data === 'object' ? v.data : { reports: [] };
+        S.ps.error = '';
+        if (S.ps.openId && !psFindUnit(S.ps.openId)) S.ps.openId = '';
+        renderPsRailBadge();
+      } else {
+        S.ps.error = String(v.message || T('Could not load processes'));
+      }
+      if (!S.processesOpen) return;
+      if (psTyping() && v.ok) { S.ps.pendingRender = true; return; }
+      S.ps.pendingRender = false;
+      renderProcessesBody(true);
+      return;
+    }
+    if (v.type === 'ps_logs_result') {
+      const id = String(v.name || '');
+      delete S.ps.logsLoading[id];
+      if (v.ok) {
+        S.ps.logs[id] = window.OmpPs ? OmpPs.normalizeLogs(v.text) : String(v.text || '');
+        delete S.ps.logsError[id];
+      } else {
+        S.ps.logsError[id] = String(v.message || T('Could not load logs'));
+      }
+      if (S.processesOpen) renderProcessesBody(true);
+      return;
+    }
+    if (v.type === 'ps_action_result') {
+      const id = String(v.name || '');
+      const action = String(v.action || '');
+      delete S.ps.busy[id];
+      if (v.ok) {
+        if (action === 'send') S.ps.drafts[id] = '';
+        if (S.ps.openId === id) { delete S.ps.logs[id]; delete S.ps.logsLoading[id]; }
+        ghost(v.message ? String(v.message) : T('Done'));
+        psRequestList(true);
+        if (S.ps.openId === id) psFetchLogs(id);
+      } else {
+        ghost(String(v.message || T('Action failed')));
+      }
+      if (S.processesOpen) renderProcessesBody(true);
+    }
+  }
+
+  function openProcessesPage() {
+    if (S.processesOpen) { psRequestList(false); return; }
+    closePalette();
+    closeChatFind(false);
+    closeSettings();
+    closeMenu();
+    closePopover();
+    if (typeof closeMobileRail === 'function') closeMobileRail();
+    if (typeof closeMobilePanel === 'function') closeMobilePanel();
+    if (S.modal) closeModal(); else if (UI_PROMPTS.size) cancelUiPrompts();
+    S.processesOpener = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    S.processesOpen = true;
+    S.ps.openId = '';
+    S.ps.logs = {};
+    S.ps.logsLoading = {};
+    S.ps.logsError = {};
+    S.ps.busy = {};
+    S.ps.drafts = {};
+    S.ps.error = '';
+    S.ps.pendingRender = false;
+    S.ps.loading = true;
+    clearInterval(S.ps.timer);
+    S.ps.timer = setInterval(() => {
+      if (S.processesOpen && !document.hidden) psRequestList(true);
+    }, 4000);
+    const page = $('processesPage');
+    page.innerHTML = `<header class="settings-top">
+      <button type="button" class="btn settings-back" id="psBack" title="${esc(T('Back'))}" aria-label="${esc(T('Back'))}">${icon('arrow-left')}<span class="settings-back-label">${esc(T('Back'))}</span></button>
+      <div class="settings-heading"><h1>${esc(T('Background processes'))}</h1><small>${esc(T('Daemon-supervised services and jobs'))}</small></div>
+      <div class="settings-top-right"><button class="btn mini" id="psRefresh" type="button" title="${esc(T('Refresh'))}" aria-label="${esc(T('Refresh'))}">${icon('refresh')}<span>${esc(T('Refresh'))}</span></button></div>
+    </header><div class="ps-body" id="psBody"></div>`;
+    page.classList.remove('hidden');
+    $('psBack').onclick = closeProcessesPage;
+    $('psRefresh').onclick = () => psRequestList(false);
+    const body = $('psBody');
+    body.addEventListener('click', onPsClick);
+    body.addEventListener('input', onPsInput);
+    body.addEventListener('change', onPsChange);
+    body.addEventListener('keydown', onPsKeydown);
+    body.addEventListener('focusout', () => {
+      if (!S.ps.pendingRender) return;
+      setTimeout(() => {
+        if (S.processesOpen && S.ps.pendingRender && !psTyping()) {
+          S.ps.pendingRender = false;
+          renderProcessesBody(true);
+        }
+      }, 0);
+    });
+    renderProcessesBody(true);
+    psRequestList(false);
+    $('psBack').focus();
+  }
+
+  function closeProcessesPage() {
+    if (!S.processesOpen) return;
+    S.processesOpen = false;
+    clearInterval(S.ps.timer);
+    S.ps.timer = 0;
+    S.ps.pendingRender = false;
+    const page = $('processesPage');
+    if (page) { page.classList.add('hidden'); page.textContent = ''; }
+    const opener = S.processesOpener;
+    S.processesOpener = null;
+    if (opener && opener.isConnected && opener !== document.body && typeof opener.focus === 'function') opener.focus();
+  }
+
+  function psToggleRow(unit) {
+    if (!unit) return;
+    const id = psUnitId(unit);
+    if (S.ps.openId === id) {
+      S.ps.openId = '';
+    } else {
+      S.ps.openId = id;
+      if (S.ps.logs[id] === undefined && !S.ps.logsLoading[id]) psFetchLogs(id);
+    }
+    renderProcessesBody(true);
+  }
+
+  function confirmPsKill(unit) {
+    const label = window.OmpPs ? OmpPs.unitLabel(unit) : psUnitId(unit);
+    openModal({
+      title: T('Kill {0}?', { 0: label }),
+      small: true,
+      body: `<p>${esc(T('Force stop this process now? Unsaved output may be lost.'))}</p><p class="muted">${esc(T('Press Enter to confirm · Esc to cancel'))}</p>`,
+      footer: `<button class="btn" id="psKillCancel">${esc(T('Cancel'))}</button><button class="btn danger" id="psKillOk">${esc(T('Kill'))}</button>`,
+      onMount: () => {
+        $('psKillCancel').onclick = closeModal;
+        $('psKillOk').onclick = () => { closeModal(); psSendAction(unit, 'kill'); };
+        $('psKillOk').focus();
+      },
+    });
+  }
+
+  function onPsClick(e) {
+    const btn = e.target.closest('button');
+    if (!btn || !$('psBody')?.contains(btn)) return;
+    if (btn.hasAttribute('data-ps-retry')) { psRequestList(false); return; }
+    const scope = btn.dataset.psScope;
+    if (scope) {
+      const next = scope === 'all';
+      if (next === S.ps.all) return;
+      S.ps.all = next;
+      S.ps.openId = '';
+      psRequestList(false);
+      return;
+    }
+    const unit = psFindUnit(btn.dataset.id || btn.dataset.psId || '');
+    if (!unit) return;
+    if (btn.hasAttribute('data-ps-toggle')) { psToggleRow(unit); return; }
+    const act = btn.dataset.psAct;
+    const id = psUnitId(unit);
+    if (!act || S.ps.busy[id]) return;
+    if (act === 'logs') {
+      S.ps.openId = id;
+      delete S.ps.logs[id];
+      psFetchLogs(id);
+      return;
+    }
+    if (act === 'logs-refresh') {
+      delete S.ps.logs[id];
+      psFetchLogs(id);
+      return;
+    }
+    if (act === 'copy-logs') {
+      const text = S.ps.logs[id];
+      if (text === undefined) return;
+      copyText(text).then(() => ghost(T('Copied')), () => ghost(T('Copy failed')));
+      return;
+    }
+    if (act === 'stop') { psSendAction(unit, 'stop'); return; }
+    if (act === 'restart') { psSendAction(unit, 'restart'); return; }
+    if (act === 'kill') { confirmPsKill(unit); return; }
+    if (act === 'send') {
+      const input = [...($('psBody')?.querySelectorAll('[data-ps-input]') || [])]
+        .find((el) => el.dataset.psInput === id);
+      const value = input ? input.value : (S.ps.drafts[id] || '');
+      if (!value.trim()) { if (input) input.focus(); return; }
+      S.ps.drafts[id] = value;
+      psSendAction(unit, 'send', value);
+    }
+  }
+
+  function onPsInput(e) {
+    const el = e.target.closest('[data-ps-input]');
+    if (el) S.ps.drafts[el.dataset.psInput] = el.value;
+  }
+
+  function onPsChange(e) {
+    const sel = e.target.closest('[data-ps-mode]');
+    if (!sel || !sel.value) return;
+    const unit = psFindUnit(sel.dataset.psMode);
+    if (unit) psSendAction(unit, 'mode', sel.value);
+  }
+
+  function onPsKeydown(e) {
+    const el = e.target.closest('[data-ps-input]');
+    if (!el || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    const unit = psFindUnit(el.dataset.psInput);
+    if (!unit) return;
+    const value = el.value;
+    if (!value.trim()) return;
+    S.ps.drafts[el.dataset.psInput] = value;
+    psSendAction(unit, 'send', value);
+  }
+
+  function psUnitHtml(unit) {
+    const ps = S.ps;
+    const id = psUnitId(unit);
+    const label = OmpPs.unitLabel(unit);
+    const stateKey = OmpPs.stateLabel(unit);
+    const stateText = T(stateKey);
+    const tone = OmpPs.stateTone(unit);
+    const active = OmpPs.isActive(unit);
+    const open = ps.openId === id;
+    const busy = ps.busy[id] || '';
+    const lock = busy ? ' disabled' : '';
+    const kind = String(unit.kind || 'process');
+    const meta = OmpPs.unitMeta(unit, Date.now());
+    const cmd = String(unit.command || '');
+    const draft = ps.drafts[id] || '';
+    const logs = ps.logs[id];
+    const logsLoading = !!ps.logsLoading[id];
+    const logsError = ps.logsError[id] || '';
+    const action = (act, text) => `<button type="button" class="btn mini${act === 'kill' ? ' danger' : ''}" data-ps-act="${act}" data-id="${esc(id)}"${lock}>${esc(text)}</button>`;
+    let detail = '';
+    if (open) {
+      const isProc = kind === 'proc';
+      let logBody = '';
+      if (logsLoading || logs === undefined) {
+        logBody = `<div class="ps-loading">${esc(T('Loading…'))}</div>`;
+      } else if (logsError) {
+        logBody = `<div class="ps-error">${esc(T('Could not load logs: {0}', { 0: logsError }))}</div>`;
+      } else if (!logs) {
+        logBody = `<div class="ps-logs-empty">${esc(T('No logs yet.'))}</div>`;
+      } else {
+        logBody = `<pre class="ps-logs" tabindex="0">${esc(logs)}</pre>`;
+      }
+      detail = `<div class="ps-detail">
+        <div class="ps-facts">
+          <span>${esc(T('Unit'))}: <code>${esc(id)}</code></span>
+          ${unit.key ? `<span>${esc(T('Key'))}: <code>${esc(unit.key)}</code></span>` : ''}
+          ${unit.cwd ? `<span>${esc(T('Folder'))}: <code>${esc(unit.cwd)}</code></span>` : ''}
+          ${unit.owner ? `<span>${esc(T('Owner'))}: <code>${esc(unit.owner)}</code></span>` : ''}
+        </div>
+        ${(active || isProc) ? `<div class="ps-send">
+          ${active ? `<input data-ps-input="${esc(id)}" value="${esc(draft)}" placeholder="${esc(T('Text to send to stdin (\\n for Enter)'))}" aria-label="${esc(T('Send input'))}" autocomplete="off" spellcheck="false"><button type="button" class="btn mini" data-ps-act="send" data-id="${esc(id)}"${lock}>${esc(busy === 'send' ? T('Sending…') : T('Send'))}</button>` : ''}
+          ${isProc ? `<select data-ps-mode="${esc(id)}" aria-label="${esc(T('Set mode…'))}"${lock}><option value="">${esc(T('Set mode…'))}</option><option value="persist">persist</option><option value="session">session</option><option value="detached">detached</option></select>` : ''}
+        </div>` : ''}
+        <div class="ps-logs-head"><strong>${esc(T('Logs'))}</strong><div class="ps-logs-btns">
+          <button type="button" class="btn mini" data-ps-act="logs-refresh" data-id="${esc(id)}">${esc(T('Refresh'))}</button>
+          <button type="button" class="btn mini" data-ps-act="copy-logs" data-id="${esc(id)}">${esc(T('Copy logs'))}</button>
+        </div></div>
+        ${logBody}
+      </div>`;
+    }
+    const buttons = [];
+    if (kind === 'proc') {
+      if (active) buttons.push(action('stop', busy === 'stop' ? T('Stopping…') : T('Stop')));
+      buttons.push(action('restart', busy === 'restart' ? T('Restarting…') : T('Restart')));
+      if (active) buttons.push(action('kill', busy === 'kill' ? T('Killing…') : T('Kill')));
+    }
+    return `<article class="ps-row${open ? ' open' : ''}" data-ps-row="${esc(id)}">
+      <div class="ps-row-head">
+        <button type="button" class="ps-toggle" data-ps-toggle data-id="${esc(id)}" title="${esc(T('Logs'))}" aria-label="${esc(T('Logs'))} ${esc(label)}" aria-expanded="${open}">${icon('chevron-right')}</button>
+        <div class="ps-unit">
+          <div class="ps-title"><strong>${esc(label)}</strong><span class="ps-tag">${esc(kind)}</span><span class="ps-state ${tone}">${esc(stateText)}</span></div>
+          ${meta.length ? `<div class="ps-meta">${esc(meta.join(' · '))}</div>` : ''}
+          ${cmd ? `<div class="ps-cmd" title="${esc(cmd)}">${esc(cmd)}</div>` : ''}
+        </div>
+        <div class="ps-actions">
+          <button type="button" class="btn mini" data-ps-act="logs" data-id="${esc(id)}"${lock}>${esc(T('Logs'))}</button>
+          ${buttons.join('')}
+        </div>
+      </div>
+      ${detail}
+    </article>`;
+  }
+
+  function renderProcessesBody(force = false) {
+    const body = $('psBody');
+    if (!body || !S.processesOpen) return;
+    if (!force && psTyping()) { S.ps.pendingRender = true; return; }
+    const ps = S.ps;
+    const data = ps.data;
+    const groups = data && window.OmpPs ? OmpPs.groups(data) : [];
+    const activeCount = data && window.OmpPs ? OmpPs.countActive(data) : 0;
+    const totalCount = data && window.OmpPs ? OmpPs.countTotal(data) : 0;
+    let html = `<div class="ps-inner"><div class="ps-toolbar">
+      <div class="ps-seg" role="group" aria-label="${esc(T('Scope'))}">
+        <button type="button" class="ps-seg-btn${ps.all ? '' : ' on'}" data-ps-scope="project" aria-pressed="${!ps.all}">${esc(T('This project'))}</button>
+        <button type="button" class="ps-seg-btn${ps.all ? ' on' : ''}" data-ps-scope="all" aria-pressed="${ps.all}">${esc(T('All scopes'))}</button>
+      </div>
+      <span class="ps-summary" id="psSummary">${esc(T('{0} active · {1} total', { 0: activeCount, 1: totalCount }))}</span>
+    </div>`;
+    if (ps.error) {
+      html += `<div class="ps-error" role="alert">${esc(T('Could not load processes: {0}', { 0: ps.error }))} <button type="button" class="btn mini" data-ps-retry>${esc(T('Retry'))}</button></div>`;
+    }
+    if (ps.loading && !data) {
+      html += `<div class="ps-loading">${esc(T('Loading…'))}</div>`;
+    } else if (!data) {
+      if (!ps.error) html += `<div class="ps-loading">${esc(T('Loading…'))}</div>`;
+    } else if (!groups.length) {
+      html += `<div class="ps-empty"><strong>${esc(T('No background processes.'))}</strong><span>${esc(T('Long-running services and jobs managed by the omp daemon appear here.'))}</span></div>`;
+    } else {
+      for (const group of groups) {
+        const scope = group.scope || {};
+        const kind = OmpPs.scopeKind(scope);
+        const title = kind === 'global' ? T('Global') : kind === 'project' ? T('Project') : kind === 'session' ? T('Session') : T('Other');
+        const detail = OmpPs.scopeDetail(scope);
+        html += `<section class="ps-group" aria-label="${esc(title)}">
+          <div class="ps-group-title"><span>${esc(title)}</span>${detail ? `<code>${esc(detail)}</code>` : ''}</div>
+          ${group.units.map(psUnitHtml).join('')}
+        </section>`;
+      }
+    }
+    html += '</div>';
+    const scroll = body.scrollTop;
+    body.innerHTML = html;
+    body.scrollTop = scroll;
+  }
+
   function openSettings(tabName = 'agent') {
     closeChatFind(false);
+    closeProcessesPage();
     const mod = navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
     const p = S.prefs;
     const t = activeTab();
@@ -7155,16 +7609,16 @@
           </section>
           <section class="settings-pane${tabName === 'models' ? ' active' : ''}" role="tabpanel" data-settings-pane="models">
             <div class="settings-pane-head"><h2>${esc(T('Models'))}</h2><p>${esc(T('Every provider this omp can reach, with how many models it offers. Switch models with the model pill or Alt K.'))}</p></div>
-            <div class="settings-list" id="providerList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <div class="settings-list" id="providerList"><span class="ps-loading">${esc(T('Loading…'))}</span></div>
             <button class="btn" id="providersReload" type="button">${esc(T('Reload models'))}</button>
           </section>
           <section class="settings-pane${tabName === 'integrations' ? ' active' : ''}" role="tabpanel" data-settings-pane="integrations">
             <div class="settings-pane-head"><h2>${esc(T('Integrations'))}</h2><p>${esc(T('What this machine has installed for omp. MCP servers add tools; skills add domain instructions and workflows.'))}</p></div>
             <div class="integrations-head"><h3 class="settings-title">${esc(T('MCP servers'))} <span id="mcpCount" class="side-count"></span></h3></div>
-            <div class="settings-list" id="mcpList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <div class="settings-list" id="mcpList"><span class="ps-loading">${esc(T('Loading…'))}</span></div>
             <div class="integration-path"><code id="mcpPath"></code><button type="button" class="chip path-copy" id="mcpPathCopy">${esc(T('Copy path'))}</button></div>
             <div class="integrations-head"><h3 class="settings-title">${esc(T('Skills'))} <span id="skillCount" class="side-count"></span></h3><div class="integration-search">${icon('search')}<input id="skillSearch" type="search" placeholder="${esc(T('Search skills'))}" autocomplete="off" aria-label="${esc(T('Search skills'))}"></div></div>
-            <div class="settings-list" id="skillList"><span class="muted">${esc(T('Loading…'))}</span></div>
+            <div class="settings-list" id="skillList"><span class="ps-loading">${esc(T('Loading…'))}</span></div>
             <div class="integration-path"><code id="skillPath"></code><button type="button" class="chip path-copy" id="skillPathCopy">${esc(T('Copy path'))}</button></div>
           </section>
           <section class="settings-pane${tabName === 'notifications' ? ' active' : ''}" role="tabpanel" data-settings-pane="notifications">
@@ -7842,6 +8296,7 @@
       if (S.popover) { closePopover(); return; }
       if (S.menu) { closeMenu(); return; }
       if (S.settingsOpen) { closeSettings(); return; }
+      if (S.processesOpen) { closeProcessesPage(); return; }
       if (app.classList.contains('mobile-panel-open')) { closeMobilePanel(); return; }
       if (app.classList.contains('mobile-rail-open')) { closeMobileRail(); return; }
       return;
@@ -9588,6 +10043,7 @@
 
   $('refreshBtn').addEventListener('click', refreshSessions);
   $('moreBtn').addEventListener('click', openMoreMenu);
+  $('railPsBtn').addEventListener('click', openProcessesPage);
   $('folderBtn').addEventListener('click', openFolderModal);
   $('modelBtn').addEventListener('click', openModelPicker);
   $('effortBtn').addEventListener('click', openEffortPicker);
