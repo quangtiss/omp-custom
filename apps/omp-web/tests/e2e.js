@@ -2679,7 +2679,11 @@ const check = (name, ok, detail) => {
           glyph: !!row.querySelector('.notification-glyph svg'),
           hasToggle: !!row.querySelector('button'),
         })),
-        tools: [...document.querySelectorAll('.turn-activity .ta-body .tool .name')].map((el) => (el.textContent || '').trim()),
+        tools: [...document.querySelectorAll('.turn-activity .ta-body .tool')].map((row) => ({
+          name: (row.querySelector('.name')?.textContent || '').trim(),
+          glyph: row.querySelector('.tool-glyph')?.dataset.kind || '',
+          detail: (row.querySelector('.detail')?.textContent || '').trim(),
+        })),
         transcript: document.getElementById('transcript')?.textContent || '',
       };
     });
@@ -2693,19 +2697,26 @@ const check = (name, ok, detail) => {
         && liveView.events[0].glow
         && liveView.events[0].collapsible,
       JSON.stringify(liveView.events));
+    const toolNames = liveView.tools.map((t) => t.name);
     check('visible custom messages become tool rows and hidden/unknown ones are dropped',
-      JSON.stringify(liveView.tools) === JSON.stringify([
+      JSON.stringify(toolNames) === JSON.stringify([
         'Demo note for user',
+        'Advisor · 2 notes · 1 blocker',
         'Supervised process test8797 exited with exit code 0.',
       ])
+        && liveView.tools[0].glyph === 'spark'
+        && liveView.tools[1].glyph === 'brain'
+        && liveView.tools[1].detail.includes('[blocker] [security] Add an authorization check.')
+        && liveView.tools[1].detail.includes('[concern] Exercise the failure path.')
         && !/Should not show|demo_unknown_event|demo-event|fake\/fake-1|fake\/fake-2|rule-a|priority|model_change|thinking_level_change|ttsr_injection/i.test(liveView.transcript),
       JSON.stringify({ tools: liveView.tools }));
-    check('a system-notice custom message is a plain info notification banner',
-      liveView.notifications.length === 1
+    check('system-notice custom messages become plain info/error notification banners',
+      liveView.notifications.length === 2
         && liveView.notifications[0].level === 'info'
-        && /2 background jobs completed/.test(liveView.notifications[0].text)
-        && liveView.notifications[0].glyph
-        && !liveView.notifications[0].hasToggle
+        && liveView.notifications[0].text === 'Background job job-1 completed'
+        && liveView.notifications[1].level === 'error'
+        && liveView.notifications[1].text === 'Job failed without a result tag.'
+        && liveView.notifications.every((n) => n.glyph && !n.hasToggle)
         && !/<system-notice/i.test(liveView.transcript),
       JSON.stringify(liveView.notifications));
     const compactionRow = evPage.locator('.msg.event[data-kind="compaction"]');
@@ -2789,6 +2800,118 @@ const check = (name, ok, detail) => {
       JSON.stringify({ mixLive, mixReload }));
     check('no page errors in the interleaved turn pass', mixErrors.length === 0, mixErrors.join('; '));
     await mixCtx.close();
+
+    // OMP runtime retry/fallback telemetry becomes status rows inside the live
+    // activity card and `notice` becomes a notification banner; none of it is a
+    // colored transcript event. Runtime-only rows disappear on reload.
+    const retryCtx = await browser.newContext();
+    const retryPage = await retryCtx.newPage();
+    const retryErrors = [];
+    retryPage.on('pageerror', (e) => retryErrors.push(e.message));
+    await retryPage.goto(url);
+    await retryPage.waitForSelector('#input', { timeout: 15000 });
+    await retryPage.fill('#input', '/retry');
+    await retryPage.click('#send');
+    await retryPage.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 },
+    ).catch(() => {});
+    await retryPage.waitForTimeout(350);
+    const retryRows = () => retryPage.evaluate(() => ({
+      tools: [...document.querySelectorAll('.turn-activity .ta-body .tool')].map((el) => ({
+        name: (el.querySelector('.name')?.textContent || '').trim(),
+        state: (el.querySelector('.tool-state')?.textContent || '').trim(),
+        detail: (el.querySelector('.detail')?.textContent || '').trim(),
+      })),
+      events: document.querySelectorAll('.msg.event').length,
+      notices: [...document.querySelectorAll('.msg.notification')].map((n) => ({
+        level: n.classList.contains('error') ? 'error' : n.classList.contains('warning') ? 'warning' : 'info',
+        text: (n.querySelector('.notification-text')?.textContent || '').trim(),
+      })),
+      answer: (document.querySelector('.msg.assistant .md')?.textContent || '').trim(),
+      footers: document.querySelectorAll('.turn-footer').length,
+    }));
+    const retryLive = await retryRows();
+    const retryFail = retryLive.tools.find((t) => /Thử lại 1 thất bại|Retry 1 failed/i.test(t.name));
+    const retryOk = retryLive.tools.find((t) => /Thử lại 2 thành công|Retry 2 recovered/i.test(t.name));
+    const fallbackApplied = retryLive.tools.find((t) => /chuyển dự phòng|Fallback applied/i.test(t.name));
+    const fallbackOk = retryLive.tools.find((t) => /Dự phòng thành công|Fallback succeeded/i.test(t.name));
+    check('retry success/failure and fallback runtime events become live activity status rows',
+      retryLive.events === 0
+        && retryLive.notices.length === 1
+        && retryLive.notices[0].level === 'warning'
+        && retryLive.notices[0].text === 'Provider rate limited; retrying.'
+        && retryLive.tools.length === 4
+        && !!retryFail
+        && /lỗi|failed/i.test(retryFail.state)
+        && retryFail.detail.includes('still rate limited')
+        && !!retryOk
+        && /xong|done/i.test(retryOk.state)
+        && /Đã thử lại thành công|Retry recovered/i.test(retryOk.detail)
+        && !!fallbackApplied
+        && fallbackApplied.detail.includes('provider/primary → provider/backup')
+        && !!fallbackOk
+        && fallbackOk.detail.includes('provider/backup')
+        && /Recovered answer/.test(retryLive.answer)
+        && retryLive.footers === 1,
+      JSON.stringify(retryLive));
+    await retryPage.reload();
+    await retryPage.waitForSelector('.msg.assistant .md', { timeout: 15000 });
+    await retryPage.waitForSelector('.turn-footer', { timeout: 15000 });
+    await retryPage.waitForTimeout(300);
+    const retryReload = await retryRows();
+    check('runtime-only retry rows and notice stay out of replayed history',
+      retryReload.events === 0 && retryReload.tools.length === 0 && retryReload.notices.length === 0
+        && /Recovered answer/.test(retryReload.answer) && retryReload.footers === 1,
+      JSON.stringify(retryReload));
+    check('no page errors in the retry runtime pass', retryErrors.length === 0, retryErrors.join('; '));
+    await retryCtx.close();
+
+    // OMP persists /skill prompts as a custom_message with attribution user, not
+    // as a user row. Live shows the optimistic bubble and ignores the injected
+    // skill body; reload rebuilds the same `/skill:name args` bubble.
+    const skillCtx = await browser.newContext();
+    const skillPage = await skillCtx.newPage();
+    const skillErrors = [];
+    skillPage.on('pageerror', (e) => skillErrors.push(e.message));
+    await skillPage.goto(url);
+    await skillPage.waitForSelector('#input', { timeout: 15000 });
+    await skillPage.fill('#input', '/skill:demo hello world');
+    await skillPage.click('#send');
+    await skillPage.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 },
+    ).catch(() => {});
+    await skillPage.waitForTimeout(350);
+    const skillView = () => skillPage.evaluate(() => ({
+      users: [...document.querySelectorAll('.msg.user .bubble-text')].map((el) => (el.textContent || '').trim()),
+      tools: document.querySelectorAll('.turn-activity .ta-body .tool').length,
+      events: document.querySelectorAll('.msg.event').length,
+      notices: document.querySelectorAll('.msg.notification').length,
+      answer: (document.querySelector('.msg.assistant .md')?.textContent || '').trim(),
+      footers: document.querySelectorAll('.turn-footer').length,
+      transcript: document.getElementById('transcript')?.textContent || '',
+    }));
+    const skillLive = await skillView();
+    check('a live /skill prompt shows one user bubble and never a tool row for the skill body',
+      JSON.stringify(skillLive.users) === JSON.stringify(['/skill:demo hello world'])
+        && skillLive.tools === 0 && skillLive.events === 0 && skillLive.notices === 0
+        && /Skill applied/.test(skillLive.answer)
+        && skillLive.footers === 1
+        && !/IMPORTANT|Demo skill/.test(skillLive.transcript),
+      JSON.stringify(skillLive));
+    await skillPage.reload();
+    await skillPage.waitForSelector('.msg.assistant .md', { timeout: 15000 });
+    await skillPage.waitForSelector('.turn-footer', { timeout: 15000 });
+    await skillPage.waitForTimeout(300);
+    const skillReload = await skillView();
+    check('history rebuilds /skill prompt as the same user bubble instead of a tool row',
+      JSON.stringify(skillReload.users) === JSON.stringify(['/skill:demo hello world'])
+        && skillReload.tools === 0 && skillReload.events === 0 && skillReload.notices === 0
+        && /Skill applied/.test(skillReload.answer)
+        && skillReload.footers === 1
+        && !/IMPORTANT|Demo skill/.test(skillReload.transcript),
+      JSON.stringify(skillReload));
+    check('no page errors in the skill prompt pass', skillErrors.length === 0, skillErrors.join('; '));
+    await skillCtx.close();
 
     // Paseo-style Worked-for footer: a text-only turn's live clock becomes one
     // footer after completion; reload keeps the same duration, ending clock time

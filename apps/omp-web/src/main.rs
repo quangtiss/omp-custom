@@ -3092,19 +3092,6 @@ fn push_event_row_detail(
     out.push(Value::Object(row));
 }
 
-fn clean_notice_text(text: &str) -> String {
-    let mut value = text.trim();
-    if value.starts_with("<system-notice") {
-        if let Some(end) = value.find('>') {
-            value = value[end + 1..].trim_start();
-        }
-    }
-    if let Some(rest) = value.strip_suffix("</system-notice>") {
-        value = rest.trim_end();
-    }
-    value.trim().to_string()
-}
-
 fn clip_detail(text: &str) -> String {
     let clean = text.trim();
     let mut out: String = clean.chars().take(12000).collect();
@@ -3126,74 +3113,224 @@ fn line_summary(text: &str) -> String {
     out
 }
 
-fn tag_attr(tag: &str, name: &str) -> Option<String> {
-    let idx = tag.find(&format!("{name}="))?;
-    let rest = &tag[idx + name.len() + 1..];
-    let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let end = rest[1..].find(quote)?;
-    Some(rest[1..1 + end].to_string())
+fn is_system_notice(raw: &str) -> bool {
+    raw.trim_start().starts_with("<system-notice")
 }
 
-fn async_result_title(clean: &str) -> String {
-    if let Some(start) = clean.find("<task-result") {
-        let tag = &clean[start..];
+fn tag_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let mut from = 0usize;
+    while let Some(rel) = tag[from..].find(&needle) {
+        let idx = from + rel;
+        let boundary = tag[..idx]
+            .chars()
+            .next_back()
+            .map_or(true, |c| c.is_whitespace() || c == '<');
+        if boundary {
+            let rest = tag[idx + needle.len()..].trim_start();
+            let open = rest.chars().next()?;
+            if !matches!(open, '"' | '\'' | '“' | '”' | '‘' | '’') {
+                return None;
+            }
+            let tail = &rest[open.len_utf8()..];
+            let end = tail.find(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’'))?;
+            return Some(tail[..end].to_string());
+        }
+        from = idx + needle.len();
+    }
+    None
+}
+
+fn notice_level(status: Option<&str>) -> &'static str {
+    match status.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("failed" | "error") => "error",
+        Some("canceled" | "cancelled" | "stopped") => "warning",
+        _ => "info",
+    }
+}
+
+// Mirrors Paseo's OMP adapter (system-notice.ts): level comes from
+// <task-result status>, label is `Background job <id> <status>` when that tag has
+// an id, else the first non-tag line inside <system-notice> (fallback System notice).
+fn system_notice_info(raw: &str) -> (&'static str, String) {
+    let trimmed = raw.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    let mut status: Option<String> = None;
+    if let Some(pos) = lower.find("<task-result") {
+        let tag = &trimmed[pos..];
         let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        if let (Some(id), Some(status)) = (tag_attr(tag, "id"), tag_attr(tag, "status")) {
-            return format!("Background job {id} {status}");
+        let id = tag_attr(tag, "id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let st = tag_attr(tag, "status").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        status = st.clone();
+        if let Some(id) = id {
+            return (
+                notice_level(st.as_deref()),
+                format!("Background job {id} {}", st.unwrap_or_else(|| "completed".into())),
+            );
         }
     }
-    for line in clean.lines() {
-        let line = line.trim();
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.len() >= 4
-            && words[0].chars().all(|c| c.is_ascii_digit())
-            && words[1] == "background"
-            && (words[2] == "jobs" || words[2] == "job")
-            && (words[3] == "have" || words[3] == "has")
-        {
-            let count: usize = words[0].parse().unwrap_or(1);
-            return format!("{count} background job{} completed", if count == 1 { "" } else { "s" });
-        }
-        let Some(rest) = line.strip_prefix("Background job ") else {
-            continue;
-        };
-        let Some(end) = rest.find(" has completed.") else {
-            continue;
-        };
-        let inside = &rest[..end];
-        let job = inside
-            .split_whitespace()
-            .next()
-            .unwrap_or(inside)
-            .trim_matches(|c| c == '(' || c == ')');
-        if !job.is_empty() {
-            return format!("Background job {job} completed");
+    let body_start = trimmed.find('>').map(|i| i + 1).unwrap_or(trimmed.len());
+    let rest = &trimmed[body_start..];
+    let close = rest.to_ascii_lowercase().find("</system-notice>").unwrap_or(rest.len());
+    let body = &rest[..close];
+    let label = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('<'))
+        .unwrap_or("System notice")
+        .to_string();
+    (notice_level(status.as_deref()), label)
+}
+
+fn skill_prompt_user_text(v: &Value) -> Option<String> {
+    if v["customType"].as_str() != Some("skill-prompt") || v["attribution"].as_str() != Some("user") {
+        return None;
+    }
+    let name = v["details"]["name"].as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let args = v["details"]["args"].as_str().unwrap_or_default().trim();
+    Some(if args.is_empty() {
+        format!("/skill:{name}")
+    } else {
+        format!("/skill:{name} {args}")
+    })
+}
+
+fn advisor_fields(v: &Value, raw: &str) -> Option<(String, String)> {
+    if v["customType"].as_str() != Some("advisor") {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut blockers = 0usize;
+    if let Some(notes) = v["details"]["notes"].as_array() {
+        for note in notes {
+            let text = note["note"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let Some(text) = text else { continue };
+            let severity = note["severity"]
+                .as_str()
+                .filter(|s| matches!(*s, "nit" | "concern" | "blocker"));
+            if severity == Some("blocker") {
+                blockers += 1;
+            }
+            let advisor = note["advisor"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let prefix = [
+                severity.map(|s| format!("[{s}]")),
+                advisor.map(|s| format!("[{s}]")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+            lines.push(if prefix.is_empty() {
+                text.to_string()
+            } else {
+                format!("{prefix} {text}")
+            });
         }
     }
-    String::new()
+    let count = lines.len();
+    let title = if count == 0 {
+        "Advisor".to_string()
+    } else {
+        let mut label = format!("Advisor · {count} {}", if count == 1 { "note" } else { "notes" });
+        if blockers > 0 {
+            label.push_str(&format!(
+                " · {blockers} {}",
+                if blockers == 1 { "blocker" } else { "blockers" }
+            ));
+        }
+        label
+    };
+    let detail = if lines.is_empty() {
+        clip_detail(raw)
+    } else {
+        clip_detail(&lines.join("\n\n"))
+    };
+    Some((title, detail))
 }
 
 fn custom_message_fields(name: &str, raw: &str) -> (String, String) {
-    let clean = clean_notice_text(raw);
-    let title = if name == "async-result" {
-        async_result_title(&clean)
-    } else {
-        line_summary(&clean)
-    };
+    let clean = raw.trim();
+    let title = line_summary(clean);
     let title = if title.is_empty() {
-        name.to_string()
+        if name.is_empty() { "custom-message".to_string() } else { name.to_string() }
     } else {
         title
     };
     let detail = if !clean.is_empty() && clean != title {
-        clip_detail(&clean)
+        clip_detail(clean)
     } else {
         String::new()
     };
     (title, detail)
+}
+
+enum CustomMapped {
+    Hidden,
+    SkillUser(String),
+    Tool { name: String, hint: String, detail: String },
+    Notification { level: &'static str, text: String },
+}
+
+fn classify_custom_message(v: &Value) -> CustomMapped {
+    if v["display"].as_bool() == Some(false) {
+        return CustomMapped::Hidden;
+    }
+    let raw = text_of(&v["content"]);
+    if raw.trim().is_empty() {
+        return CustomMapped::Hidden;
+    }
+    if let Some(text) = skill_prompt_user_text(v) {
+        return CustomMapped::SkillUser(text);
+    }
+    if let Some((title, detail)) = advisor_fields(v, &raw) {
+        return CustomMapped::Tool { name: "advisor".into(), hint: title, detail };
+    }
+    if is_system_notice(&raw) {
+        let (level, text) = system_notice_info(&raw);
+        return CustomMapped::Notification { level, text };
+    }
+    let custom_type = v["customType"].as_str().unwrap_or_default().trim();
+    let name = if custom_type.is_empty() { "custom-message".to_string() } else { custom_type.to_string() };
+    let (hint, detail) = custom_message_fields(&name, &raw);
+    CustomMapped::Tool { name, hint, detail }
+}
+
+fn push_custom_message(
+    out: &mut Vec<Value>,
+    v: &Value,
+    ts: Option<i64>,
+    turn_user: &mut Option<usize>,
+    turn_start: &mut i64,
+    turn_last: &mut i64,
+    turn_state: &mut String,
+) {
+    match classify_custom_message(v) {
+        CustomMapped::Hidden => {}
+        CustomMapped::SkillUser(text) => {
+            mark_turn(out, turn_user.take(), *turn_start, *turn_last, turn_state);
+            turn_state.clear();
+            out.push(json!({"role": "user", "text": text}));
+            *turn_user = Some(out.len() - 1);
+            *turn_start = ts.unwrap_or(0);
+            *turn_last = *turn_start;
+        }
+        CustomMapped::Tool { name, hint, detail } => {
+            out.push(json!({
+                "role": "tool",
+                "name": name,
+                "hint": hint,
+                "detail": detail,
+                "done": true,
+                "failed": false,
+            }));
+        }
+        CustomMapped::Notification { level, text } => {
+            out.push(json!({"role": "notification", "level": level, "text": text}));
+        }
+    }
 }
 
 fn history_messages(path: &Path) -> Vec<Value> {
@@ -3301,25 +3438,15 @@ fn history_messages(path: &Path) -> Vec<Value> {
             continue;
         }
         if typ == "custom_message" {
-            if v["display"].as_bool() != Some(true) {
-                continue;
-            }
-            let custom_type = v["customType"].as_str().unwrap_or_default();
-            let raw = text_of(&v["content"]);
-            let (title, detail) = custom_message_fields(custom_type, &raw);
-            if is_system_notice(&raw) {
-                let level = system_notice_level(&raw);
-                out.push(json!({"role": "notification", "level": level, "text": title}));
-            } else {
-                out.push(json!({
-                    "role": "tool",
-                    "name": if custom_type.is_empty() { "custom-message" } else { custom_type },
-                    "hint": title,
-                    "detail": detail,
-                    "done": true,
-                    "failed": false,
-                }));
-            }
+            push_custom_message(
+                &mut out,
+                v,
+                ts,
+                &mut turn_user,
+                &mut turn_start,
+                &mut turn_last,
+                &mut turn_state,
+            );
             continue;
         }
         if matches!(typ, "session" | "title" | "model_usage") {
@@ -3380,6 +3507,18 @@ fn history_messages(path: &Path) -> Vec<Value> {
             turn_user = Some(out.len() - 1);
             turn_start = ts.unwrap_or(0);
             turn_last = turn_start;
+            continue;
+        }
+        if role == "custom" {
+            push_custom_message(
+                &mut out,
+                m,
+                ts,
+                &mut turn_user,
+                &mut turn_start,
+                &mut turn_last,
+                &mut turn_state,
+            );
             continue;
         }
         if let Some(t) = ts {
@@ -3483,6 +3622,49 @@ fn history_messages(path: &Path) -> Vec<Value> {
                         out[i]["images"] = json!(images);
                     }
                 }
+            }
+            "bashExecution" => {
+                let command = m["command"].as_str().unwrap_or_default();
+                let output = m["output"].as_str().unwrap_or_default().trim();
+                let exit = m["exitCode"].as_i64();
+                let detail = if !output.is_empty() {
+                    output.to_string()
+                } else if let Some(code) = exit {
+                    format!("exit code {code}")
+                } else {
+                    String::new()
+                };
+                out.push(json!({
+                    "role": "tool",
+                    "name": "bash",
+                    "hint": command,
+                    "detail": clip_detail(&detail),
+                    "done": true,
+                    "failed": m["cancelled"].as_bool().unwrap_or(false),
+                }));
+            }
+            "developer" => {
+                // Paseo's OMP adapter hides rule-violation/system reminders but keeps
+                // other developer messages as an expandable custom tool row.
+                let content = text_of(&m["content"]);
+                let trimmed = content.trim();
+                let reminder = trimmed.strip_prefix("<system-reminder").is_some_and(|rest| {
+                    (rest.starts_with('>') || rest.starts_with(char::is_whitespace))
+                        && trimmed.ends_with("</system-reminder>")
+                });
+                if reminder {
+                    continue;
+                }
+                let fallback = format!("[developer] {content}");
+                let hint = line_summary(&fallback);
+                out.push(json!({
+                    "role": "tool",
+                    "name": "custom-message",
+                    "hint": if hint.is_empty() { "developer".to_string() } else { hint },
+                    "detail": clip_detail(&fallback),
+                    "done": true,
+                    "failed": false,
+                }));
             }
             _ => {}
         }
@@ -3680,25 +3862,6 @@ fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64, st
         .map(|i| i + 1)
         .unwrap_or(out.len());
     out.insert(insert_at, footer);
-}
-
-fn is_system_notice(raw: &str) -> bool {
-    raw.trim_start().starts_with("<system-notice")
-}
-
-fn system_notice_level(raw: &str) -> &'static str {
-    let lower = raw.to_ascii_lowercase();
-    let has = |status: &str| {
-        lower.contains(&format!("status=\"{status}\""))
-            || lower.contains(&format!("status='{status}'"))
-    };
-    if has("failed") || has("error") {
-        "error"
-    } else if has("canceled") || has("cancelled") || has("stopped") {
-        "warning"
-    } else {
-        "info"
-    }
 }
 
 // Top-level session records carry RFC3339 UTC timestamps; no chrono needed.
@@ -4546,8 +4709,8 @@ mod tests {
             r#"{"type":"custom","customType":"demo-event","timestamp":"2026-01-01T00:00:07Z","data":{"note":"hello"}}"#,
             r#"{"type":"custom","customType":"session_activation","timestamp":"2026-01-01T00:00:08Z"}"#,
             r#"{"type":"custom","customType":"tool_execution_start","timestamp":"2026-01-01T00:00:08Z","data":{}}"#,
-            r#"{"type":"custom_message","customType":"demo-note","display":true,"content":"Demo note for user","timestamp":"2026-01-01T00:00:09Z"}"#,
-            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\nBackground job job-1 (echo hi) has completed.\nResume your work using the result below.\nexit 0\n\nhi\n</system-notice>","timestamp":"2026-01-01T00:00:09Z"}"#,
+            r#"{"type":"custom_message","customType":"demo-note","content":"Demo note for user","timestamp":"2026-01-01T00:00:09Z"}"#,
+            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\nBackground job job-1 (echo hi) has completed.\n<task-result id=\"job-1\" status=\"completed\">\n<output>hi</output>\n</task-result>\n</system-notice>","timestamp":"2026-01-01T00:00:09Z"}"#,
             r#"{"type":"custom_message","customType":"launch-completion","display":true,"content":"Supervised process proc-1 exited with exit code 0.","timestamp":"2026-01-01T00:00:09Z"}"#,
             r#"{"type":"custom_message","customType":"hidden-note","display":false,"content":"Should not show","timestamp":"2026-01-01T00:00:10Z"}"#,
             r#"{"type":"demo_unknown_event","timestamp":"2026-01-01T00:00:11Z","detail":"x"}"#,
@@ -4625,6 +4788,102 @@ mod tests {
         assert_eq!(footer["role"], "turn_footer");
         assert_eq!(footer["state"], "aborted");
         assert_eq!(footer["elapsedMs"], 2000);
+    }
+
+    #[test]
+    fn history_maps_custom_message_variants_like_paseo() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-custom-variants-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"check"}]}}"#,
+            r#"{"type":"custom_message","customType":"advisor","display":true,"content":"<advisory>review</advisory>","details":{"notes":[{"note":"Add an authorization check.","severity":"blocker","advisor":"security"},{"note":"Exercise the failure path.","severity":"concern"}]},"timestamp":"2026-01-01T00:00:02Z"}"#,
+            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\nBackground job Docs has failed.\n<task-result id=“Docs” agent=“explore” status=“failed”>\n<output>boom</output>\n</task-result>\n</system-notice>","timestamp":"2026-01-01T00:00:03Z"}"#,
+            r#"{"type":"custom_message","customType":"note","display":true,"content":"<system-notice>\nThe daemon rotated its logs.\n</system-notice>\nTrailing line outside","timestamp":"2026-01-01T00:00:04Z"}"#,
+            r#"{"type":"custom_message","customType":"skill-prompt","display":true,"attribution":"agent","content":"[IMPORTANT: Agent invoked improve.]","details":{"name":"improve"},"timestamp":"2026-01-01T00:00:05Z"}"#,
+            r#"{"type":"custom_message","customType":"hidden-note","display":false,"content":"must stay hidden","timestamp":"2026-01-01T00:00:06Z"}"#,
+            r#"{"type":"custom_message","customType":"legacy-note","content":"visible legacy custom","timestamp":"2026-01-01T00:00:07Z"}"#,
+            r#"{"type":"custom_message","customType":"skill-prompt","display":true,"attribution":"user","content":"[IMPORTANT] full skill body","details":{"name":"commit","args":" tests "},"timestamp":"2026-01-01T00:00:08Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:10Z","message":{"role":"assistant","content":[{"type":"text","text":"Skill done."}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(
+            roles,
+            vec!["user", "tool", "notification", "notification", "tool", "tool", "turn_footer", "user", "assistant", "turn_footer"],
+            "{msgs:?}"
+        );
+        assert_eq!(msgs[1]["name"], "advisor");
+        assert_eq!(msgs[1]["hint"], "Advisor · 2 notes · 1 blocker");
+        assert_eq!(msgs[1]["detail"], "[blocker] [security] Add an authorization check.\n\n[concern] Exercise the failure path.");
+        assert_eq!(msgs[2]["level"], "error");
+        assert_eq!(msgs[2]["text"], "Background job Docs failed");
+        assert_eq!(msgs[3]["level"], "info");
+        assert_eq!(msgs[3]["text"], "The daemon rotated its logs.");
+        assert_eq!(msgs[4]["name"], "skill-prompt");
+        assert_eq!(msgs[4]["hint"], "[IMPORTANT: Agent invoked improve.]");
+        assert_eq!(msgs[5]["name"], "legacy-note");
+        assert_eq!(msgs[5]["hint"], "visible legacy custom");
+        assert_eq!(msgs[7]["text"], "/skill:commit tests");
+        assert_eq!(msgs[8]["text"], "Skill done.");
+        assert_eq!(msgs[9]["elapsedMs"], 2000);
+        assert!(!msgs.iter().any(|m| format!("{m}").contains("must stay hidden")));
+        assert!(!msgs.iter().any(|m| format!("{m}").contains("Trailing line outside")));
+    }
+
+    #[test]
+    fn history_maps_developer_bash_execution_and_custom_message_roles() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-role-variants-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"run"}]}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02Z","message":{"role":"bashExecution","command":"echo hi","output":"hi\n","exitCode":0}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02.500Z","message":{"role":"developer","content":[{"type":"text","text":"<system-reminder>\nsecret reminder\n</system-reminder>"}]}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02.600Z","message":{"role":"developer","content":"External instruction"}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02.700Z","message":{"role":"custom","display":false,"content":"hidden custom"}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:02.800Z","message":{"role":"custom","content":"visible custom role"}}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(
+            roles,
+            vec!["user", "tool", "tool", "tool", "assistant", "turn_footer"],
+            "{msgs:?}"
+        );
+        assert_eq!(msgs[1]["name"], "bash");
+        assert_eq!(msgs[1]["hint"], "echo hi");
+        assert_eq!(msgs[1]["detail"], "hi");
+        assert_eq!(msgs[1]["failed"], false);
+        assert_eq!(msgs[2]["name"], "custom-message");
+        assert_eq!(msgs[2]["hint"], "[developer] External instruction");
+        assert_eq!(msgs[2]["detail"], "[developer] External instruction");
+        assert_eq!(msgs[3]["name"], "custom-message");
+        assert_eq!(msgs[3]["hint"], "visible custom role");
+        let raw = format!("{msgs:?}");
+        assert!(!raw.contains("secret reminder"));
+        assert!(!raw.contains("hidden custom"));
     }
 
     #[test]

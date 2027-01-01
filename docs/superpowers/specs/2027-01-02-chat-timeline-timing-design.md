@@ -84,3 +84,57 @@
 - Engine/daemon capabilities outside omp RPC/CLI (terminal, worktree, forge,
   schedules, plugins, relay, voice, profiles, rewind) are unchanged and out of
   scope.
+
+## v0.8.35 follow-up — real OMP runtime protocol + custom-message parity
+
+Additional Paseo source audit (`/tmp/paseo-reference` v0.23.2):
+
+- `custom-message.ts`: `shouldDisplayOmpCustomMessage` is `display !== false`
+  (missing `display` is visible); `ompSkillPromptUserText` rebuilds
+  `skill-prompt` + `attribution:"user"` + `details.name/args` as a user message
+  `/skill:<name> [args]` and suppresses the live echo when a client prompt was
+  already shown.
+- `message-history.ts` + `agent.ts` + `rpc-types.ts`: live injected rows arrive
+  as `message_end` with `message.role === "custom"` (not a `custom_message`
+  runtime event); history persists them as top-level `custom_message` entries or
+  `message.role === "custom"`. `advisor` maps to a synthetic brain tool row
+  `Advisor · N note(s) · B blocker(s)`; visible skill-prompt with
+  `attribution !== "user"` maps to a tool row; `bashExecution` maps to a bash
+  tool row; non-reminder `developer` rows map to `[developer] ...` custom tool
+  rows; system reminders are hidden.
+- `system-notice.ts` + tests: label is `Background job <id> <status|completed>`
+  when `<task-result>` has an id (typographic quotes accepted), else first
+  non-tag line inside `<system-notice>` (fallback `System notice`); level is
+  `error` for failed/error status, `warning` for canceled/cancelled/stopped,
+  else `info`.
+- `event-mapper.ts` + tests: `notice` → notification banner (`level`,
+  `message`); `auto_retry_start/end` → status-line tool rows (`running` then
+  `completed`/`failed`); `retry_fallback_applied/succeeded` → completed tool
+  rows; `auto_compaction_start` → loading compaction.
+
+omp-web fixes:
+
+- Rust `history_messages`: `display !== false`; skill-prompt user boundary
+  (`mark_turn` previous, synthetic `/skill:<name> args` user row, turn timing
+  starts at its timestamp); advisor row; Paseo system-notice parser
+  (`<task-result>` attrs incl. curly quotes, first non-tag line, fallback);
+  `message.role="custom"` mapped like top-level `custom_message`;
+  `bashExecution` and visible `developer` rows mapped to tool rows; reminders
+  and hidden rows dropped.
+- JS live: `message_end` with role `assistant` finishes streaming; role `custom`
+  feeds `handleCustomMessage` (same rules as history; live skill-prompt user echo
+  suppressed so only the optimistic `/skill:...` bubble remains; advisor, notice,
+  custom tool row; `display !== false`). Removed the fake-only `custom_message`
+  runtime event path. Added `notice` → banner; `auto_retry_start/end` and
+  `retry_fallback_applied/succeeded` → status tool rows inside the live activity
+  card (transient `curTools` lifecycle, failure marks); compaction start/end
+  updates live step text `Đang nén ngữ cảnh…`; `toolGlyph` maps `advisor` to
+  brain; new i18n keys VI/EN.
+- Fixtures/tests: `fake-omp` sends realistic `message_end` role custom for
+  `/events`, `/interleaved`, `/skill`, plus `/retry` runtime telemetry; visible
+  custom message without `display`; advisor; system notice with
+  `<task-result>` and failed task-result without id. Rust unit tests 42 pass,
+  `tests/unit.js` pass, e2e covers live/reload skill/retry/notice/advisor/
+  hidden/unknown + previous timeline/timing suite; timeline audit updated
+  4-turn fixture (task-result notice, legacy no-display custom, advisor) and
+  re-run with new screenshots.

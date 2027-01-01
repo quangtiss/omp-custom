@@ -1041,6 +1041,124 @@
       this.addMsg({ role: 'event', kind: 'compaction', detail });
     }
 
+    syncLiveActivity() {
+      if (this === activeTab()) {
+        this.follow(false);
+        renderActivity();
+        updatePending();
+      }
+      renderChrome();
+    }
+
+    // Live OMP sends injected custom rows as `message_end` with role "custom"
+    // (Paseo's OMP adapter does the same; there is no separate custom_message
+    // runtime event). Visibility is `display !== false`; user-attributed
+    // skill prompts are already on screen as the optimistic user bubble.
+    handleCustomMessage(msg) {
+      if (!msg || msg.display === false) return;
+      const name = String(msg.customType || '').trim();
+      const raw = eventContentText(msg.content);
+      if (!raw.trim()) return;
+      if (skillPromptUserText(msg)) return;
+      const advisor = advisorMessageFields(msg, raw);
+      if (advisor) {
+        this.addMsg({ role: 'tool', name: 'advisor', hint: advisor.title, detail: advisor.detail, done: true, failed: false });
+        this.syncLiveActivity();
+        return;
+      }
+      if (isSystemNoticeText(raw)) {
+        const info = systemNoticeInfo(raw);
+        this.addMsg({ role: 'notification', level: info.level, text: info.label });
+        this.syncLiveActivity();
+        return;
+      }
+      const fields = customMessageFields(name, raw);
+      this.addMsg({
+        role: 'tool',
+        name: name || 'custom-message',
+        hint: fields.title,
+        detail: fields.detail,
+        done: true,
+        failed: false,
+      });
+      this.syncLiveActivity();
+    }
+
+    handleRetryStart(v) {
+      const attempt = Math.max(0, Number(v.attempt) || 0);
+      const max = Math.max(0, Number(v.maxAttempts) || 0);
+      const label = T('Retry {0}/{1}', { 0: attempt, 1: max });
+      const error = String(v.errorMessage || '').trim();
+      const wait = T('Retrying in {0}', { 0: retryDelayText(v.delayMs) });
+      const detail = error ? `${wait}: ${error}` : wait;
+      const tool = this.addMsg({
+        role: 'tool',
+        id: `retry-${attempt}`,
+        name: 'auto-retry',
+        hint: label,
+        detail,
+        done: false,
+        failed: false,
+      });
+      this.curTools.set(`retry:${attempt}`, tool);
+      this.turnStep = label;
+      this.turnPreview = error;
+      this.syncLiveActivity();
+    }
+
+    handleRetryEnd(v) {
+      const attempt = Math.max(0, Number(v.attempt) || 0);
+      const success = v.success !== false;
+      const label = T(success ? 'Retry {0} recovered' : 'Retry {0} failed', { 0: attempt });
+      const error = String(v.finalError || '').trim();
+      const detail = error || T(success ? 'Retry recovered.' : 'Retry failed.');
+      const tool = this.curTools.get(`retry:${attempt}`);
+      if (tool) {
+        tool.hint = label;
+        tool.detail = detail;
+        tool.done = true;
+        tool.failed = !success;
+        this.curTools.delete(`retry:${attempt}`);
+        paintMsg(tool);
+      } else {
+        this.addMsg({
+          role: 'tool',
+          id: `retry-${attempt}`,
+          name: 'auto-retry',
+          hint: label,
+          detail,
+          done: true,
+          failed: !success,
+        });
+      }
+      this.turnStep = T('Thinking…');
+      this.turnPreview = '';
+      this.syncLiveActivity();
+    }
+
+    handleFallbackApplied(v) {
+      const role = String(v.role || '').trim() || 'model';
+      const from = String(v.from || '').trim();
+      const to = String(v.to || '').trim();
+      const label = T('Fallback applied for {0}', { 0: role });
+      const detail = [from, to].filter(Boolean).join(' → ');
+      this.addMsg({ role: 'tool', name: 'retry-fallback', hint: label, detail, done: true, failed: false });
+      this.turnStep = label;
+      this.turnPreview = detail;
+      this.syncLiveActivity();
+    }
+
+    handleFallbackSucceeded(v) {
+      const role = String(v.role || '').trim() || 'model';
+      const model = String(v.model || '').trim();
+      const label = T('Fallback succeeded for {0}', { 0: role });
+      const detail = model ? T('Using {0}', { 0: model }) : '';
+      this.addMsg({ role: 'tool', name: 'retry-fallback', hint: label, detail, done: true, failed: false });
+      this.turnStep = label;
+      this.turnPreview = model;
+      this.syncLiveActivity();
+    }
+
     addMsg(m) {
       m._el = null;
       m._live = true;
@@ -1649,17 +1767,30 @@
         case 'compaction_start':
         case 'manual_compaction_start':
           this._compactionOpen = true;
+          if (this.busy) {
+            this.turnStep = T('Compacting context…');
+            this.turnPreview = '';
+            if (this === activeTab()) updatePending();
+          }
           break;
         case 'auto_compaction_end':
         case 'compaction_end':
         case 'manual_compaction_end':
           this._compactionOpen = false;
+          if (this.busy && this.turnStep === T('Compacting context…')) {
+            this.turnStep = T('Thinking…');
+            this.turnPreview = '';
+          }
           if (v.result != null && !v.aborted && !v.error && !v.errorMessage && !v.skipped) {
             this.addCompactionEvent(compactionSummary(v));
           }
           break;
         case 'compaction':
           this._compactionOpen = false;
+          if (this.busy && this.turnStep === T('Compacting context…')) {
+            this.turnStep = T('Thinking…');
+            this.turnPreview = '';
+          }
           this.addCompactionEvent(compactionSummary(v));
           break;
         // Control/telemetry events stay out of the transcript (Paseo OMP adapter
@@ -1670,26 +1801,25 @@
         case 'mode_change':
         case 'custom':
           break;
-        case 'custom_message': {
-          if (v.display !== true) break;
-          const name = String(v.customType || '');
-          const raw = eventContentText(v.content) || eventContentText(v.message?.content);
-          if (!raw) break;
-          const fields = customMessageFields(name, raw);
-          if (isSystemNoticeText(raw)) {
-            this.addMsg({ role: 'notification', level: systemNoticeLevel(raw), text: fields.title });
-          } else {
-            this.addMsg({
-              role: 'tool',
-              name: name || 'custom-message',
-              hint: fields.title,
-              detail: fields.detail,
-              done: true,
-              failed: false,
-            });
-          }
+        case 'notice': {
+          const level = ['info', 'warning', 'error'].includes(v.level) ? v.level : 'info';
+          const text = String(v.message ?? v.text ?? '').trim();
+          if (!text) break;
+          this.addMsg({ role: 'notification', level, text });
           break;
         }
+        case 'auto_retry_start':
+          this.handleRetryStart(v);
+          break;
+        case 'auto_retry_end':
+          this.handleRetryEnd(v);
+          break;
+        case 'retry_fallback_applied':
+          this.handleFallbackApplied(v);
+          break;
+        case 'retry_fallback_succeeded':
+          this.handleFallbackSucceeded(v);
+          break;
         case 'message_start':
           this._turnActive = true;
           if (v.message && v.message.role === 'assistant') {
@@ -1698,9 +1828,11 @@
           }
           break;
         case 'message_end':
-          this._turnActive = true;
           if (v.message && v.message.role === 'assistant') {
+            this._turnActive = true;
             finishStreaming(this.curA);
+          } else if (v.message && v.message.role === 'custom') {
+            this.handleCustomMessage(v.message);
           }
           break;
         case 'message_update': {
@@ -3544,6 +3676,7 @@
   // with the raw tool name. Copy that so a transcript scans instead of decoding.
   function toolGlyph(toolName) {
     const n = String(toolName || '');
+    if (/^advisor$/i.test(n)) return 'brain';
     if (/write|edit|patch|apply/i.test(n)) return 'diff';
     if (/bash|shell|exec|terminal|command|run/i.test(n)) return 'terminal';
     if (/read|view|cat|open|file|glob|grep|search|ls/i.test(n)) return 'file';
@@ -3673,22 +3806,55 @@
     return /^\s*<system-notice/.test(String(text || ''));
   }
 
-  function systemNoticeLevel(text) {
-    const lower = String(text || '').toLowerCase();
-    const has = (status) => lower.includes(`status="${status}"`) || lower.includes(`status='${status}'`);
-    if (has('failed') || has('error')) return 'error';
-    if (has('canceled') || has('cancelled') || has('stopped')) return 'warning';
-    return 'info';
+  // Paseo's system-notice.ts: level comes from <task-result status>, label is
+  // `Background job <id> <status>` when that tag has an id, else the first
+  // non-tag line inside <system-notice> (fallback System notice). Curly quotes
+  // are accepted because transcripts round-trip through copy/paste.
+  function tagAttr(tag, name) {
+    const text = String(tag || '');
+    const needle = `${name}=`;
+    const quotes = '"\'“”‘’';
+    let from = 0;
+    while (true) {
+      const rel = text.indexOf(needle, from);
+      if (rel < 0) return '';
+      const before = rel === 0 ? '<' : text[rel - 1];
+      if (before === '<' || /\s/.test(before)) {
+        let rest = text.slice(rel + needle.length).replace(/^\s+/, '');
+        const open = rest[0];
+        if (!open || !quotes.includes(open)) return '';
+        rest = rest.slice(1);
+        let end = -1;
+        for (let i = 0; i < rest.length; i += 1) {
+          if (quotes.includes(rest[i])) { end = i; break; }
+        }
+        if (end < 0) return '';
+        return rest.slice(0, end);
+      }
+      from = rel + needle.length;
+    }
   }
 
-  function cleanNoticeText(text) {
-    let value = String(text || '').trim();
-    if (value.startsWith('<system-notice')) {
-      const end = value.indexOf('>');
-      if (end >= 0) value = value.slice(end + 1).trimStart();
+  function systemNoticeInfo(text) {
+    const raw = String(text || '').trimStart();
+    let level = 'info';
+    const taskIdx = raw.toLowerCase().indexOf('<task-result');
+    if (taskIdx >= 0) {
+      const tagEnd = raw.indexOf('>', taskIdx);
+      const tag = raw.slice(taskIdx, tagEnd >= 0 ? tagEnd : raw.length);
+      const id = tagAttr(tag, 'id').trim();
+      const status = tagAttr(tag, 'status').trim();
+      const st = status.toLowerCase();
+      if (st === 'failed' || st === 'error') level = 'error';
+      else if (st === 'canceled' || st === 'cancelled' || st === 'stopped') level = 'warning';
+      if (id) return { level, label: `Background job ${id} ${status || 'completed'}` };
     }
-    if (value.endsWith('</system-notice>')) value = value.slice(0, -16).trimEnd();
-    return value.trim();
+    const open = raw.indexOf('>');
+    const body = open >= 0 ? raw.slice(open + 1) : raw;
+    const close = body.toLowerCase().indexOf('</system-notice>');
+    const inside = close >= 0 ? body.slice(0, close) : body;
+    const label = inside.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith('<')) || 'System notice';
+    return { level, label };
   }
 
   function lineSummary(text) {
@@ -3699,31 +3865,57 @@
     return chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : one;
   }
 
-  function asyncResultTitle(clean) {
-    for (const raw of String(clean || '').split(/\r?\n/)) {
-      const line = raw.trim();
-      const words = line.split(/\s+/).filter(Boolean);
-      if (words.length >= 4 && /^\d+$/.test(words[0]) && words[1] === 'background'
-        && (words[2] === 'jobs' || words[2] === 'job') && (words[3] === 'have' || words[3] === 'has')) {
-        const count = Number(words[0]) || 1;
-        return `${count} background job${count === 1 ? '' : 's'} completed`;
-      }
-      if (!line.startsWith('Background job ')) continue;
-      const end = line.indexOf(' has completed.');
-      if (end < 0) continue;
-      const inside = line.slice('Background job '.length, end);
-      const job = (inside.split(/\s+/).filter(Boolean)[0] || inside).replace(/^\(+|\)+$/g, '');
-      if (job) return `Background job ${job} completed`;
-    }
-    return '';
-  }
-
   function customMessageFields(name, raw) {
-    const clean = cleanNoticeText(raw);
-    let title = name === 'async-result' ? asyncResultTitle(clean) : lineSummary(clean);
-    if (!title) title = name || 'message';
+    const clean = String(raw || '').trim();
+    let title = lineSummary(clean);
+    if (!title) title = name || 'custom-message';
     const detail = clean && clean !== title ? clipDetailText(clean) : '';
     return { title, detail };
+  }
+
+  function skillPromptUserText(message) {
+    if (!message || message.customType !== 'skill-prompt' || message.attribution !== 'user') return '';
+    const details = message.details && typeof message.details === 'object' ? message.details : {};
+    const name = typeof details.name === 'string' ? details.name.trim() : '';
+    if (!name) return '';
+    const args = typeof details.args === 'string' ? details.args.trim() : '';
+    return args ? `/skill:${name} ${args}` : `/skill:${name}`;
+  }
+
+  function advisorMessageFields(message, raw) {
+    if (!message || message.customType !== 'advisor') return null;
+    const details = message.details && typeof message.details === 'object' ? message.details : {};
+    const notes = Array.isArray(details.notes) ? details.notes : [];
+    const lines = [];
+    let blockers = 0;
+    for (const note of notes) {
+      if (!note || typeof note !== 'object') continue;
+      const text = typeof note.note === 'string' ? note.note.trim() : '';
+      if (!text) continue;
+      const severity = typeof note.severity === 'string' && ['nit', 'concern', 'blocker'].includes(note.severity) ? note.severity : '';
+      if (severity === 'blocker') blockers += 1;
+      const advisor = typeof note.advisor === 'string' ? note.advisor.trim() : '';
+      const prefix = [severity ? `[${severity}]` : '', advisor ? `[${advisor}]` : ''].filter(Boolean).join(' ');
+      lines.push(prefix ? `${prefix} ${text}` : text);
+    }
+    const count = lines.length;
+    let title = 'Advisor';
+    if (count > 0) {
+      title = `Advisor · ${count} ${count === 1 ? 'note' : 'notes'}`;
+      if (blockers > 0) title += ` · ${blockers} ${blockers === 1 ? 'blocker' : 'blockers'}`;
+    }
+    const detail = lines.length ? lines.join('\n\n') : String(raw || '').trim();
+    return { title, detail: clipDetailText(detail) };
+  }
+
+  function retryDelayText(ms) {
+    const value = Math.max(0, Number(ms) || 0);
+    if (value < 1000) return `${Math.round(value)}ms`;
+    if (value < 60000) {
+      const seconds = value / 1000;
+      return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
+    }
+    return Format.duration(value);
   }
 
   function stableJson(value) {

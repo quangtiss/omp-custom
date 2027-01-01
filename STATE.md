@@ -4,6 +4,72 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
   Cập nhật: 2027-01-02.
 
+## Paseo OMP custom-message/runtime protocol parity (2027-01-02, v0.8.35)
+
+- **Soi tiếp Paseo source (`/tmp/paseo-reference` v0.23.2):**
+  `custom-message.ts`, `message-history.ts`, `agent.ts`, `rpc-types.ts`,
+  `system-notice.ts`, `event-mapper.ts` + tests. Phát hiện các lỗi thật trong
+  omp-web (không chỉ nhiễu event):
+  1. **Live custom message dùng sai protocol:** OMP thật gửi `message_end` với
+     `message.role === "custom"` (không có event `custom_message`); fake-omp
+     trước đây gửi `custom_message` nên che lỗi — live thật sẽ mất/không hiện
+     custom message, system notice, advisor, skill prompt cho đến khi reload.
+  2. **Visibility sai:** omp-web drop nếu `display !== true`; Paseo chỉ drop
+     `display === false` → legacy custom row thiếu `display` bị mất.
+  3. **Skill prompt:** `/skill:<name> args` được OMP lưu thành
+     `custom_message` (`customType:"skill-prompt"`, `attribution:"user"`,
+     `details.name/args`), không phải user row → history cũ hiện tool row chứa
+     toàn bộ skill body thay vì bubble `/skill:...`; live cần giữ bubble lạc
+     quan và không echo trùng.
+  4. **Advisor:** Paseo map thành tool row icon brain
+     `Advisor · N note(s) · B blocker(s)`, detail notes `[severity] [advisor]
+     ...`; omp-web cũ chỉ hiện first line chung.
+  5. **System notice:** label Paseo lấy từ `<task-result id status>` (chấp nhận
+     cả curly quotes) → `Background job <id> <status|completed>`, nếu không có
+     id thì dòng đầu không phải tag bên trong `<system-notice>` (fallback
+     `System notice`); level chỉ theo status của task-result. Code cũ đoán
+     riêng async-result, bỏ sót failed-no-id (bug JS trả info), dính text
+     ngoài wrapper.
+  6. **Runtime events bị drop:** `notice` (banner info/warning/error),
+     `auto_retry_start/end` (status row running → recovered/failed),
+     `retry_fallback_applied/succeeded` (status row completed); compaction
+     start/end nên hiện bước `Đang nén ngữ cảnh…` khi đang chạy.
+  7. **History roles bị bỏ:** `bashExecution` → bash tool row; `developer`
+     không phải system-reminder → `[developer] ...` tool row (reminder ẩn);
+     `message.role:"custom"` map như `custom_message`.
+- **Đã sửa:**
+  - Rust `history_messages`: `display !== false`; classifier `Hidden/SkillUser/
+    Tool/Advisor/Notification`; skill-prompt user đóng turn trước (`mark_turn`),
+    tạo user row `/skill:<name> args` và bắt đầu timing turn mới; advisor
+    notes label/detail; `system_notice_info` Paseo parser (task-result attrs
+    straight/curly quotes, id/status, first non-tag line trong wrapper, fallback
+    System notice); message role `custom` dùng classifier; `bashExecution`
+    tool row; `developer` reminder ẩn / còn lại `[developer]` tool row.
+  - JS live: bỏ event giả `custom_message`; `message_end` role `custom` →
+    `handleCustomMessage` (visibility `!== false`, skill-prompt user suppress vì
+    bubble lạc quan đã có, advisor brain row, system-notice banner, generic tool
+    row); `notice` banner; `auto_retry_start/end` + `retry_fallback_*` status
+    rows qua `curTools` (row retry chuyển running→failed/completed không nhân
+    đôi); compaction step; `toolGlyph('advisor')` → brain; i18n keys mới.
+  - Fixtures/e2e/audit: fake-omp gửi `message_end` role custom thật cho
+    `/events`, `/interleaved`, `/skill`, thêm `/retry` (retry fail→success,
+    fallback applied/succeeded, notice warning); visible custom thiếu display;
+    advisor 2 notes/1 blocker; task-result info + failed-no-id; e2e kiểm live/
+    reload skill bubble, retry rows biến mất sau reload, banner info/warning/
+    error, advisor glyph/detail. Audit timeline tĩnh thêm advisor + task-result
+    notice + legacy no-display (13/13).
+- **Kiểm tra sau edit cuối:** `node --check` app/i18n/fake/e2e pass;
+  `node tests/unit.js` pass; `cargo test` **42 passed**; release build pass;
+  e2e **320 ok, 0 fail** (`all e2e passed`); live **40 ok**; audit timeline
+  **13/13** (ảnh mới trong `/tmp/omp-chat-timeline-audit-2027-01-02/`); audit
+  Settings+chat **70/70**, PS **30/30**, edge **65/65**; spirit check,
+  todo-progress, install-update pass.
+- **Khác biệt có chủ ý:** runtime retry/fallback/notice rows chỉ live (engine
+  không ghi vào history; Paseo cũng không replay chúng); skill prompt live dựa
+  vào bubble lạc quan của composer, reload dựng lại từ `custom_message`; vẫn
+  không map unknown top-level history record thành fallback row (giữ chủ trương
+  giảm nhiễu; các role/entry thật của OMP 19.7 đã xử lý).
+
 ## Chat timeline & đo thời gian work theo Paseo (2027-01-02, v0.8.34)
 
 - **Người dùng báo:** hiển thị sai, ví dụ đo thời gian work; và một đoạn chat

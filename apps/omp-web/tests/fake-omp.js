@@ -911,7 +911,7 @@ rl.on('line', (line) => {
           send({ type: 'message_update', assistantMessageEvent: { type: 'text', content: text, partial: { content: [{ type: 'text', text }] } } });
           send({ type: 'message_end', message: { role: 'assistant' } });
         };
-        const jobNotice = '<system-notice>\nBackground job job-interleaved (echo hi) has completed.\nResume your work using the result below.\nexit 0\ninterleaved output\n</system-notice>';
+        const jobNotice = '<system-notice>\nBackground job job-interleaved (echo hi) has completed. Resume your work using the result below.\n<task-result id="job-interleaved" agent="explore" status="completed" duration="1s">\n<output>exit 0\ninterleaved output</output>\n</task-result>\n</system-notice>';
         histRows.push({ type: 'message', timestamp: ts, message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
         histRows.push({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Checking the files first.' }, { type: 'toolCall', id: 'i1', name: 'bash', arguments: { command: 'echo one' } }] } });
         histRows.push({ type: 'message', timestamp: ts, message: { role: 'toolResult', toolCallId: 'i1', isError: false, content: [{ type: 'text', text: 'ok\n' }] } });
@@ -929,7 +929,7 @@ rl.on('line', (line) => {
         }, 80);
         setTimeout(() => {
           send({ type: 'tool_execution_end', toolCallId: 'i2', toolName: 'bash', result: { content: [{ type: 'text', text: 'ok\n' }] } });
-          send({ type: 'custom_message', customType: 'async-result', display: true, content: jobNotice });
+          send({ type: 'message_end', message: { role: 'custom', customType: 'async-result', display: true, content: jobNotice, id: 'job-interleaved-note' } });
           assistantText('Final answer after both checks.');
         }, 160);
         setTimeout(() => send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true }), 450);
@@ -980,11 +980,68 @@ rl.on('line', (line) => {
         }, 550);
         break;
       }
+      if (typeof v.message === 'string' && v.message === '/retry') {
+        // Runtime retry/fallback telemetry: maps to status rows inside the live
+        // activity card (Paseo event-mapper) instead of disappearing or becoming
+        // transcript event bars. A notice is a notification banner.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const started = Date.now();
+        histRows.push({ type: 'message', timestamp: new Date(started).toISOString(), message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        send({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1500, errorMessage: 'rate limited' });
+        setTimeout(() => {
+          send({ type: 'notice', level: 'warning', message: 'Provider rate limited; retrying.' });
+          send({ type: 'auto_retry_end', attempt: 1, success: false, finalError: 'still rate limited' });
+        }, 120);
+        setTimeout(() => send({ type: 'auto_retry_start', attempt: 2, maxAttempts: 3, delayMs: 500, errorMessage: 'retrying once more' }), 160);
+        setTimeout(() => send({ type: 'auto_retry_end', attempt: 2, success: true }), 280);
+        setTimeout(() => send({ type: 'retry_fallback_applied', role: 'model', from: 'provider/primary', to: 'provider/backup' }), 340);
+        setTimeout(() => send({ type: 'retry_fallback_succeeded', role: 'model', model: 'provider/backup' }), 390);
+        setTimeout(() => {
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Recovered answer.' } });
+          const ended = Date.now();
+          histRows.push({ type: 'message', timestamp: new Date(ended).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Recovered answer.' }] } });
+          writeHistory();
+          send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true });
+          send({ type: 'session_settled' });
+        }, 650);
+        break;
+      }
+      if (typeof v.message === 'string' && (v.message === '/skill:demo' || v.message.startsWith('/skill:demo '))) {
+        // OMP persists /skill prompts as a custom_message with attribution user,
+        // not as a user message. Live shows one optimistic bubble; reload rebuilds
+        // the same `/skill:name args` bubble instead of a tool row with the skill body.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const started = Date.now();
+        const args = v.message.slice('/skill:demo'.length).trim();
+        const skillBody = '[IMPORTANT: User invoked the "demo" skill; follow its instructions.]\n\n# Demo skill';
+        const details = { name: 'demo', path: '/skills/demo/SKILL.md', args };
+        histRows.push({ type: 'custom_message', customType: 'skill-prompt', display: true, attribution: 'user', content: skillBody, details, id: 'skill-1', timestamp: new Date(started).toISOString() });
+        setTimeout(() => {
+          send({ type: 'message_end', message: { role: 'custom', customType: 'skill-prompt', display: true, attribution: 'user', content: skillBody, details, id: 'skill-1' } });
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Skill applied.' } });
+          const ended = Date.now();
+          histRows.push({ type: 'message', timestamp: new Date(ended).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Skill applied.' }] } });
+          writeHistory();
+          send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true });
+          send({ type: 'session_settled' });
+        }, 800);
+        break;
+      }
       if (typeof v.message === 'string' && v.message === '/events') {
         // Paseo-style reduction: this prompt fires model/effort/tier/TTSR/custom/
-        // unknown control events plus compaction, visible system-notice and plain
-        // custom messages. Only compaction stays an event; notices become banners
-        // and visible custom messages become tool rows; hidden/unknown are dropped.
+        // unknown control events plus compaction, visible system-notice, advisor
+        // and plain custom messages. Only compaction stays an event; notices
+        // become banners and visible custom messages become tool rows.
+        const customEnd = (msg) => send({ type: 'message_end', message: { role: 'custom', ...msg } });
+        const notice = '<system-notice>\n2 background jobs have completed. Resume your work using the results below.\n<task-result id="job-1" agent="explore" status="completed">\n<output>job output line</output>\n</task-result>\n</system-notice>';
+        const advisorContent = '<advisory severity="blocker">Add an authorization check.</advisory>\n<advisory severity="concern">Exercise the failure path.</advisory>';
+        const advisorDetails = { notes: [
+          { note: 'Add an authorization check.', severity: 'blocker', advisor: 'security' },
+          { note: 'Exercise the failure path.', severity: 'concern' },
+        ] };
+        const failedNotice = '<system-notice>\nJob failed without a result tag.\n<task-result status="failed">boom</task-result>\n</system-notice>';
         send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
         send({ type: 'agent_start' });
         const ts = new Date().toISOString();
@@ -999,10 +1056,13 @@ rl.on('line', (line) => {
         send({ type: 'auto_compaction_end', action: 'context-full', result: { summary: 'Archived earlier turns' }, aborted: false });
         send({ type: 'custom', customType: 'demo-event', data: { note: 'hello' } });
         send({ type: 'custom', customType: 'session_activation' });
-        send({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user' });
-        send({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\n2 background jobs have completed. Resume your work using the results below.\n\n── Job job-1 (echo hi) ──\nexit 0\njob output line\n</system-notice>' });
-        send({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.' });
-        send({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show' });
+        // No display field: OMP legacy rows are visible unless display === false.
+        customEnd({ customType: 'demo-note', content: 'Demo note for user' });
+        customEnd({ customType: 'async-result', display: true, content: notice });
+        customEnd({ customType: 'advisor', display: true, content: advisorContent, details: advisorDetails });
+        customEnd({ customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.' });
+        customEnd({ customType: 'async-result', display: true, content: failedNotice });
+        customEnd({ customType: 'hidden-note', display: false, content: 'Should not show' });
         send({ type: 'demo_unknown_event', detail: 'x' });
         histRows.push({ type: 'model_change', timestamp: ts, model: 'fake/fake-2' });
         histRows.push({ type: 'thinking_level_change', timestamp: ts, thinkingLevel: 'low' });
@@ -1011,9 +1071,11 @@ rl.on('line', (line) => {
         histRows.push({ type: 'compaction', timestamp: ts, summary: 'Archived earlier turns' });
         histRows.push({ type: 'custom', customType: 'demo-event', timestamp: ts, data: { note: 'hello' } });
         histRows.push({ type: 'custom', customType: 'session_activation', timestamp: ts });
-        histRows.push({ type: 'custom_message', customType: 'demo-note', display: true, content: 'Demo note for user', timestamp: ts });
-        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: '<system-notice>\n2 background jobs have completed. Resume your work using the results below.\n\n── Job job-1 (echo hi) ──\nexit 0\njob output line\n</system-notice>', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'demo-note', content: 'Demo note for user', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: notice, timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'advisor', display: true, content: advisorContent, details: advisorDetails, timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'launch-completion', display: true, content: 'Supervised process test8797 exited with exit code 0.', timestamp: ts });
+        histRows.push({ type: 'custom_message', customType: 'async-result', display: true, content: failedNotice, timestamp: ts });
         histRows.push({ type: 'custom_message', customType: 'hidden-note', display: false, content: 'Should not show', timestamp: ts });
         histRows.push({ type: 'demo_unknown_event', timestamp: ts, detail: 'x' });
         state.data.model = { name: 'Next Fake Model', provider: 'fake', id: 'fake-2' };
