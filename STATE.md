@@ -62,11 +62,11 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
   `/tmp/omp-chat-timeline-audit-2027-01-02/audit.js` **13/13** (static 4 turn:
   2m 25s text-only, 1m 5s tool/compaction/notice/custom, 9s error, 7s abort;
   ảnh `after-*`, before chép từ audit v0.8.33 `c03/c04/c08`); audit Settings+chat
-  **70/70** (sửa selector error footer), PS **30/30**, edge **65/65**;
-  `tests/live.js` pass; spirit check pass; todo-progress pass; install-update
-  pass. Ghi chú: audit Settings+chat/PS/edge sửa kỳ vọng cũ
-  (`.turn-status.done.failed` → `.turn-footer.done.failed`) vì clock
-  chuyển sang footer, không nới tiêu chí.
+  **70/70**, PS **30/30**, edge **65/65**; `tests/live.js` pass; spirit check
+  pass; todo-progress pass; install-update pass. Ghi chú: chỉ audit
+  Settings+chat phải sửa selector cũ `.turn-status.done.failed` →
+  `.turn-footer.done.failed` vì clock chuyển sang footer (không nới tiêu chí);
+  PS/edge giữ nguyên tiêu chí.
 - **Còn lại/khác biệt có chủ ý:** Paseo hiển thị footer running riêng; omp-web
   giữ live clock trên card mới nhất + footer khi xong. Lỗi chi tiết notice
   (`stream closed`) chỉ live (engine không lưu); reload có state đỏ `Lỗi sau`/
