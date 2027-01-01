@@ -615,6 +615,7 @@
     refreshUserFolds();
     refreshGoalFolds();
     syncOutlineWidth(true);
+    if (S.settingsOpen) renderSettingsPreview();
   }
 
   const fmt = (n) => n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
@@ -1083,6 +1084,7 @@
       this._closedByUser = new Set();
       this._lastActivityEl = null;
       this._turnElapsed = 0;
+      this._turnError = '';
     }
 
     // One plan card per turn, at the bottom of the turn (under its working rows
@@ -1868,6 +1870,7 @@
           // abort (a timeout, a provider that gave up). Showing the usual "done"
           // makes that look like the agent finished on purpose — the reported
           // "the chat stops by itself". Say what happened instead.
+          this._turnError = v.status && v.status !== 'completed' ? (v.status === 'aborted' ? 'aborted' : 'error') : '';
           if (v.status && v.status !== 'completed') {
             const err = v.error || {};
             const why = [err.message, err.code, v.status === 'aborted' ? T('interrupted') : '']
@@ -3385,16 +3388,22 @@
     return out ? out[0].toLocaleUpperCase() + out.slice(1) : out;
   }
 
-  // A finished status line: checkmark, optional summary, no step text, final label.
-  function doneStatus(node, label, summary = '') {
+  // A finished status line: checkmark (or error mark), optional summary, no step text.
+  function doneStatus(node, label, summary = '', state = '') {
     node.classList.remove('live');
     node.classList.add('done');
+    node.classList.toggle('failed', state === 'error');
+    node.classList.toggle('aborted', state === 'aborted');
     const step = node.querySelector('.ts-step');
     if (step) step.textContent = '';
     const sum = node.querySelector('.ts-summary');
     if (sum) sum.textContent = summary || '';
     const mark = node.querySelector('.ts-mark');
-    if (mark) { mark.dataset.kind = 'check'; mark.innerHTML = icon('check'); }
+    if (mark) {
+      const failed = !!state;
+      mark.dataset.kind = failed ? 'x' : 'check';
+      mark.innerHTML = icon(failed ? 'x' : 'check');
+    }
     if (label) node.querySelector('.ts-time').textContent = label;
   }
 
@@ -3410,7 +3419,7 @@
   // Fold a finished card and give it the one-line header the reader can click.
   // `keepOpen` is the reader's choice: the card stays expanded, but its status must
   // still stop claiming the turn is running.
-  function foldBox(box, label, keepOpen = false) {
+  function foldBox(box, label, keepOpen = false, state = '') {
     // A card that only ever held the live status (thinking moved on before any row
     // landed) adds noise; drop it instead of leaving an empty folded line. Hidden
     // rows count as empty: an empty thinking placeholder is display:none live and
@@ -3426,11 +3435,12 @@
       box._wantOpen = false;
     }
     const live = box.querySelector('.turn-status');
-    if (live) doneStatus(live, label, activitySummary(box));
+    if (live) doneStatus(live, label, activitySummary(box), state);
   }
 
-  function turnLabel(ms) {
-    return T('Worked for {0}', { 0: Format.duration(Math.max(1000, ms)) });
+  function turnLabel(ms, state = '') {
+    const key = state === 'aborted' ? 'Stopped after {0}' : state === 'error' ? 'Error after {0}' : 'Worked for {0}';
+    return T(key, { 0: Format.duration(Math.max(1000, ms)) });
   }
 
   // Fold every card of the finished turn. A card the reader opened stays expanded,
@@ -3443,7 +3453,8 @@
       // Prefer the finished turn's duration; the per-card clock only covers a card
       // folded mid-turn (live) where no final duration exists yet.
       const ms = t._turnElapsed || box._elapsed || (box._start ? Date.now() - box._start : 0);
-      foldBox(box, turnLabel(ms), keepOpen);
+      const state = t._turnError || '';
+      foldBox(box, turnLabel(ms, state), keepOpen, state);
     }
   }
 
@@ -4666,7 +4677,7 @@
       el.textContent = n.textContent;
       n.replaceWith(el);
     });
-    clone.querySelectorAll('.md-card, .code-wrap').forEach((w) => w.replaceWith(...w.childNodes));
+    clone.querySelectorAll('.md-card, .code-wrap, .md-table-scroll').forEach((w) => w.replaceWith(...w.childNodes));
     clone.querySelectorAll('[data-code]').forEach((n) => n.removeAttribute('data-code'));
     return clone;
   }
@@ -4846,8 +4857,11 @@
       head.appendChild(label);
       head.appendChild(copyChip(T('Copy'), 'md-card-copy', tableText(table), clipboardNode(table).outerHTML));
       wrap.appendChild(head);
+      const scroll = document.createElement('div');
+      scroll.className = 'md-table-scroll';
       table.parentNode.insertBefore(wrap, table);
-      wrap.appendChild(table);
+      wrap.appendChild(scroll);
+      scroll.appendChild(table);
     });
     root.querySelectorAll('code').forEach((code) => {
       if (code.closest('pre')) return;
@@ -6479,7 +6493,7 @@
     const t = activeTab();
     if (!t) return;
     const activeGoal = !!normalizedGoal(t.goal);
-    openMenu($('plusBtn'), [
+    const items = [
       { label: activeGoal ? T('Manage goal') : T('Goal'), icon: 'goal', action: goalQuickAction },
       { label: T('Compact context'), icon: 'archive', action: () => runQuickCommand('compact') },
       { label: T('Retry last turn'), icon: 'refresh', action: () => runQuickCommand('retry') },
@@ -6491,7 +6505,11 @@
       { label: T('Choose folder'), icon: 'folder', action: openFolderModal },
       { label: T('Initialize AGENTS.md'), icon: 'file', action: () => runQuickCommand('init') },
       { label: T('All actions…'), icon: 'settings', action: () => openSettings('commands') },
-    ]);
+    ];
+    // Tiny phones hide the path button beside attach to keep the textarea usable;
+    // keep the action reachable from the plus menu there.
+    if (innerWidth <= 380) items.splice(7, 0, { label: T('Attach by path…'), icon: 'link', action: openPathModal });
+    openMenu($('plusBtn'), items);
   }
 
   function openMoreMenu() {
@@ -6833,6 +6851,10 @@
     const active = document.querySelector('.settings-nav-item.active');
     const crumb = $('settingsCrumb');
     if (crumb && active) crumb.textContent = active.querySelector('.settings-nav-text strong')?.textContent || '';
+    const nav = document.querySelector('.settings-nav');
+    if (nav && active && nav.scrollWidth > nav.clientWidth + 1) {
+      nav.scrollLeft = Math.max(0, active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2);
+    }
     document.querySelector('.settings-panes')?.scrollTo({ top: 0 });
   }
 
@@ -7009,18 +7031,19 @@
     shell.style.setProperty('--pv-rail', `${rail}px`);
     shell.style.setProperty('--pv-act', `${act}px`);
     const label = $('previewSizeLabel');
-    if (label) label.textContent = `${Math.round((Number(p.fontScale) || 1) * 100)}% · ${p.theme === 'light' ? T('Light') : T('Dark')}`;
+    if (label) label.textContent = `${Math.round((Number(p.fontScale) || 1) * 100)}% · ${document.documentElement.dataset.theme === 'light' ? T('Light') : T('Dark')}`;
   }
 
   function openSettings(tabName = 'agent') {
     closeChatFind(false);
+    const mod = navigator.platform && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
     const p = S.prefs;
     const t = activeTab();
     const modelLabel = t?.model || T('No model yet');
     const effortLevels = Array.isArray(t?.efforts) ? t.efforts : [];
     const effortField = effortLevels.length
       ? `<h3 class="settings-title">${T('Reasoning effort')}</h3>
-            <div class="settings-field"><label for="setEffort">${T('Thinking level')}</label><select id="setEffort">${effortLevels.map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>${T('Auto lets omp choose per turn.')}</small></div>`
+            <div class="settings-field"><label for="setEffort">${T('Thinking level')}</label><select id="setEffort">${effortLevels.map((x) => `<option value="${esc(x)}" ${t?.effort === x ? 'selected' : ''}>${esc(T(x))}</option>`).join('')}</select><small>${T('Applies to upcoming turns.')}</small></div>`
       : `<h3 class="settings-title">${T('Reasoning effort')}</h3><p class="settings-note">${esc(T('This model has no reasoning effort levels.'))}</p>`;
     const modeOptions = (current, values) => {
       const list = values.includes(current) ? values : [current || values[0], ...values.filter((v) => v !== (current || values[0]))];
@@ -7164,6 +7187,7 @@
               <div><span>${esc(T('New chat'))}</span><kbd>Alt N</kbd></div><div><span>${esc(T('Close chat'))}</span><kbd>Alt W</kbd></div>
               <div><span>${esc(T('Choose model'))}</span><kbd>Alt K</kbd></div><div><span>${esc(T('Choose folder'))}</span><kbd>Alt O</kbd></div>
               <div><span>${esc(T('Refresh sessions'))}</span><kbd>Alt R</kbd></div><div><span>${esc(T('Settings'))}</span><kbd>Alt ,</kbd></div>
+              <div><span>${esc(T('Find in chat'))}</span><kbd>${mod}F</kbd></div><div><span>${esc(T('Command palette'))}</span><kbd>${mod}K</kbd></div>
               <div><span>${esc(T('Attach files'))}</span><kbd>${esc(T('Paste · Drop'))}</kbd></div><div><span>${esc(T('Shortcut help'))}</span><kbd>?</kbd></div>
             </div></div>
             <div class="settings-card"><h3 class="settings-title">${esc(T('Dialogs & composer'))}</h3><div class="shortcut-grid">
@@ -7602,7 +7626,10 @@
     const p = notifyPermission();
     el.textContent = T(p === 'granted' ? 'Allowed' : p === 'denied' ? 'Blocked in browser settings' : p === 'unsupported' ? 'Not supported' : 'Not enabled');
     const b = $('enableNotify');
-    if (b) b.textContent = T(p === 'granted' ? 'Allowed' : 'Enable');
+    if (b) {
+      b.textContent = T(p === 'granted' ? 'Allowed' : 'Enable');
+      b.classList.toggle('hidden', p !== 'default');
+    }
   }
 
   // A turn that finishes while the reader is looking at it needs no sound and no

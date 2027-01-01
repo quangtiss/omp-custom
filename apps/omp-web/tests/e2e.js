@@ -3700,8 +3700,11 @@ const check = (name, ok, detail) => {
     const systemTheme = await findPage.evaluate(() => ({
       theme: document.documentElement.dataset.theme,
       option: document.getElementById('setTheme').value,
+      label: document.getElementById('previewSizeLabel').textContent,
     }));
-    check('System theme follows the OS colour scheme', systemTheme.theme === 'light' && systemTheme.option === 'system', JSON.stringify(systemTheme));
+    check('System theme follows the OS colour scheme',
+      systemTheme.theme === 'light' && systemTheme.option === 'system' && /Sáng|Light/i.test(systemTheme.label),
+      JSON.stringify(systemTheme));
     await findPage.reload();
     await findPage.waitForSelector('#input', { timeout: 10000 });
     await findPage.waitForTimeout(350);
@@ -3873,8 +3876,17 @@ const check = (name, ok, detail) => {
 
     await findPage.setViewportSize({ width: 320, height: 568 });
     await findPage.waitForTimeout(300);
-    const narrow = await findPage.evaluate(() => ({ overflow: document.documentElement.scrollWidth > innerWidth + 1, panelBtn: document.getElementById('mobilePanel').getBoundingClientRect().width > 0 }));
-    check('320px viewport has no horizontal overflow', !narrow.overflow && narrow.panelBtn, JSON.stringify(narrow));
+    const narrow = await findPage.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > innerWidth + 1,
+      panelBtn: document.getElementById('mobilePanel').getBoundingClientRect().width > 0,
+      inputW: Math.round(document.getElementById('input').getBoundingClientRect().width),
+      pathHidden: getComputedStyle(document.getElementById('pathBtn')).display === 'none',
+      hintHidden: getComputedStyle(document.querySelector('.composer-wrap .hint')).display === 'none',
+      plusW: Math.round(document.getElementById('plusBtn').getBoundingClientRect().width),
+    }));
+    check('320px viewport has no horizontal overflow and keeps the composer usable',
+      !narrow.overflow && narrow.panelBtn && narrow.inputW >= 100 && narrow.pathHidden && narrow.hintHidden && narrow.plusW >= 32,
+      JSON.stringify(narrow));
     await findPage.click('#moreBtn');
     await findPage.waitForSelector('.menu', { timeout: 4000 });
     await findPage.locator('.menu-item', { hasText: /Cài đặt|Settings/i }).first().click();

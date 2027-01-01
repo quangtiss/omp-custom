@@ -4,6 +4,49 @@ File này ghi lại những gì **đã làm và đã đo**, để phiên sau kh�
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
   Cập nhật: 2027-01-01.
 
+## Rà soát sâu Settings & giao diện chat (2027-01-01, v0.8.32)
+
+- **Phạm vi:** script `/tmp/omp-settings-chat-audit-2027-01-01/audit.js`
+  **70/70 pass**, ảnh cùng thư mục, ma trận ở
+  `SETTINGS-CHAT-MATRIX.md`: 7 tab Settings desktop/light/EN/mobile 390/320,
+  toggle/slider/search/reset/error/permission; chat rich fixture markdown/table/
+  code/image/fold/summary replay; live error/many tools/queue+attachment/reload;
+  light desktop; mobile 390/320; find bar.
+- **Settings sửa:**
+  - Agent hero `.grow` thiếu flex desktop làm nút "Đổi mô hình…" lệch trái →
+    `flex:1; min-width:0`.
+  - Appearance: preview label dùng theme đã resolve (system theo OS, cập nhật live
+    khi OS đổi); preview rail/activity `min-width:0; overflow:hidden` để 320px
+    main column đọc được (trước bị nén còn ~57px).
+  - Notifications: nút Enable chỉ hiện khi permission `default`, ẩn khi
+    granted/denied/unsupported (không để nút chết).
+  - Settings tab active trên nav mobile được scroll vào giữa khi mở bằng
+    keyboard/palette.
+  - Integrations global path truncate 1 dòng ellipsis (title full); skill card
+    stretch; 320/390 không overflow.
+  - Toggle settings đổi sang switch pill custom theme-aware (track accent-dim,
+    knob accent-bright, focus-visible, disabled opacity); thay checkbox native.
+  - Settings Shortcuts bổ sung `Find in chat ⌘/Ctrl F` + `Command palette ⌘/Ctrl K`;
+    note effort đổi "Áp dụng cho các lượt tiếp theo." (tránh nhắc Auto không có).
+- **Chat sửa:**
+  - Markdown table: thêm `.md-table-scroll` wrapper + copy unwrap; cells
+    `overflow-wrap:break-word; word-break:normal; vertical-align:top; min-width:72px`;
+    bảng ≥4 cột `min-width:540px` để swipe ngang trong card thay vì bóp cột/bẻ
+    header; desktop header 1 dòng, 390/320 scroll được (`scrollLeft` đổi).
+  - Failed/aborted turn: `_turnError` từ `prompt_result`, `.ts-mark` x đỏ, label
+    `Lỗi sau {0}`/`Dừng sau {0}`, class `.failed/.aborted` màu error thay vì check
+    xanh "Đã xong".
+  - Composer ≤380px: ẩn `#pathBtn`, giảm padding 10px, ẩn `.hint`, textarea
+    `min-width:0`; Attach by path vẫn trong nút `+` (menu fit 320 viewport).
+    Textarea 57→105px, composer height 132→69px, placeholder 2 dòng gọn.
+  - Summary live/replay/reload vẫn pass (dùng turn thường có 3 tool persisted);
+    live 13-command summary khác replay fixture do fake-omp không ghi các tool
+    live-only vào file history — harness limitation, không phải app.
+- **Kiểm tra:** audit 70/70; edge 65/65; e2e **all passed** (bổ sung system
+  preview label, 320 composer usable, shortcut Find/Command palette); unit pass;
+  cargo 38 pass; release build pass; live/spirit/todo-progress/install-update
+  pass; CI release+smoke xác nhận sau push.
+
 ## So sánh trung lập Paseo vs omp-web + tiếp nhận có chọn lọc (2027-01-01, v0.8.31)
 
 - **Nguồn so sánh:** Paseo `/tmp/paseo-reference` v0.23.2 (`docs/design.md`,

@@ -427,7 +427,7 @@
     'The session model': 'Mô hình của phiên',
     'Reasoning effort': 'Mức suy nghĩ',
     'Thinking level': 'Cấp độ suy nghĩ',
-    'Auto lets omp choose per turn.': 'Tự động để omp chọn theo từng lượt.',
+    'Applies to upcoming turns.': 'Áp dụng cho các lượt tiếp theo.',
     'Runtime': 'Cấu hình chạy',
     'auto': 'Tự động',
     'low': 'Thấp',
@@ -704,6 +704,9 @@
     'used {0} other tools': 'dùng {0} công cụ khác',
     'Thought': 'Suy nghĩ',
     'and': 'và',
+    'Error after {0}': 'Lỗi sau {0}',
+    'Stopped after {0}': 'Dừng sau {0}',
+    'Attach by path…': 'Đính kèm theo đường dẫn…',
   };
   const LOCALES = {
     vi: { label: 'Tiếng Việt', messages: VI },
