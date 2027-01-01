@@ -41,9 +41,13 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - refuses duplicate resumes: another omp-web window or external omp lease is reported, not forked
 - streaming assistant text and thinking blocks
 - one live turn line: elapsed time plus the current step and its latest detail
-  (the current reasoning line, or the running command); it stays as
-  `Worked for Ns` after the turn, and the server records that duration on the
-  user message so it survives a reload
+  (the current reasoning line, or the running command); after the turn a single
+  Paseo-style footer follows the last reply (`Đã làm việc 2m 25s`; failed turns
+  `Lỗi sau 9s`, stopped turns `Dừng sau 7s`), including text-only turns. Hovering
+  or tapping the footer swaps the duration for the ending clock time. The bridge
+  records milliseconds, `completedAt` and error/abort state on the user message
+  and emits a `turn_footer` row, so live and reloaded transcripts show the same
+  label; durations use Paseo's compact units (`3s`, `2m 12s`, `1h 5m`)
 - live badges for background chats (rail counter, running dots, replying pill)
 - fast transcript open: newest 220 messages render first, with an anchor-preserving “Load earlier” control
 - a sent prompt pins to the top with a viewport of room for the reply; the view
@@ -51,7 +55,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - scroll lock while replying plus a jump-to-latest button: wheel/touch down never drops follow, a live card's inner scroll hands off to the transcript at its bottom, the transcript stays at the bottom when the composer grows, and Latest clears the pinned spacer to reach real content
 - conversation outline on the chat's left edge: one thin tick per user turn, hover/focus previews the prompt + assistant reply, click jumps; past 24 turns the rail caps at 24 proportional ticks and hovering opens a scrubbable, virtualized outline list (touch tap opens the list); active tick follows the reading position, keyboard arrows/focus/Escape work, Appearance has a toggle, and narrow screens hide it
 - in-chat find (Paseo PaneFind): `Ctrl/Cmd+F` opens a floating find bar over the transcript with live match count, CSS highlight ranges, Enter/Shift+Enter and buttons for next/previous, Escape/close, folded prompt/goal expansion, and a Command palette action; search stays within the lazy history window and offers an explicit `Search earlier messages · N hidden` row that loads older history and jumps to the match
-- folded activity cards show a Paseo-style one-line work summary (`Đã xong sau 1s · Chạy 1 lệnh, đọc 1 tệp và tìm 1 lần`; EN uses Edited/Ran/Read/Searched/Used), derived from the rendered tool rows so live and reloaded transcripts match; failed turns show a red error mark/label instead of a green check
+- folded activity cards show a Paseo-style one-line work summary (`Chạy 1 lệnh, đọc 1 tệp và tìm 1 lần`; EN uses Edited/Ran/Read/Searched/Used) without duplicating the turn clock; derived from the rendered tool rows so live and reloaded transcripts match. The turn footer carries the single duration and failed/aborted state
 - Markdown tables stay scrollable inside their card on narrow screens (wide tables get a readable horizontal scroll, headers never break mid-word); 320px composer keeps 44px touch targets with the path button moved into the plus menu and the keyboard hint hidden
 - assistant file links + Files explorer: local markdown file links open the file in the Files panel (with `:line` / `#Lline` scroll); `Alt`-click inline-code/path chips opens known files while click still copies; the Files panel is a collapsible folder tree with a filter box, Copy path, and Preview/Source for Markdown files (sanitized through DOMPurify)
 - Command palette searches workspace files too (`Ctrl/Cmd+K`): the Files section opens the file preview, alongside actions, chats, model/effort pickers, Tasks tab and Appearance
@@ -61,7 +65,7 @@ Bind is loopback-only. `/ws` rejects upgrades without the token
 - parallel tool calls are tracked by call id; once a turn ends every unfinished row is settled, so nothing stays “running” after the reply
 - each turn shows inline plan snapshots: progress updates that plan card, a genuinely new plan opens another card and collapses the previous one
 - fast deterministic chat titles from the goal objective or first prompt (no waiting on model title generation), identical in rail, header and after click/reload
-- timeline events with no dedicated renderer (model/effort changes, compaction, service tier, rule injection, custom/unknown events) show as a horizontal rule + label in both live and rebuilt history; each event purpose has its own badge/line color (purple background jobs, amber compaction, blue effort, teal model, orange tier, rose TTSR, lime mode, fuchsia custom, slate unknown); long event payloads (async-result output, compaction summary, custom/unknown JSON) expand/collapse from the pill, with system-notice wrappers stripped
+- timeline follows Paseo's OMP adapter instead of printing one row per control record: model/effort/tier/TTSR/custom and unknown records stay out of the transcript (their state is in the header/settings), and only compaction remains as an expandable amber event marker with its summary. Visible custom messages become completed tool rows inside the activity card; `<system-notice>` custom messages become plain tinted notification banners (`info`/`warning`/`error`, e.g. `2 background jobs completed`); hidden custom messages and unknown records are dropped. Live and rebuilt history produce the same rows
 - Markdown, GFM tables, code blocks with copy buttons; markdown renders progressively while the reply streams
 - follow/steer queue with typed chips, remove, abort turn; `Enter` queues and
   `Alt+Enter` steers the running turn

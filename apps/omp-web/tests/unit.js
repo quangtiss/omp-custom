@@ -95,21 +95,27 @@ t('trailing blank lines still commit the block above', () => {
   assert.strictEqual(blockEnd(doc), 3);
 });
 
-// Duration label: one unit, no decimals, escalates s -> m -> h -> d.
+// Turn duration (Paseo format): seconds under a minute, minutes keep seconds
+// under an hour, hours keep minutes. No days unit.
 const { duration, lostAfterScan, pathKey, samePath, chatId, relativeAge } = require('../web/format.js');
 t('duration under a minute shows seconds', () => {
   assert.strictEqual(duration(0), '0s');
+  assert.strictEqual(duration(-1), '0s');
+  assert.strictEqual(duration(Number.NaN), '0s');
   assert.strictEqual(duration(999), '0s');
   assert.strictEqual(duration(1000), '1s');
   assert.strictEqual(duration(59_999), '59s');
 });
-t('duration escalates to minutes, hours, days', () => {
+t('duration keeps seconds under an hour and minutes under an hour+', () => {
   assert.strictEqual(duration(60_000), '1m');
-  assert.strictEqual(duration(3_599_000), '59m');
+  assert.strictEqual(duration(89_999), '1m 29s');
+  assert.strictEqual(duration(3_599_000), '59m 59s');
+  assert.strictEqual(duration(3_599_999), '59m 59s');
   assert.strictEqual(duration(3_600_000), '1h');
-  assert.strictEqual(duration(86_399_000), '23h');
-  assert.strictEqual(duration(86_400_000), '1d');
-  assert.strictEqual(duration(1_000_000_000), '11d');
+  assert.strictEqual(duration(3_660_000), '1h 1m');
+  assert.strictEqual(duration(86_399_000), '23h 59m');
+  assert.strictEqual(duration(86_400_000), '24h');
+  assert.strictEqual(duration(1_000_000_000), '277h 46m');
 });
 
 // A live chat whose file vanished must still be reported, but an unreadable store

@@ -535,8 +535,11 @@ const check = (name, ok, detail) => {
           const h = c.querySelector('.ta-head');
           return !h || !h.getClientRects().length || !h.querySelector('.turn-status');
         }).length,
-        labelled: cards.filter((c) => /\d/.test(c.querySelector('.ts-time')?.textContent || '')).length,
-        labels: cards.map((c) => c.querySelector('.ts-time')?.textContent || ''),
+        footers: [...document.querySelectorAll('.turn-footer')].map((f) => ({
+          label: (f.querySelector('.ts-time')?.textContent || '').trim(),
+          elapsedMs: Number(f.dataset.elapsedMs) || 0,
+          success: f.classList.contains('done') && !f.classList.contains('failed') && !f.classList.contains('aborted'),
+        })),
       };
     });
     const beforeLabels = await snapshot();
@@ -552,10 +555,16 @@ const check = (name, ok, detail) => {
       afterLabels.cards > 0 && afterLabels.headless === 0, JSON.stringify(afterLabels));
     // Each card carries a real turn duration, never the page's own age. A wall clock
     // read at two moments may differ by a second; a reset clock shows 1s.
-    const secs = (list) => list.map((l) => Number((/(\d+)([smhd])$/.exec(l.trim()) || [0, 0])[1]));
-    const afterSecs = secs(afterLabels.labels);
-    check('a replayed card is labelled with the turn, not the page age',
-      afterLabels.labelled === afterLabels.cards && afterSecs.every((n) => n >= 2),
+    const secsOf = (text) => {
+      let total = 0;
+      for (const m of String(text || '').matchAll(/(\d+)\s*([smhd])/g)) {
+        total += Number(m[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[m[2]] || 1);
+      }
+      return total;
+    };
+    check('every replayed turn keeps a footer with its own duration, not the page age',
+      afterLabels.footers.length > 0
+        && afterLabels.footers.every((f) => f.success && secsOf(f.label) >= 2 && f.elapsedMs >= 2000),
       JSON.stringify({ before: beforeLabels, after: afterLabels }));
     // A replayed card must still open on click: the user reloads and then reads
     // what the turn did, and a header that does nothing looks like lost detail.
@@ -592,10 +601,11 @@ const check = (name, ok, detail) => {
     check('a click during the fold animation still re-opens the card',
       !!afterDouble && afterDouble.open && afterDouble.bodyH > 0, JSON.stringify(afterDouble));
 
-    check('a reload keeps the live labels for the cards it replays',
-      beforeLabels.labels.slice(0, afterLabels.cards)
-        .every((l, i) => l === afterLabels.labels[i]),
-      JSON.stringify({ before: beforeLabels.labels, after: afterLabels.labels }));
+    check('a reload keeps the Worked-for footer labels it replays',
+      afterLabels.footers.length > 0
+        && beforeLabels.footers.slice(0, afterLabels.footers.length)
+          .every((f, i) => f.label === afterLabels.footers[i].label),
+      JSON.stringify({ before: beforeLabels.footers, after: afterLabels.footers }));
     // Clicking a replayed header really unfolds it.
     const toggled = await page.evaluate(async () => {
       const card = [...document.querySelectorAll('.turn-activity')].pop();
@@ -816,11 +826,13 @@ const check = (name, ok, detail) => {
       afterPin.doneHeaders.some((t) => /\d/.test(t)), JSON.stringify(afterPin.doneHeaders));
 
     const worked = await page.evaluate(() => {
-      const el = document.querySelector('.turn-status.done .ts-time');
+      const el = document.querySelector('.turn-footer.done .ts-time');
       return el ? el.textContent : '';
     });
-    // Locale-independent: the turn label must end in a compact duration unit.
-    check('worked label ends with a duration unit', /\d+[smhd]$|^Done$/.test(worked.trim()), JSON.stringify(worked));
+    // Paseo-style compact duration: 3s, 2m 12s, 1h 5m. The whole label ends in one.
+    check('worked label ends with a duration',
+      /(?:^|\s)\d+(?:s|m(?:\s+\d+s)?|h(?:\s+\d+m)?)$/.test(worked.trim()) || /^Done$/.test(worked.trim()),
+      JSON.stringify(worked));
 
     // A turn can end with an error instead of an answer (provider timeout, omp's
     // own abort). Presenting that as a normal completion is what made the chat look
@@ -836,6 +848,12 @@ const check = (name, ok, detail) => {
       .map((n) => n.textContent.trim()));
     check('an error turn says why it ended',
       failNotice.some((t) => /stream closed/.test(t)), JSON.stringify(failNotice));
+    const failFooter = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('.turn-footer.failed .ts-time')].pop();
+      return el ? el.textContent.trim() : '';
+    });
+    check('an error turn footer uses the failed state and label',
+      /Lỗi sau|Error after/i.test(failFooter), JSON.stringify(failFooter));
 
     // Stopping a turn must also read as "stopped", not as a finished reply.
     await page.fill('#input', 'long stopme please');
@@ -852,6 +870,12 @@ const check = (name, ok, detail) => {
       .map((n) => n.textContent.trim()));
     check('a stopped turn says it was interrupted',
       stopNotice.some((t) => /bị ngắt|interrupted/.test(t)), JSON.stringify(stopNotice));
+    const stopFooter = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('.turn-footer.aborted .ts-time')].pop();
+      return el ? el.textContent.trim() : '';
+    });
+    check('a stopped turn footer uses the aborted state and label',
+      /Dừng sau|Stopped after/i.test(stopFooter), JSON.stringify(stopFooter));
 
     // A prompt taller than the viewport used to pin its own top and push the live
     // "Working" card below the fold for the whole turn. The status must be visible
@@ -1724,10 +1748,6 @@ const check = (name, ok, detail) => {
     check('the live clock stays on the card that holds the rows',
       liveCard.busy && liveCard.rows > 0 && /\d/.test(liveCard.head),
       JSON.stringify(liveCard));
-    const secsOf = (text) => {
-      const m = /(\d+)\s*([smhd])/.exec(text || '');
-      return m ? Number(m[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[m[2]] || 1) : 0;
-    };
     check('a reload keeps the running clock instead of restarting at zero',
       secsOf(clockBefore) >= 2 && secsOf(liveCard.clock) >= secsOf(clockBefore) + 1,
       JSON.stringify({ before: clockBefore, after: liveCard.clock }));
@@ -2348,10 +2368,15 @@ const check = (name, ok, detail) => {
     const goalOrder = await page.evaluate(() => {
       const plan = [...document.querySelectorAll('.plan-card')].pop();
       const goal = [...document.querySelectorAll('.msg.goal')].pop();
+      // The completed-turn footer sits between the previous turn's plan and a
+      // goal set that happened after it; the plan must still come first.
+      const prev = goal?.previousElementSibling;
+      const planBeforeGoal = !!(prev?.classList.contains('plan-card')
+        || (prev?.classList.contains('turn-footer') && prev.previousElementSibling?.classList.contains('plan-card')));
       return {
         planBeforeGoal: !!(plan && goal && (plan.compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING)),
         setCards: document.querySelectorAll('.msg.goal.goal-set').length,
-        previousPlanNeeds: goal ? goal.previousElementSibling?.classList.contains('plan-card') === true : false,
+        previousPlanNeeds: planBeforeGoal,
       };
     });
     check('a goal set sits below the previous turn plan, not above it',
@@ -2619,8 +2644,11 @@ const check = (name, ok, detail) => {
     check('no page errors in the long-message and Latest layout pass', uiErrors.length === 0, uiErrors.join('; '));
     await uiCtx.close();
 
-    // Every timeline event without a dedicated renderer is shown generically,
-    // and reloading history produces exactly the same rows as the live stream.
+    // Paseo-style timeline: engine control events (model/effort/tier/TTSR/custom/
+    // unknown) stay out of the transcript; only compaction is an event marker.
+    // Visible custom messages become tool rows, system notices become plain
+    // notification banners, hidden custom messages are dropped, and a refresh
+    // reproduces the live transcript.
     const evCtx = await browser.newContext();
     const evPage = await evCtx.newPage();
     const evErrors = [];
@@ -2633,98 +2661,91 @@ const check = (name, ok, detail) => {
       () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 15000 },
     ).catch(() => {});
     await evPage.waitForTimeout(400);
-    const eventRows = () => evPage.evaluate(() => [...document.querySelectorAll('.msg.event')].map((row) => ({
-      kind: row.dataset.kind || '',
-      name: row.dataset.name || '',
-      text: (row.querySelector('.event-label')?.textContent || '').trim(),
-      detail: (row.querySelector('.event-detail')?.textContent || '').trim(),
-      collapsible: !!row.querySelector('button.event-pill'),
-      color: getComputedStyle(row).getPropertyValue('--ev-rgb').trim(),
-      glow: getComputedStyle(row.querySelector('.event-line')).boxShadow !== 'none',
-      pillColor: getComputedStyle(row.querySelector('.event-pill')).color,
-    })));
-    const liveEvents = await eventRows();
-    const expectedKinds = [
-      'model_change', 'thinking_level_change', 'service_tier_change', 'ttsr_injection',
-      'compaction', 'custom', 'custom_message', 'custom_message', 'custom_message',
-      'demo_unknown_event',
-    ];
-    const allEventText = liveEvents.map((e) => e.text).join('\n');
-    check('every timeline event is visible with a generic row',
-      JSON.stringify(liveEvents.map((e) => e.kind)) === JSON.stringify(expectedKinds)
-        && liveEvents.every((e) => e.text.length > 0),
-      JSON.stringify(liveEvents));
-    const eventColors = liveEvents.map((e) => e.color);
-    check('each event purpose has a distinct color and glowing rule line',
-      liveEvents.every((e) => e.color && e.glow)
-        && new Set(eventColors).size === expectedKinds.length
-        && liveEvents.find((e) => e.name === 'async-result')?.color === '168, 85, 247'
-        && liveEvents.find((e) => e.kind === 'compaction')?.color === '245, 190, 66'
-        && liveEvents.find((e) => e.kind === 'thinking_level_change')?.color === '86, 156, 255'
-        && new Set(liveEvents.map((e) => e.pillColor)).size >= 6,
-      JSON.stringify(liveEvents.map((e) => ({ kind: e.kind, name: e.name, color: e.color, glow: e.glow, pillColor: e.pillColor }))));
-    check('event labels strip system wrappers and show readable values',
-      /fake\/fake-1/.test(allEventText) && /fake\/fake-2/.test(allEventText)
-        && /rule-a/.test(allEventText) && /Demo note for user/.test(allEventText)
-        && /2 background jobs completed/.test(allEventText)
-        && /Supervised process test8797 exited with exit code 0\./.test(allEventText)
-        && /demo_unknown_event/.test(allEventText)
-        && !/<system-notice>/.test(allEventText)
-        && !/Should not show/.test(allEventText),
-      allEventText);
-    const details = liveEvents.map((e) => ({ name: e.name, detail: e.detail }));
-    const asyncDetail = liveEvents.find((e) => e.name === 'async-result')?.detail || '';
-    check('event details stay in a collapsed payload',
-      asyncDetail.includes('exit 0') && asyncDetail.includes('job output line')
-        && !asyncDetail.includes('<system-notice')
-        && liveEvents.find((e) => e.kind === 'compaction')?.detail.includes('Archived earlier turns')
-        && liveEvents.find((e) => e.kind === 'custom')?.detail.includes('"note": "hello"')
-        && liveEvents.find((e) => e.kind === 'demo_unknown_event')?.detail.includes('"detail": "x"'),
-      JSON.stringify(details));
-    const asyncRow = evPage.locator('.msg.event[data-name="async-result"]');
-    const asyncPillText = await asyncRow.locator('button.event-pill').textContent();
-    check('event toggle renders a real chevron icon, not literal svg markup',
-      !/<svg|event-chevron/i.test(asyncPillText || '')
-        && (await asyncRow.locator('button.event-pill svg.event-chevron').count()) === 1,
-      JSON.stringify({ asyncPillText }));
-    check('async-result has a collapsed toggle by default',
-      (await asyncRow.locator('.event-detail').isVisible()) === false
-        && (await asyncRow.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
-    await asyncRow.locator('button.event-pill').click();
-    const openedAsync = await asyncRow.evaluate((row) => ({
+    const eventSnapshot = () => evPage.evaluate(() => {
+      const rows = [...document.querySelectorAll('.msg.event')];
+      return {
+        events: rows.map((row) => ({
+          kind: row.dataset.kind || '',
+          name: row.dataset.name || '',
+          text: (row.querySelector('.event-label')?.textContent || '').trim(),
+          detail: (row.querySelector('.event-detail')?.textContent || '').trim(),
+          collapsible: !!row.querySelector('button.event-pill'),
+          color: getComputedStyle(row).getPropertyValue('--ev-rgb').trim(),
+          glow: getComputedStyle(row.querySelector('.event-line')).boxShadow !== 'none',
+        })),
+        notifications: [...document.querySelectorAll('.msg.notification')].map((row) => ({
+          level: row.classList.contains('error') ? 'error' : row.classList.contains('warning') ? 'warning' : 'info',
+          text: (row.querySelector('.notification-text')?.textContent || '').trim(),
+          glyph: !!row.querySelector('.notification-glyph svg'),
+          hasToggle: !!row.querySelector('button'),
+        })),
+        tools: [...document.querySelectorAll('.turn-activity .ta-body .tool .name')].map((el) => (el.textContent || '').trim()),
+        transcript: document.getElementById('transcript')?.textContent || '',
+      };
+    });
+    const liveView = await eventSnapshot();
+    check('engine control events stay out of the transcript; compaction is the only event row',
+      liveView.events.length === 1
+        && liveView.events[0].kind === 'compaction'
+        && /Context compacted|Đã nén ngữ cảnh/.test(liveView.events[0].text)
+        && liveView.events[0].detail.includes('Archived earlier turns')
+        && liveView.events[0].color === '245, 190, 66'
+        && liveView.events[0].glow
+        && liveView.events[0].collapsible,
+      JSON.stringify(liveView.events));
+    check('visible custom messages become tool rows and hidden/unknown ones are dropped',
+      JSON.stringify(liveView.tools) === JSON.stringify([
+        'Demo note for user',
+        'Supervised process test8797 exited with exit code 0.',
+      ])
+        && !/Should not show|demo_unknown_event|demo-event|fake\/fake-1|fake\/fake-2|rule-a|priority|model_change|thinking_level_change|ttsr_injection/i.test(liveView.transcript),
+      JSON.stringify({ tools: liveView.tools }));
+    check('a system-notice custom message is a plain info notification banner',
+      liveView.notifications.length === 1
+        && liveView.notifications[0].level === 'info'
+        && /2 background jobs completed/.test(liveView.notifications[0].text)
+        && liveView.notifications[0].glyph
+        && !liveView.notifications[0].hasToggle
+        && !/<system-notice/i.test(liveView.transcript),
+      JSON.stringify(liveView.notifications));
+    const compactionRow = evPage.locator('.msg.event[data-kind="compaction"]');
+    const compactionPill = await compactionRow.locator('button.event-pill').textContent();
+    check('compaction toggle renders a real chevron icon, not literal svg markup',
+      !/<svg|event-chevron/i.test(compactionPill || '')
+        && (await compactionRow.locator('button.event-pill svg.event-chevron').count()) === 1,
+      JSON.stringify({ compactionPill }));
+    check('compaction detail is collapsed by default',
+      (await compactionRow.locator('.event-detail').isVisible()) === false
+        && (await compactionRow.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
+    await compactionRow.locator('button.event-pill').click();
+    const openedCompaction = await compactionRow.evaluate((row) => ({
       open: !row.querySelector('.event-detail')?.hidden,
       expanded: row.querySelector('button.event-pill')?.getAttribute('aria-expanded'),
       text: row.querySelector('.event-detail')?.textContent || '',
     }));
-    check('async-result expands its readable details',
-      openedAsync.open && openedAsync.expanded === 'true'
-        && openedAsync.text.includes('exit 0') && !openedAsync.text.includes('<system-notice'),
-      JSON.stringify(openedAsync));
-    await asyncRow.locator('button.event-pill').click();
-    check('async-result collapses again',
-      (await asyncRow.locator('.event-detail').isVisible()) === false);
-    const compactionRow = evPage.locator('.msg.event[data-kind="compaction"]');
+    check('compaction expands its readable summary',
+      openedCompaction.open && openedCompaction.expanded === 'true'
+        && openedCompaction.text.includes('Archived earlier turns'),
+      JSON.stringify(openedCompaction));
     await compactionRow.locator('button.event-pill').click();
-    const openedCompaction = await compactionRow.locator('.event-detail').textContent();
-    check('compaction detail exposes the summary',
-      openedCompaction.includes('Archived earlier turns') && (await compactionRow.locator('.event-detail').isVisible()));
-    await compactionRow.locator('button.event-pill').click();
+    check('compaction collapses again',
+      (await compactionRow.locator('.event-detail').isVisible()) === false);
     await evPage.reload();
     await evPage.waitForSelector('.msg.event', { timeout: 20000 });
     await evPage.waitForTimeout(300);
-    const reloadedEvents = await eventRows();
-    check('timeline events survive refresh identically',
-      JSON.stringify(reloadedEvents) === JSON.stringify(liveEvents),
-      JSON.stringify({ liveEvents, reloadedEvents }));
-    const reloadedAsync = evPage.locator('.msg.event[data-name="async-result"]');
-    check('event details start collapsed again after refresh',
-      (await reloadedAsync.locator('.event-detail').isVisible()) === false
-        && (await reloadedAsync.locator('button.event-pill').getAttribute('aria-expanded')) === 'false');
+    const reloadView = await eventSnapshot();
+    check('reduced timeline survives refresh identically (events, notification, tool rows)',
+      JSON.stringify({ ...reloadView, transcript: '' }) === JSON.stringify({ ...liveView, transcript: '' }),
+      JSON.stringify({ liveView, reloadView }));
+    check('compaction detail starts collapsed again after refresh',
+      (await evPage.locator('.msg.event[data-kind="compaction"] .event-detail').isVisible()) === false
+        && (await evPage.locator('.msg.event[data-kind="compaction"] button.event-pill').getAttribute('aria-expanded')) === 'false');
     check('no page errors in the timeline-event pass', evErrors.length === 0, evErrors.join('; '));
     await evCtx.close();
 
-    // Assistant text between tool runs stays normal assistant text; only the
-    // engine's background-job notice is an event, and reload preserves both.
+    // Assistant text between tool runs stays normal assistant text; the engine's
+    // background-job notice is a plain notification banner (not a colored event
+    // bar), and reload preserves both.
     const mixCtx = await browser.newContext();
     const mixPage = await mixCtx.newPage();
     const mixErrors = [];
@@ -2739,26 +2760,152 @@ const check = (name, ok, detail) => {
       assistant: [...document.querySelectorAll('.msg.assistant .md')].map((el) => (el.textContent || '').trim()),
       events: [...document.querySelectorAll('.msg.event .event-label')].map((el) => (el.textContent || '').trim()),
       kinds: [...document.querySelectorAll('.msg.event')].map((el) => el.dataset.kind || ''),
+      notifications: [...document.querySelectorAll('.msg.notification')].map((n) => ({
+        level: n.classList.contains('error') ? 'error' : n.classList.contains('warning') ? 'warning' : 'info',
+        text: (n.querySelector('.notification-text')?.textContent || '').trim(),
+      })),
+      tools: document.querySelectorAll('.turn-activity .ta-body .tool').length,
+      footers: document.querySelectorAll('.turn-footer').length,
     }));
     const mixLive = await mixRows();
-    check('intermediate assistant text stays normal text, only job notice becomes an event',
+    check('intermediate assistant text stays normal text; the job notice becomes a notification banner',
       mixLive.assistant.length === 3
         && mixLive.assistant[0] === 'Checking the files first.'
         && mixLive.assistant[1] === 'Running the second check.'
         && mixLive.assistant[2] === 'Final answer after both checks.'
-        && mixLive.events.length === 1
-        && mixLive.events[0] === 'Background job job-interleaved completed'
-        && mixLive.kinds[0] === 'custom_message',
+        && mixLive.events.length === 0 && mixLive.kinds.length === 0
+        && mixLive.notifications.length === 1
+        && mixLive.notifications[0].level === 'info'
+        && mixLive.notifications[0].text === 'Background job job-interleaved completed'
+        && mixLive.tools === 2
+        && mixLive.footers === 1,
       JSON.stringify(mixLive));
     await mixPage.reload();
     await mixPage.waitForSelector('.msg.assistant .md', { timeout: 20000 });
     await mixPage.waitForTimeout(300);
     const mixReload = await mixRows();
-    check('interleaved text and job event survive refresh identically',
+    check('interleaved text and job notice survive refresh identically',
       JSON.stringify(mixReload) === JSON.stringify(mixLive),
       JSON.stringify({ mixLive, mixReload }));
     check('no page errors in the interleaved turn pass', mixErrors.length === 0, mixErrors.join('; '));
     await mixCtx.close();
+
+    // Paseo-style Worked-for footer: a text-only turn's live clock becomes one
+    // footer after completion; reload keeps the same duration, ending clock time
+    // and state. Failed/aborted turns keep the red state live and after reload.
+    const timeCtx = await browser.newContext();
+    const timePage = await timeCtx.newPage();
+    const timeErrors = [];
+    timePage.on('pageerror', (e) => timeErrors.push(e.message));
+    await timePage.goto(url);
+    await timePage.waitForSelector('#input', { timeout: 15000 });
+    await timePage.fill('#input', '/timing');
+    await timePage.click('#send');
+    await timePage.waitForSelector('.turn-status.live .ts-time', { timeout: 5000 }).catch(() => {});
+    await timePage.waitForTimeout(400);
+    const runningClock = await timePage.evaluate(() => {
+      const el = document.querySelector('.turn-activity .turn-status.live .ts-time');
+      return el ? { text: (el.textContent || '').trim() } : null;
+    });
+    check('a text-only running turn shows a live work clock',
+      !!runningClock && /Working for|Đang làm việc/i.test(runningClock.text),
+      JSON.stringify(runningClock));
+    await timePage.waitForFunction(
+      () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 10000 },
+    ).catch(() => {});
+    await timePage.waitForTimeout(250);
+    const footerView = () => timePage.evaluate(() => {
+      const f = [...document.querySelectorAll('.turn-footer')].pop();
+      if (!f) return null;
+      const btn = f.querySelector('button.tf-label');
+      return {
+        cls: f.className,
+        elapsedMs: Number(f.dataset.elapsedMs) || 0,
+        label: (f.querySelector('.ts-time')?.textContent || '').trim(),
+        ended: (f.querySelector('.tf-ended')?.textContent || '').trim(),
+        button: !!btn,
+        aria: btn?.getAttribute('aria-label') || '',
+        events: document.querySelectorAll('.msg.event').length,
+        cards: document.querySelectorAll('.turn-activity').length,
+      };
+    });
+    const liveFooter = await footerView();
+    check('a finished text-only turn ends with one Worked-for footer and no empty card',
+      !!liveFooter
+        && liveFooter.cls.includes('done') && !liveFooter.cls.includes('failed') && !liveFooter.cls.includes('aborted')
+        && liveFooter.elapsedMs >= 1000 && liveFooter.elapsedMs < 5000
+        && /(?:^|\s)\d+(?:s|m(?:\s+\d+s)?)$/.test(liveFooter.label)
+        && /Đã làm việc|Worked for/i.test(liveFooter.label)
+        && liveFooter.button
+        && /Kết thúc lúc|Ended at/i.test(liveFooter.ended)
+        && /Kết thúc lúc|Ended at/i.test(liveFooter.aria)
+        && liveFooter.events === 0 && liveFooter.cards === 0,
+      JSON.stringify(liveFooter));
+    if (liveFooter) {
+      const footerEl = timePage.locator('.turn-footer').last();
+      await footerEl.hover();
+      const hoverView = await timePage.evaluate(() => {
+        const f = [...document.querySelectorAll('.turn-footer')].pop();
+        return {
+          time: getComputedStyle(f.querySelector('.ts-time')).display,
+          ended: getComputedStyle(f.querySelector('.tf-ended')).display,
+        };
+      });
+      check('hovering the footer swaps Worked-for for the ending clock time',
+        hoverView.time === 'none' && hoverView.ended !== 'none', JSON.stringify(hoverView));
+      await timePage.mouse.move(0, 0);
+      await footerEl.locator('button.tf-label').click();
+      const tapped = await timePage.evaluate(() => {
+        const f = [...document.querySelectorAll('.turn-footer')].pop();
+        return {
+          shown: f.classList.contains('show-ended'),
+          ended: getComputedStyle(f.querySelector('.tf-ended')).display,
+        };
+      });
+      check('tapping the footer reveals the ending clock time',
+        tapped.shown && tapped.ended !== 'none', JSON.stringify(tapped));
+      await footerEl.locator('button.tf-label').click();
+    }
+    await timePage.reload();
+    await timePage.waitForSelector('.msg.assistant .md', { timeout: 15000 });
+    await timePage.waitForTimeout(350);
+    const reloadFooter = await footerView();
+    check('reload keeps the text-only turn footer duration, timestamp and state',
+      !!reloadFooter && !!liveFooter
+        && reloadFooter.label === liveFooter.label
+        && Math.abs(reloadFooter.elapsedMs - liveFooter.elapsedMs) <= 500
+        && reloadFooter.ended === liveFooter.ended
+        && reloadFooter.button,
+      JSON.stringify({ liveFooter, reloadFooter }));
+
+    for (const [cmd, stateCls, pattern] of [
+      ['/errorload', 'failed', /Lỗi sau|Error after/i],
+      ['/abortload', 'aborted', /Dừng sau|Stopped after/i],
+    ]) {
+      await timePage.fill('#input', cmd);
+      await timePage.click('#send');
+      await timePage.waitForFunction(
+        () => !document.getElementById('composer').classList.contains('busy'), null, { timeout: 10000 },
+      ).catch(() => {});
+      await timePage.waitForTimeout(250);
+      const liveState = await footerView();
+      check(`${cmd} ends live with a red ${stateCls} footer`,
+        !!liveState && liveState.cls.includes('done') && liveState.cls.includes(stateCls) && pattern.test(liveState.label),
+        JSON.stringify(liveState));
+      await timePage.reload();
+      await timePage.waitForSelector('.msg.assistant .md', { timeout: 15000 });
+      await timePage.waitForSelector(`.turn-footer.${stateCls}`, { timeout: 20000 });
+      await timePage.waitForTimeout(300);
+      const reloadedState = await footerView();
+      check(`${cmd} keeps the ${stateCls} footer and label after reload`,
+        !!reloadedState && !!liveState
+          && reloadedState.cls.includes('done') && reloadedState.cls.includes(stateCls)
+          && reloadedState.label === liveState.label
+          && reloadedState.elapsedMs > 0,
+        JSON.stringify({ liveState, reloadedState }));
+    }
+    check('no page errors in the Worked-for timing/failure pass', timeErrors.length === 0, timeErrors.join('; '));
+    await timeCtx.close();
 
     // A finished plan must show every task completed live and after reload;
     // "still at the middle step" when the agent has finished is a regression.
@@ -3044,7 +3191,13 @@ const check = (name, ok, detail) => {
       clickedTitle.active === titleObjective && clickedTitle.goal === titleObjective, JSON.stringify(clickedTitle));
     await titlePage.reload();
     await titlePage.waitForSelector('.msg.goal', { timeout: 20000 });
-    const reloadedTitle = await titlePage.evaluate(() => document.querySelector('#sessionList .session.active .session-title')?.textContent || '');
+    // The rail redraws in its own animation frame after history lands; wait for
+    // the active row to paint instead of sampling before that frame.
+    const reloadedTitle = await titlePage.waitForFunction(
+      (want) => document.querySelector('#sessionList .session.active .session-title')?.textContent === want,
+      titleObjective,
+      { timeout: 15000 },
+    ).then(() => titleObjective).catch(() => titlePage.evaluate(() => document.querySelector('#sessionList .session.active .session-title')?.textContent || ''));
     check('reloading keeps the goal-first title identical', reloadedTitle === titleObjective, JSON.stringify({ reloadedTitle }));
     await titleCtx.close();
     fs.rmSync(goalSession, { force: true });

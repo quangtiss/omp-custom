@@ -1,4 +1,5 @@
-// Compact one-unit duration for turn status: 12s, 4m, 3h, 2d.
+// Paseo's compact turn duration: 12s, 2m 12s, 1h 5m. Seconds are kept under
+// an hour so 1m 59s never reads as "1m"; hours replace days (26h 3m).
 // Separate file so node can test it (app.js is a DOM-bound IIFE).
 (function (root, factory) {
   const api = factory();
@@ -6,11 +7,18 @@
   else root.Format = api;
 })(typeof self !== 'undefined' ? self : this, () => {
   function duration(ms) {
-    const s = Math.max(0, Math.floor(ms / 1000));
-    if (s < 60) return `${s}s`;
-    if (s < 3600) return `${Math.floor(s / 60)}m`;
-    if (s < 86400) return `${Math.floor(s / 3600)}h`;
-    return `${Math.floor(s / 86400)}d`;
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 0) return '0s';
+    const totalSeconds = value / 1000;
+    if (totalSeconds < 60) return `${Math.floor(totalSeconds)}s`;
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    if (totalMinutes < 60) {
+      const seconds = Math.floor(totalSeconds) % 60;
+      return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`;
+    }
+    const hours = Math.floor(totalMinutes / 60);
+    const remMinutes = totalMinutes % 60;
+    return remMinutes === 0 ? `${hours}h` : `${hours}h ${remMinutes}m`;
   }
 
   // Which open chats lost a file the store had already shown. A chat that has not

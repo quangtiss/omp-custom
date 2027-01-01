@@ -936,11 +936,55 @@ rl.on('line', (line) => {
         setTimeout(() => send({ type: 'session_settled' }), 470);
         break;
       }
+      if (typeof v.message === 'string' && v.message === '/timing') {
+        // A text-only turn with a stable duration: live and reload must both show
+        // one Worked-for footer with the elapsed time and ending clock time.
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const started = Date.now();
+        histRows.push({ type: 'message', timestamp: new Date(started).toISOString(), message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        setTimeout(() => {
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Timed answer.' } });
+          const ended = Date.now();
+          histRows.push({ type: 'message', timestamp: new Date(ended).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Timed answer.' }] } });
+          writeHistory();
+          send({ type: 'prompt_result', id: v.id, agentInvoked: true, status: 'completed', sessionSettled: true });
+          send({ type: 'session_settled' });
+        }, 1250);
+        break;
+      }
+      if (typeof v.message === 'string' && (v.message === '/errorload' || v.message === '/abortload')) {
+        // Persisted failed/aborted stopReason: live and reload must both render the
+        // red failure footer with the same state and duration.
+        const abortedTurn = v.message === '/abortload';
+        send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
+        send({ type: 'agent_start' });
+        const started = Date.now();
+        histRows.push({ type: 'message', timestamp: new Date(started).toISOString(), message: { role: 'user', content: [{ type: 'text', text: v.message }] } });
+        setTimeout(() => {
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text', delta: 'Partial answer.' } });
+          const ended = Date.now();
+          histRows.push({
+            type: 'message',
+            timestamp: new Date(ended).toISOString(),
+            message: { role: 'assistant', stopReason: abortedTurn ? 'aborted' : 'error', content: [{ type: 'text', text: 'Partial answer.' }] },
+          });
+          writeHistory();
+          send({
+            type: 'prompt_result',
+            id: v.id,
+            agentInvoked: true,
+            status: abortedTurn ? 'aborted' : 'error',
+            error: abortedTurn ? undefined : { message: 'stream closed', code: 'transient' },
+          });
+        }, 550);
+        break;
+      }
       if (typeof v.message === 'string' && v.message === '/events') {
-        // Exercises every timeline event the bridge can rebuild after reload:
-        // model/effort changes (live `*_changed`, history `*_change` records),
-        // service tier, TTSR rule injection, compaction, custom events, visible
-        // custom messages, hidden custom messages and an unknown future event.
+        // Paseo-style reduction: this prompt fires model/effort/tier/TTSR/custom/
+        // unknown control events plus compaction, visible system-notice and plain
+        // custom messages. Only compaction stays an event; notices become banners
+        // and visible custom messages become tool rows; hidden/unknown are dropped.
         send({ type: 'response', command: 'prompt', id: v.id, success: true, data: { agentInvoked: true } });
         send({ type: 'agent_start' });
         const ts = new Date().toISOString();

@@ -3062,37 +3062,6 @@ fn push_goal_row(out: &mut Vec<Value>, event: &str, goal: &Value, ts: Option<i64
     out.push(row);
 }
 
-const INTERNAL_CUSTOM_TYPES: &[&str] = &[
-    "tool_execution_start",
-    "job_result",
-    "session_activation",
-    "session_exit",
-    "shake-delta-v1",
-    "date-cwd-reminder",
-    "committed-head",
-    "system-prompt-digest",
-];
-
-fn compact_event_text(text: &str) -> String {
-    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut label: String = one.chars().take(400).collect();
-    if one.chars().count() > 400 {
-        label.push('…');
-    }
-    label
-}
-
-fn push_event_row(
-    out: &mut Vec<Value>,
-    kind: &str,
-    name: &str,
-    from: &str,
-    to: &str,
-    text: &str,
-) {
-    push_event_row_detail(out, kind, name, from, to, text, "");
-}
-
 fn push_event_row_detail(
     out: &mut Vec<Value>,
     kind: &str,
@@ -3157,7 +3126,25 @@ fn line_summary(text: &str) -> String {
     out
 }
 
+fn tag_attr(tag: &str, name: &str) -> Option<String> {
+    let idx = tag.find(&format!("{name}="))?;
+    let rest = &tag[idx + name.len() + 1..];
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let end = rest[1..].find(quote)?;
+    Some(rest[1..1 + end].to_string())
+}
+
 fn async_result_title(clean: &str) -> String {
+    if let Some(start) = clean.find("<task-result") {
+        let tag = &clean[start..];
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        if let (Some(id), Some(status)) = (tag_attr(tag, "id"), tag_attr(tag, "status")) {
+            return format!("Background job {id} {status}");
+        }
+    }
     for line in clean.lines() {
         let line = line.trim();
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -3209,55 +3196,6 @@ fn custom_message_fields(name: &str, raw: &str) -> (String, String) {
     (title, detail)
 }
 
-fn event_detail_json(value: &Value) -> String {
-    if value.is_null() {
-        return String::new();
-    }
-    const META: &[&str] = &[
-        "type", "id", "parentId", "timestamp", "runtime", "customType", "display",
-    ];
-    let pretty = if let Some(obj) = value.as_object() {
-        let mut map = serde_json::Map::new();
-        for (key, val) in obj {
-            if !META.contains(&key.as_str()) {
-                map.insert(key.clone(), val.clone());
-            }
-        }
-        if map.is_empty() {
-            return String::new();
-        }
-        serde_json::to_string_pretty(&Value::Object(map))
-    } else {
-        serde_json::to_string_pretty(value)
-    };
-    pretty.map(|s| clip_detail(&s)).unwrap_or_default()
-}
-
-fn model_event_name(value: &Value) -> String {
-    if let Some(s) = value.as_str() {
-        return s.trim().to_string();
-    }
-    let Some(obj) = value.as_object() else {
-        return String::new();
-    };
-    let provider = obj
-        .get("provider")
-        .or_else(|| obj.get("providerId"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let id = obj
-        .get("id")
-        .or_else(|| obj.get("model"))
-        .or_else(|| obj.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if provider.is_empty() || id.is_empty() || id.starts_with(&format!("{provider}/")) {
-        id.to_string()
-    } else {
-        format!("{provider}/{id}")
-    }
-}
-
 fn history_messages(path: &Path) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -3267,10 +3205,7 @@ fn history_messages(path: &Path) -> Vec<Value> {
     let mut turn_user: Option<usize> = None;
     let mut turn_start = 0i64;
     let mut turn_last = 0i64;
-    let mut current_model = String::new();
-    let mut model_seen = false;
-    let mut current_effort = String::new();
-    let mut effort_seen = false;
+    let mut turn_state = String::new();
     let Ok(file) = std::fs::File::open(path) else {
         return out;
     };
@@ -3328,12 +3263,7 @@ fn history_messages(path: &Path) -> Vec<Value> {
                     goal_mode = Some("none".into());
                     last_goal = None;
                 }
-                _ => {
-                    let mode = v["mode"].as_str().unwrap_or_default();
-                    if !mode.is_empty() {
-                        push_event_row(&mut out, "mode_change", "", "", mode, "");
-                    }
-                }
+                _ => {}
             }
             continue;
         }
@@ -3351,30 +3281,18 @@ fn history_messages(path: &Path) -> Vec<Value> {
             goal_mode = Some("none".into());
             continue;
         }
-        if typ == "model_change" {
-            let next = model_event_name(&v["model"]);
-            if !next.is_empty() {
-                let initial = !model_seen && out.is_empty();
-                if !initial && next != current_model {
-                    let from = if model_seen { current_model.as_str() } else { "" };
-                    push_event_row(&mut out, "model_change", "", from, &next, "");
-                }
-                model_seen = true;
-                current_model = next;
-            }
-            continue;
-        }
-        if typ == "thinking_level_change" {
-            let next = v["thinkingLevel"].as_str().unwrap_or_default().trim();
-            if !next.is_empty() {
-                let initial = !effort_seen && out.is_empty();
-                if !initial && next != current_effort {
-                    let from = if effort_seen { current_effort.as_str() } else { "" };
-                    push_event_row(&mut out, "thinking_level_change", "", from, next, "");
-                }
-                effort_seen = true;
-                current_effort = next.to_string();
-            }
+        // These are engine control state, not conversation. Paseo's OMP adapter
+        // keeps them out of the transcript (the header/settings already show the
+        // current model, effort and tier). Showing each one as a colored row was
+        // the main source of timeline-event noise.
+        if matches!(
+            typ,
+            "model_change"
+                | "thinking_level_change"
+                | "service_tier_change"
+                | "ttsr_injection"
+                | "custom"
+        ) {
             continue;
         }
         if typ == "compaction" {
@@ -3382,50 +3300,33 @@ fn history_messages(path: &Path) -> Vec<Value> {
             push_event_row_detail(&mut out, "compaction", "", "", "", "", &detail);
             continue;
         }
-        if typ == "service_tier_change" {
-            let tier = v["serviceTier"].as_str().unwrap_or_default().trim();
-            push_event_row(&mut out, "service_tier_change", "", "", tier, "");
-            continue;
-        }
-        if typ == "ttsr_injection" {
-            let rules = v["injectedRules"]
-                .as_array()
-                .map(|rows| {
-                    rows.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default();
-            push_event_row(&mut out, "ttsr_injection", "", "", "", &compact_event_text(&rules));
-            continue;
-        }
-        if typ == "custom" {
-            let custom_type = v["customType"].as_str().unwrap_or_default();
-            if custom_type.is_empty() || INTERNAL_CUSTOM_TYPES.contains(&custom_type) {
-                continue;
-            }
-            let detail = event_detail_json(&v["data"]);
-            push_event_row_detail(&mut out, "custom", custom_type, "", "", "", &detail);
-            continue;
-        }
         if typ == "custom_message" {
             if v["display"].as_bool() != Some(true) {
                 continue;
             }
             let custom_type = v["customType"].as_str().unwrap_or_default();
-            let (title, detail) = custom_message_fields(custom_type, &text_of(&v["content"]));
-            push_event_row_detail(&mut out, "custom_message", custom_type, "", "", &title, &detail);
+            let raw = text_of(&v["content"]);
+            let (title, detail) = custom_message_fields(custom_type, &raw);
+            if is_system_notice(&raw) {
+                let level = system_notice_level(&raw);
+                out.push(json!({"role": "notification", "level": level, "text": title}));
+            } else {
+                out.push(json!({
+                    "role": "tool",
+                    "name": if custom_type.is_empty() { "custom-message" } else { custom_type },
+                    "hint": title,
+                    "detail": detail,
+                    "done": true,
+                    "failed": false,
+                }));
+            }
             continue;
         }
         if matches!(typ, "session" | "title" | "model_usage") {
             continue;
         }
         if typ != "message" {
-            if !typ.is_empty() {
-                let detail = event_detail_json(v);
-                push_event_row_detail(&mut out, typ, "", "", "", "", &detail);
-            }
+            // Unknown top-level records are engine/control metadata, not chat rows.
             continue;
         }
         let m = &v["message"];
@@ -3443,7 +3344,8 @@ fn history_messages(path: &Path) -> Vec<Value> {
                 text = "[image]".into();
             }
             let (body, files) = split_prompt_attachments(&text);
-            mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
+            mark_turn(&mut out, turn_user.take(), turn_start, turn_last, &turn_state);
+            turn_state.clear();
             let mut attachments: Vec<Value> = imgs
                 .into_iter()
                 .map(|im| {
@@ -3481,6 +3383,9 @@ fn history_messages(path: &Path) -> Vec<Value> {
             continue;
         }
         if let Some(t) = ts {
+            if turn_start == 0 {
+                turn_start = t;
+            }
             if t > turn_last {
                 turn_last = t;
             }
@@ -3488,16 +3393,9 @@ fn history_messages(path: &Path) -> Vec<Value> {
         match role {
             "user" => {}
             "assistant" => {
-                if current_model.is_empty() {
-                    let provider = m["provider"].as_str().unwrap_or_default();
-                    let id = m["model"].as_str().unwrap_or_default();
-                    if !id.is_empty() {
-                        current_model = if provider.is_empty() || id.starts_with(&format!("{provider}/")) {
-                            id.to_string()
-                        } else {
-                            format!("{provider}/{id}")
-                        };
-                        model_seen = true;
+                if let Some(stop) = m["stopReason"].as_str() {
+                    if matches!(stop, "aborted" | "error") {
+                        turn_state = stop.to_string();
                     }
                 }
                 let mut text = String::new();
@@ -3589,7 +3487,7 @@ fn history_messages(path: &Path) -> Vec<Value> {
             _ => {}
         }
     }
-    mark_turn(&mut out, turn_user.take(), turn_start, turn_last);
+    mark_turn(&mut out, turn_user.take(), turn_start, turn_last, &turn_state);
     plans_per_turn(&mut out);
     out
 }
@@ -3754,12 +3652,52 @@ fn turn_prompt_missing(history: &[Value], text: &str, file_fresh: bool) -> bool 
     i + 1 < history.len() && !file_fresh
 }
 
-fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64) {
+fn mark_turn(out: &mut Vec<Value>, idx: Option<usize>, start: i64, last: i64, state: &str) {
+    if start <= 0 || last < start {
+        return;
+    }
+    let ms = last - start;
     if let Some(i) = idx {
-        let ms = last - start;
-        if ms > 0 {
-            out[i]["elapsedMs"] = json!(ms);
+        out[i]["elapsedMs"] = json!(ms);
+        out[i]["completedAt"] = json!(last);
+        if !state.is_empty() {
+            out[i]["state"] = json!(state);
         }
+    }
+    let mut footer = json!({
+        "role": "turn_footer",
+        "elapsedMs": ms,
+        "completedAt": last,
+    });
+    if !state.is_empty() {
+        footer["state"] = json!(state);
+    }
+    // Footer follows the last answer/work row of its turn, not later standalone
+    // goal/notification rows that arrived after the turn ended.
+    let insert_at = out
+        .iter()
+        .rposition(|r| matches!(r["role"].as_str(), Some("assistant" | "thinking" | "tool" | "plan")))
+        .map(|i| i + 1)
+        .unwrap_or(out.len());
+    out.insert(insert_at, footer);
+}
+
+fn is_system_notice(raw: &str) -> bool {
+    raw.trim_start().starts_with("<system-notice")
+}
+
+fn system_notice_level(raw: &str) -> &'static str {
+    let lower = raw.to_ascii_lowercase();
+    let has = |status: &str| {
+        lower.contains(&format!("status=\"{status}\""))
+            || lower.contains(&format!("status='{status}'"))
+    };
+    if has("failed") || has("error") {
+        "error"
+    } else if has("canceled") || has("cancelled") || has("stopped") {
+        "warning"
+    } else {
+        "info"
     }
 }
 
@@ -4584,7 +4522,7 @@ mod tests {
     }
 
     #[test]
-    fn history_rebuilds_timeline_events_and_skips_internal_bookkeeping() {
+    fn history_keeps_compaction_and_maps_custom_messages_without_event_noise() {
         let path = std::env::temp_dir().join(format!(
             "omp-web-events-{}-{}.jsonl",
             std::process::id(),
@@ -4621,39 +4559,72 @@ mod tests {
         let msgs = history_messages(&path);
         let _ = std::fs::remove_file(&path);
         let events: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "event").collect();
-        assert_eq!(events.len(), 10, "{events:?}");
-        assert_eq!(events[0]["kind"], "model_change");
-        assert_eq!(events[0]["from"], "fake/fake-1");
-        assert_eq!(events[0]["to"], "fake/fake-2");
-        assert_eq!(events[1]["kind"], "thinking_level_change");
-        assert_eq!(events[1]["from"], "high");
-        assert_eq!(events[1]["to"], "low");
-        assert_eq!(events[2]["kind"], "service_tier_change");
-        assert_eq!(events[2]["to"], "priority");
-        assert_eq!(events[3]["kind"], "ttsr_injection");
-        assert_eq!(events[3]["text"], "rule-a, rule-b");
-        assert_eq!(events[4]["kind"], "compaction");
-        assert_eq!(events[4]["detail"], "Archived earlier turns");
-        assert_eq!(events[5]["kind"], "custom");
-        assert_eq!(events[5]["name"], "demo-event");
-        assert!(events[5]["detail"].as_str().unwrap_or("").contains("\"note\": \"hello\""));
-        assert_eq!(events[6]["kind"], "custom_message");
-        assert_eq!(events[6]["name"], "demo-note");
-        assert_eq!(events[6]["text"], "Demo note for user");
-        assert_eq!(events[6]["detail"], Value::Null);
-        assert_eq!(events[7]["kind"], "custom_message");
-        assert_eq!(events[7]["name"], "async-result");
-        assert_eq!(events[7]["text"], "Background job job-1 completed");
-        let async_detail = events[7]["detail"].as_str().unwrap_or("");
-        assert!(async_detail.contains("exit 0") && async_detail.contains("hi"), "{async_detail}");
-        assert!(!async_detail.contains("<system-notice"), "{async_detail}");
-        assert_eq!(events[8]["kind"], "custom_message");
-        assert_eq!(events[8]["name"], "launch-completion");
-        assert_eq!(events[8]["text"], "Supervised process proc-1 exited with exit code 0.");
-        assert_eq!(events[8]["detail"], Value::Null);
-        assert_eq!(events[9]["kind"], "demo_unknown_event");
-        assert!(events[9]["detail"].as_str().unwrap_or("").contains("\"detail\": \"x\""));
-        assert_eq!(msgs.last().unwrap()["text"], "ok");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["kind"], "compaction");
+        assert_eq!(events[0]["detail"], "Archived earlier turns");
+
+        let tools: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(tools.len(), 2, "{tools:?}");
+        assert_eq!(tools[0]["name"], "demo-note");
+        assert_eq!(tools[0]["hint"], "Demo note for user");
+        assert_eq!(tools[0]["detail"], "");
+        assert_eq!(tools[0]["done"], true);
+        assert_eq!(tools[1]["name"], "launch-completion");
+        assert_eq!(tools[1]["hint"], "Supervised process proc-1 exited with exit code 0.");
+        assert_eq!(tools[1]["detail"], "");
+
+        let notifications: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "notification").collect();
+        assert_eq!(notifications.len(), 1, "{notifications:?}");
+        assert_eq!(notifications[0]["level"], "info");
+        assert_eq!(notifications[0]["text"], "Background job job-1 completed");
+        assert!(notifications[0].get("detail").is_none());
+
+        let assistant = msgs.iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(assistant["text"], "ok");
+        let user = &msgs[0];
+        assert_eq!(user["elapsedMs"], 11000);
+        assert_eq!(user["completedAt"], iso_ms("2026-01-01T00:00:12Z").unwrap());
+        let footer = msgs.last().unwrap();
+        assert_eq!(footer["role"], "turn_footer");
+        assert_eq!(footer["elapsedMs"], 11000);
+        assert_eq!(footer["completedAt"], iso_ms("2026-01-01T00:00:12Z").unwrap());
+        assert!(footer.get("state").is_none());
+        assert!(!msgs.iter().any(|m| m["role"] == "event" && m["kind"] != "compaction"));
+        assert!(!msgs.iter().any(|m| m.get("detail").and_then(Value::as_str).is_some_and(|d| d.contains("Should not show") || d.contains("demo_unknown_event"))));
+    }
+
+    #[test]
+    fn history_maps_task_result_notice_levels_and_aborted_footer_state() {
+        let path = std::env::temp_dir().join(format!(
+            "omp-web-notice-{}-{}.jsonl",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"run job"}]}}"#,
+            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\n<task-result id=\"job-2\" status=\"failed\">boom</task-result>\n</system-notice>","timestamp":"2026-01-01T00:00:02Z"}"#,
+            r#"{"type":"custom_message","customType":"async-result","display":true,"content":"<system-notice>\n<task-result id='job-3' status='canceled'>stopped</task-result>\n</system-notice>","timestamp":"2026-01-01T00:00:02Z"}"#,
+            r#"{"type":"message","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+        drop(f);
+        let msgs = history_messages(&path);
+        let _ = std::fs::remove_file(&path);
+        let notifications: Vec<&Value> = msgs.iter().filter(|m| m["role"] == "notification").collect();
+        assert_eq!(notifications.len(), 2, "{notifications:?}");
+        assert_eq!(notifications[0]["level"], "error");
+        assert_eq!(notifications[0]["text"], "Background job job-2 failed");
+        assert_eq!(notifications[1]["level"], "warning");
+        assert_eq!(notifications[1]["text"], "Background job job-3 canceled");
+        let footer = msgs.last().unwrap();
+        assert_eq!(footer["role"], "turn_footer");
+        assert_eq!(footer["state"], "aborted");
+        assert_eq!(footer["elapsedMs"], 2000);
     }
 
     #[test]
@@ -5107,7 +5078,7 @@ mod tests {
         let msgs = history_messages(&path);
         let _ = std::fs::remove_file(&path);
         let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap_or("")).collect();
-        assert_eq!(roles, vec!["user", "assistant", "plan", "goal", "assistant", "plan"]);
+        assert_eq!(roles, vec!["user", "assistant", "plan", "goal", "assistant", "plan", "turn_footer"]);
         assert_eq!(msgs[2]["phases"][0]["tasks"][1]["content"], "B");
         assert_eq!(msgs[5]["phases"][0]["tasks"][1]["content"], "D");
         assert!(goal_active_in_history(&msgs));

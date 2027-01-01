@@ -150,7 +150,9 @@ const busy = (page) => page.evaluate(() => document.getElementById('composer').c
         composerRight: Math.round(R(document.getElementById('composer'))?.right || 0),
         mark: head ? Math.round(R(head.querySelector('.ts-mark'))?.left || 0) : null,
         glyph: tool ? Math.round(R(tool.querySelector('.tool-glyph'))?.left || 0) : null,
-        time: head ? Math.round(R(head.querySelector('.ts-time'))?.left || 0) : null,
+        // The completed card shows its work summary here; the turn clock lives
+        // once in the footer, so this is the visible card text column.
+        time: head ? Math.round(R(head.querySelector('.ts-summary') || head.querySelector('.ts-time'))?.left || 0) : null,
         name: tool ? Math.round(R(tool.querySelector('.tool .name'))?.left || 0) : null,
         controls: [...document.querySelectorAll('#composer .composer-btn, #composer .send, #composer .stop')]
           .map((e) => Math.round(e.getBoundingClientRect().width))

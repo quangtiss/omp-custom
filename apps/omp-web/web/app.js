@@ -147,6 +147,19 @@
   const LIVE_TURN_KEY = 'omp-web-live-turn-v1';
   const INITIAL_HISTORY = 220;
 
+  // The lazy transcript window counts chat rows, not per-turn footer metadata:
+  // one footer per turn must never shorten how many turns load initially or
+  // per "Load earlier messages" click.
+  function historyWindowStart(msgs, end, limit) {
+    let start = Math.max(0, Math.min(Number(end) || 0, msgs.length));
+    let count = 0;
+    while (start > 0 && count < limit) {
+      start -= 1;
+      if (msgs[start] && msgs[start].role !== 'turn_footer') count += 1;
+    }
+    return start;
+  }
+
   const S = {
     tabs: [],
     activeId: null,
@@ -492,7 +505,6 @@
       turnStart: Number(t.turnStart) || 0,
       turnStep: String(t.turnStep || ''),
       turnPreview: String(t.turnPreview || ''),
-      turnElapsed: Number(t._turnElapsed) || 0,
       stick: t.stick !== false,
       scrollTop: Number(t.scrollTop) || 0,
       msgs: slice.map(snapshotMsg),
@@ -578,7 +590,6 @@
     t.turnStart = Number(snap.turnStart) || 0;
     t.turnStep = String(snap.turnStep || '');
     t.turnPreview = String(snap.turnPreview || '');
-    t._turnElapsed = Number(snap.turnElapsed) || 0;
     t.stick = snap.stick !== false;
     t.scrollTop = Number(snap.scrollTop) || 0;
     t._pinTurn = false;
@@ -859,6 +870,7 @@
       this.interruptMode = '';
       this.goal = null;
       this.goalCompose = false;
+      this._turnFooterDone = false;
       this.stick = true;
       this.scrollTop = 0;
       this.programmaticScroll = false;
@@ -874,7 +886,6 @@
       this._pinned = new Set();
       this._closedByUser = new Set();
       this._lastActivityEl = null;
-      this._turnElapsed = 0;
       this.turnPlan = null;
       this.turnPlanSig = '';
       this.todoSig = '';
@@ -893,7 +904,7 @@
       const live = loadLiveTurn(this.pendingKey());
       if (live) {
         this.msgs = snapshotMsgs(live);
-        this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
+        this.msgStart = historyWindowStart(this.msgs, this.msgs.length, INITIAL_HISTORY);
         restoreSnapshotPointers(this, live, this.msgs, 0);
         this.busy = !!live.busy;
         this._liveSnapshot = live;
@@ -1008,7 +1019,7 @@
       const live = loadLiveTurn(path);
       if (live) {
         this.msgs = snapshotMsgs(live);
-        this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
+        this.msgStart = historyWindowStart(this.msgs, this.msgs.length, INITIAL_HISTORY);
         restoreSnapshotPointers(this, live, this.msgs, 0);
         this.busy = !!live.busy;
         this._liveSnapshot = live;
@@ -1027,16 +1038,7 @@
       const now = Date.now();
       if (this._lastCompactionAt && now - this._lastCompactionAt < 1500) return;
       this._lastCompactionAt = now;
-      this.queueEvent({ kind: 'compaction', detail });
-    }
-
-    queueEvent(m) {
-      if (this._pendingModelChange) {
-        this._pendingEvents = this._pendingEvents || [];
-        this._pendingEvents.push(m);
-        return;
-      }
-      this.addMsg({ role: 'event', ...m });
+      this.addMsg({ role: 'event', kind: 'compaction', detail });
     }
 
     addMsg(m) {
@@ -1045,7 +1047,7 @@
       // Goal lifecycle, model/effort events, notices and command output that
       // arrive while idle start a new timeline phase: they belong after the
       // finished turn's plan, never above it.
-      const standalone = ['goal', 'event', 'notice', 'command'].includes(m.role);
+      const standalone = ['goal', 'event', 'notice', 'notification', 'command', 'turn_footer'].includes(m.role);
       const goalPhaseStart = m.role === 'goal' && ['set', 'resumed', 'updated'].includes(m.event);
       const boundary = m.role === 'user' || goalPhaseStart || (standalone && !this.busy && !this._turnActive);
       if (m.role === 'user') this.resetTurnCards();
@@ -1089,8 +1091,8 @@
       this._pinned = new Set();
       this._closedByUser = new Set();
       this._lastActivityEl = null;
-      this._turnElapsed = 0;
       this._turnError = '';
+      this._turnFooterDone = false;
     }
 
     // One plan card per turn, at the bottom of the turn (under its working rows
@@ -1293,7 +1295,7 @@
             } else {
               this.msgs = base;
             }
-            this.msgStart = Math.max(0, this.msgs.length - INITIAL_HISTORY);
+            this.msgStart = historyWindowStart(this.msgs, this.msgs.length, INITIAL_HISTORY);
             this.curA = this.curT = this.curTool = null;
             this.curTools = new Map();
             this.streamingMsgs = new Set();
@@ -1328,8 +1330,6 @@
           }
         case 'session':
           let metaChanged = false;
-          const oldModelId = this.modelId || '';
-          const oldEffort = this.effort || '';
           if (v.path && v.path !== this.path) {
             // The queue is keyed by path: an unsaved chat that just got its file
             // migrates its queue from the per-tab key to the path key and drops
@@ -1372,23 +1372,6 @@
           if (typeof v.slowSupported === 'boolean') this.slowSupported = v.slowSupported;
           if (typeof v.autoCompaction === 'boolean') this.autoCompaction = v.autoCompaction;
           if (typeof v.autoRetry === 'boolean') this.autoRetry = v.autoRetry;
-          const pendingModel = this._pendingModelChange;
-          this._pendingModelChange = null;
-          if (pendingModel) {
-            const from = pendingModel.from || oldModelId || '';
-            const to = this.modelId || '';
-            if (to && to !== from && (from || this.msgs.length > 0)) {
-              this.addMsg({ role: 'event', kind: 'model_change', from, to });
-            }
-            const queued = this._pendingEvents || [];
-            this._pendingEvents = [];
-            for (const ev of queued) this.addMsg({ role: 'event', ...ev });
-          } else if (oldModelId && this.modelId && oldModelId !== this.modelId) {
-            this.addMsg({ role: 'event', kind: 'model_change', from: oldModelId, to: this.modelId });
-          }
-          if (oldEffort && this.effort && oldEffort !== this.effort) {
-            this.addMsg({ role: 'event', kind: 'thinking_level_change', from: oldEffort, to: this.effort });
-          }
           if (v.steeringMode) this.steeringMode = v.steeringMode;
           if (v.followUpMode) this.followUpMode = v.followUpMode;
           if (v.interruptMode) this.interruptMode = v.interruptMode;
@@ -1648,31 +1631,18 @@
         case 'model_changed':
         case 'model_change': {
           const to = eventModelName(v.model ?? v.modelId ?? v.newModel ?? v.modelName);
-          if (to) {
-            const from = eventModelName(v.previousModel ?? v.previousModelId) || this.modelId || '';
-            if (!from && this.msgs.length === 0) { this.modelId = to; break; }
-            if (to !== from) this.queueEvent({ kind: 'model_change', from, to });
-            this.modelId = to;
-            break;
-          }
-          // `model_changed` carries no model id; the bridge's get_state response
-          // supplies it and the model_change row is emitted then, after any events
-          // queued in order behind it.
-          if (!this._pendingModelChange) {
-            this._pendingModelChange = { from: this.modelId || this.model || '' };
-            this._pendingEvents = this._pendingEvents || [];
-          }
+          if (to) this.modelId = to;
+          // Paseo/OMP keeps model changes in the agent controls: refresh state so
+          // the header pill updates, without adding a transcript event row.
           if (this.connected) this.send({ type: 'state' });
           break;
         }
         case 'thinking_level_changed':
         case 'thinking_level_change': {
-          const to = String(v.thinkingLevel ?? v.level ?? '').trim();
-          const from = this.effort || '';
+          const to = String(v.configured ?? v.thinkingLevel ?? v.level ?? '').trim();
           if (!to) break;
-          if (!from && this.msgs.length === 0) { this.effort = to; break; }
-          if (to !== from) this.queueEvent({ kind: 'thinking_level_change', from, to });
           this.effort = to;
+          if (this === activeTab()) renderHeader();
           break;
         }
         case 'auto_compaction_start':
@@ -1692,38 +1662,32 @@
           this._compactionOpen = false;
           this.addCompactionEvent(compactionSummary(v));
           break;
-        case 'service_tier_change': {
-          const to = v.serviceTier == null ? '' : String(v.serviceTier);
-          this.queueEvent({ kind: 'service_tier_change', to });
-          break;
-        }
+        // Control/telemetry events stay out of the transcript (Paseo OMP adapter
+        // ignores them; model/effort/tier already update the header or settings).
+        case 'service_tier_change':
         case 'ttsr_injection':
-        case 'ttsr_triggered': {
-          const source = v.injectedRules ?? v.rules ?? [];
-          const rules = Array.isArray(source)
-            ? source.map((r) => (typeof r === 'string' ? r : (r && (r.name || r.path)) || '')).filter(Boolean).join(', ')
-            : String(source || '');
-          this.queueEvent({ kind: 'ttsr_injection', text: compactEventText(rules) });
+        case 'ttsr_triggered':
+        case 'mode_change':
+        case 'custom':
           break;
-        }
-        case 'mode_change': {
-          const mode = String(v.mode || '');
-          if (!mode || mode === 'goal' || mode === 'goal_paused' || mode === 'none') break;
-          this.queueEvent({ kind: 'mode_change', to: mode });
-          break;
-        }
-        case 'custom': {
-          const customType = String(v.customType || '');
-          if (!customType || customType === 'goal-completed' || INTERNAL_CUSTOM_EVENTS.has(customType)) break;
-          this.queueEvent({ kind: 'custom', name: customType, detail: eventDetailJson(v.data) });
-          break;
-        }
         case 'custom_message': {
           if (v.display !== true) break;
           const name = String(v.customType || '');
           const raw = eventContentText(v.content) || eventContentText(v.message?.content);
+          if (!raw) break;
           const fields = customMessageFields(name, raw);
-          this.queueEvent({ kind: 'custom_message', name, text: fields.title, detail: fields.detail });
+          if (isSystemNoticeText(raw)) {
+            this.addMsg({ role: 'notification', level: systemNoticeLevel(raw), text: fields.title });
+          } else {
+            this.addMsg({
+              role: 'tool',
+              name: name || 'custom-message',
+              hint: fields.title,
+              detail: fields.detail,
+              done: true,
+              failed: false,
+            });
+          }
           break;
         }
         case 'message_start':
@@ -1895,9 +1859,10 @@
           this._activityBox = null;
           this._lastActivityEl = null;
           if (this.turnStart) {
-            const elapsed = Date.now() - this.turnStart;
+            const completedAt = Date.now();
+            const elapsed = Math.max(0, completedAt - this.turnStart);
             if (this.turnUser) this.turnUser.elapsedMs = elapsed;
-            this._turnElapsed = elapsed;
+            finishTurnFooter(this, elapsed, completedAt, this._turnError || '');
           }
           this.ready = true;
           this.done = true;
@@ -1933,9 +1898,10 @@
           this._activityBox = null;
           this._lastActivityEl = null;
           if (this.turnStart) {
-            const elapsed = Date.now() - this.turnStart;
+            const completedAt = Date.now();
+            const elapsed = Math.max(0, completedAt - this.turnStart);
             if (this.turnUser) this.turnUser.elapsedMs = elapsed;
-            this._turnElapsed = elapsed;
+            finishTurnFooter(this, elapsed, completedAt, this._turnError || '');
           }
           this.ready = true;
           this.done = true;
@@ -2204,9 +2170,9 @@
           this.send({ type: 'ui_response', request: { type: 'extension_ui_response', id: v.id, cancelled: true } });
           break;
         default:
-          if (v.type && !IGNORED_LIVE_EVENTS.has(v.type)) {
-            this.queueEvent({ kind: String(v.type), name: String(v.customType || ''), detail: eventDetailJson(v) });
-          }
+          // Unsupported runtime events (retry telemetry, unknown/custom engine
+          // events) are dropped, matching Paseo's OMP adapter. A visible row per
+          // unknown event flooded the chat without giving the reader an action.
           break;
       }
     }
@@ -3199,7 +3165,7 @@
     if (!t) return;
     const oldHeight = transcript.scrollHeight;
     const oldTop = transcript.scrollTop;
-    t.msgStart = Math.max(0, t.msgStart - INITIAL_HISTORY);
+    t.msgStart = historyWindowStart(t.msgs, t.msgStart, INITIAL_HISTORY);
     t.stick = false;
     t.scrollTop = oldTop;
     renderTranscript();
@@ -3244,7 +3210,7 @@
     t._pinned = new Set();
     t._closedByUser = new Set();
     t._lastActivityEl = null;
-    if (t.msgStart == null) t.msgStart = Math.max(0, t.msgs.length - INITIAL_HISTORY);
+    if (t.msgStart == null) t.msgStart = historyWindowStart(t.msgs, t.msgs.length, INITIAL_HISTORY);
     t.msgStart = Math.max(0, Math.min(t.msgStart, t.msgs.length));
     t.turnPlan = null;
     t.turnPlanSig = '';
@@ -3308,11 +3274,7 @@
     box.className = 'turn-activity';
     box.innerHTML = '<summary class="ta-head"></summary><div class="ta-body"></div>';
     wireCard(box.querySelector('.ta-body'));
-    box._start = Date.now();
     const head = box.querySelector('.ta-head');
-    // The card's elapsed time comes from its turn, not from when this DOM node was
-    // built: a reloaded transcript and the live one must show the same label.
-    box._elapsed = (t && t._turnElapsed) || 0;
     head.addEventListener('click', (e) => {
       // Drive the toggle ourselves so opening/closing eases instead of snapping.
       // Toggle against what the reader asked for, not the DOM: closing eases over
@@ -3350,9 +3312,6 @@
     // ("sometimes the card opens, sometimes it does not" after a refresh). Every
     // card carries a status node from birth, live or replayed.
     if (!head.querySelector('.turn-status')) head.appendChild(statusNode());
-    // A card rebuilt from a finished turn gets its label now; only the running
-    // turn (no known duration) is left to the live clock.
-    if (box._elapsed > 0) doneStatus(head.querySelector('.turn-status'), turnLabel(box._elapsed));
     if (t) {
       t._activityBox = box;
       t._turnBoxes.push(box);
@@ -3415,7 +3374,8 @@
       mark.dataset.kind = failed ? 'x' : 'check';
       mark.innerHTML = icon(failed ? 'x' : 'check');
     }
-    if (label) node.querySelector('.ts-time').textContent = label;
+    const time = node.querySelector('.ts-time');
+    if (time) time.textContent = label || '';
   }
 
   function statusNode() {
@@ -3430,7 +3390,7 @@
   // Fold a finished card and give it the one-line header the reader can click.
   // `keepOpen` is the reader's choice: the card stays expanded, but its status must
   // still stop claiming the turn is running.
-  function foldBox(box, label, keepOpen = false, state = '') {
+  function foldBox(box, keepOpen = false, state = '') {
     // A card that only ever held the live status (thinking moved on before any row
     // landed) adds noise; drop it instead of leaving an empty folded line. Hidden
     // rows count as empty: an empty thinking placeholder is display:none live and
@@ -3446,26 +3406,78 @@
       box._wantOpen = false;
     }
     const live = box.querySelector('.turn-status');
-    if (live) doneStatus(live, label, activitySummary(box), state);
+    if (live) doneStatus(live, '', activitySummary(box), state);
   }
 
   function turnLabel(ms, state = '') {
     const key = state === 'aborted' ? 'Stopped after {0}' : state === 'error' ? 'Error after {0}' : 'Worked for {0}';
-    return T(key, { 0: Format.duration(Math.max(1000, ms)) });
+    return T(key, { 0: Format.duration(Math.max(0, Number(ms) || 0)) });
+  }
+
+  function endedAtText(ms) {
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+      const lang = window.I18N && I18N.language === 'en' ? 'en-US' : 'vi-VN';
+      return date.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' });
+    } catch { return ''; }
+  }
+
+  // Paseo's completed-turn footer: one duration per turn after its reply, with
+  // the ending clock time on hover/tap. Cards keep only the work summary.
+  function makeTurnFooterEl(m) {
+    const state = m.state === 'error' || m.state === 'aborted' ? m.state : '';
+    const el = document.createElement('div');
+    el.className = 'turn-status turn-footer';
+    el.setAttribute('role', 'status');
+    const label = turnLabel(m.elapsedMs, state);
+    const ended = Number(m.completedAt) > 0 ? endedAtText(Number(m.completedAt)) : '';
+    const mark = document.createElement('span');
+    mark.className = 'ts-mark';
+    const timeEl = document.createElement('span');
+    timeEl.className = 'ts-time';
+    const endedEl = document.createElement('span');
+    endedEl.className = 'tf-ended';
+    const host = document.createElement(ended ? 'button' : 'span');
+    host.className = 'tf-label';
+    if (ended) {
+      host.type = 'button';
+      endedEl.textContent = T('Ended at {0}', { 0: ended });
+      el.classList.add('swappable');
+      el.dataset.completedAt = String(m.completedAt);
+      host.setAttribute('aria-label', `${label} · ${T('Ended at {0}', { 0: ended })}`);
+      host.title = T('Ended at {0}', { 0: ended });
+      host.addEventListener('click', () => el.classList.toggle('show-ended'));
+    }
+    host.append(timeEl, endedEl);
+    el.append(mark, host);
+    doneStatus(el, label, '', state);
+    el.dataset.elapsedMs = String(Math.max(0, Number(m.elapsedMs) || 0));
+    return el;
+  }
+
+  function finishTurnFooter(t, elapsed, completedAt, state = '') {
+    if (!t || t._turnFooterDone) return;
+    t._turnFooterDone = true;
+    const m = {
+      role: 'turn_footer',
+      elapsedMs: Math.max(0, Number(elapsed) || 0),
+      completedAt: Number(completedAt) || Date.now(),
+      state: state || '',
+    };
+    t.msgs.push(m);
+    if (t === activeTab()) appendMsgEl(m);
   }
 
   // Fold every card of the finished turn. A card the reader opened stays expanded,
   // but every card still switches from the live clock to its final label.
   function foldTurn(t) {
+    const state = t._turnError || '';
     for (const box of t._turnBoxes || []) {
       if (!box.isConnected) continue;
       // A card the reader opened keeps its expanded body; everything else folds.
       const keepOpen = t._pinned.has(box);
-      // Prefer the finished turn's duration; the per-card clock only covers a card
-      // folded mid-turn (live) where no final duration exists yet.
-      const ms = t._turnElapsed || box._elapsed || (box._start ? Date.now() - box._start : 0);
-      const state = t._turnError || '';
-      foldBox(box, turnLabel(ms, state), keepOpen, state);
+      foldBox(box, keepOpen, state);
     }
   }
 
@@ -3475,6 +3487,12 @@
     const el = makeMsgEl(m);
     m._el = el;
     el._msg = m;
+    const footerSpacer = document.getElementById('turnSpacer');
+    if (m.role === 'turn_footer') {
+      if (footerSpacer && footerSpacer.parentElement === root) root.insertBefore(el, footerSpacer);
+      else root.appendChild(el);
+      return el;
+    }
     // The reply belongs directly under the prompt, not after the reserved space.
     const spacer = document.getElementById('turnSpacer');
     const inFlow = spacer && spacer.parentElement === root;
@@ -3485,12 +3503,6 @@
       const box = activityBox(t, !reuse);
       const body = box.querySelector('.ta-body');
       body.appendChild(el);
-      // Replayed cards carry their duration before rows exist; refresh the summary
-      // as each row lands so a refresh shows the same label as the live turn.
-      if (box._elapsed > 0) {
-        const status = box.querySelector('.turn-status');
-        if (status) doneStatus(status, turnLabel(box._elapsed), activitySummary(box));
-      }
       // Keep the newest row in view unless the reader scrolled this card up.
       stickCard(body);
       if (t) t._lastActivityEl = el;
@@ -3507,7 +3519,7 @@
       // Live assistant content belongs above its turn's plan. Replayed history is
       // already in final order, and standalone rows (goal/event/notice/command)
       // must never jump above a plan that preceded them.
-      const standalone = ['goal', 'event', 'notice', 'command'].includes(m.role);
+      const standalone = ['goal', 'event', 'notice', 'notification', 'command', 'turn_footer'].includes(m.role);
       const planEl = t && m.role !== 'user' && (!standalone || m._live) && t.turnPlan && t.turnPlan._el
         && t.turnPlan._el.isConnected && t.turnPlan._el.parentElement === root ? t.turnPlan._el : null;
       if (planEl) root.insertBefore(el, planEl);
@@ -3520,18 +3532,7 @@
     }
     // A user row starts a turn: its duration is the turn's, used by every card that
     // follows, so a reloaded transcript labels them exactly as the live one did.
-    if ((m.role === 'user' || m.role === 'goal') && t) {
-      if (m.role === 'user') t._turnElapsed = m.elapsedMs || 0;
-      titleFromPrompt(t);
-    }
-    if (m.role === 'user' && m.elapsedMs > 0) {
-      const done = document.createElement('div');
-      done.className = 'turn-status done';
-      done.innerHTML = `<span class="ts-mark">${icon('check')}</span><span class="ts-time"></span><span class="ts-summary"></span>`;
-      done.querySelector('.ts-time').textContent = turnLabel(m.elapsedMs);
-      if (inFlow) root.insertBefore(done, spacer);
-      else root.appendChild(done);
-    }
+    if ((m.role === 'user' || m.role === 'goal') && t) titleFromPrompt(t);
     paintMsg(m);
     if (m.role === 'user') setupUserFold(m, el);
     if (m.role === 'goal') setupGoalFold(m, el);
@@ -3653,36 +3654,6 @@
     return title && title !== 'New chat' && title !== 'Untitled' ? title : '';
   }
 
-  const INTERNAL_CUSTOM_EVENTS = new Set([
-    'tool_execution_start', 'job_result', 'session_activation', 'session_exit',
-    'shake-delta-v1', 'date-cwd-reminder', 'committed-head', 'system-prompt-digest',
-  ]);
-  const IGNORED_LIVE_EVENTS = new Set([
-    'hello', 'sessions', 'session_started', 'history', 'session', 'ready', 'reattached',
-    'prompt_sent', 'turn_start', 'agent_start', 'prompt_result', 'session_settled',
-    'queue_update', 'available_commands_update', 'models', 'models_refresh_failed',
-    'update', 'update_progress', 'update_result', 'restart_result', 'dirs', 'settings',
-    'panel', 'renamed', 'trashed', 'unresumable', 'eof', 'error', 'extension_ui_request',
-    'uploaded', 'uploads_cleaned', 'upload_failed', 'path_attached', 'path_attach_failed',
-    'commands', 'command_output', 'goal_result', 'goal_updated', 'subagents',
-    'subagent_lifecycle', 'subagent_progress', 'prompt_local', 'prompt_failed',
-    'context_cleared', 'message_start', 'message_end', 'message_update',
-    'tool_execution_start', 'tool_execution_update', 'tool_stream_update', 'tool_execution_end',
-    'session_info_update', 'response', 'notification', 'turn_end', 'agent_end',
-    'session_loaded', 'ready_for_prompt', 'title', 'model_usage',
-    'auto_retry_start', 'auto_retry_end', 'cache_warming_start', 'cache_warming_end',
-    'retry_fallback_applied', 'retry_fallback_succeeded', 'config_warnings_changed',
-    'advisor_cost_changed', 'advisor_yielded', 'advisor_catchup_start', 'advisor_catchup_end',
-    'todo_reminder', 'todo_auto_clear', 'todo_updated', 'irc_message', 'notice',
-  ]);
-
-  function compactEventText(text) {
-    const one = String(text || '').trim().split(/\s+/).filter(Boolean).join(' ');
-    if (!one) return '';
-    const chars = Array.from(one);
-    return chars.length > 400 ? `${chars.slice(0, 400).join('')}…` : one;
-  }
-
   function eventContentText(value) {
     if (typeof value === 'string') return value;
     if (Array.isArray(value)) {
@@ -3696,6 +3667,18 @@
     const clean = String(text || '').trim();
     const chars = Array.from(clean);
     return chars.length > limit ? `${chars.slice(0, limit).join('')}…` : clean;
+  }
+
+  function isSystemNoticeText(text) {
+    return /^\s*<system-notice/.test(String(text || ''));
+  }
+
+  function systemNoticeLevel(text) {
+    const lower = String(text || '').toLowerCase();
+    const has = (status) => lower.includes(`status="${status}"`) || lower.includes(`status='${status}'`);
+    if (has('failed') || has('error')) return 'error';
+    if (has('canceled') || has('cancelled') || has('stopped')) return 'warning';
+    return 'info';
   }
 
   function cleanNoticeText(text) {
@@ -3756,22 +3739,6 @@
     try { return JSON.stringify(normalize(value), null, 2); } catch { return ''; }
   }
 
-  function eventDetailJson(value) {
-    if (value == null) return '';
-    let payload = value;
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const meta = new Set(['type', 'id', 'parentId', 'timestamp', 'runtime', 'customType', 'display']);
-      const out = {};
-      for (const key of Object.keys(value)) {
-        if (!meta.has(key)) out[key] = value[key];
-      }
-      if (!Object.keys(out).length) return '';
-      payload = out;
-    }
-    const pretty = stableJson(payload);
-    return pretty ? clipDetailText(pretty) : '';
-  }
-
   function compactionSummary(v) {
     const result = v && typeof v.result === 'object' && v.result ? v.result : null;
     const summary = (result && typeof result.summary === 'string' ? result.summary : '')
@@ -3790,33 +3757,11 @@
   }
 
   function eventLabel(m) {
-    const from = String(m.from || '');
-    const to = String(m.to || '');
-    const name = String(m.name || '');
-    const text = String(m.text || '');
     switch (m.kind) {
-      case 'model_change':
-        return from && to ? T('Model changed: {0} → {1}', { 0: from, 1: to }) : T('Model changed to {0}', { 0: to || '—' });
-      case 'thinking_level_change':
-        return from && to ? T('Effort changed: {0} → {1}', { 0: T(from), 1: T(to) }) : T('Effort set to {0}', { 0: T(to || '—') });
       case 'compaction':
         return T('Context compacted');
-      case 'service_tier_change':
-        return to ? T('Service tier changed to {0}', { 0: to }) : T('Service tier reset');
-      case 'ttsr_injection':
-        return text ? T('Rules injected: {0}', { 0: text }) : T('Rules injected');
-      case 'mode_change':
-        return T('Mode changed to {0}', { 0: to || '—' });
-      case 'custom_message': {
-        if (name === 'async-result' || name === 'launch-completion') {
-          return text || T('Event: {0}', { 0: name });
-        }
-        return text ? T('Event: {0} · {1}', { 0: name || 'message', 1: text }) : T('Event: {0}', { 0: name || 'message' });
-      }
-      case 'custom':
-        return T('Custom event: {0}', { 0: name || 'custom' });
       default:
-        return T('Event: {0}', { 0: name || m.kind || 'event' });
+        return T('Event: {0}', { 0: m.name || m.kind || 'event' });
     }
   }
 
@@ -4020,6 +3965,21 @@
 
   function makeMsgEl(m) {
     const live = !!m._live;
+    if (m.role === 'turn_footer') return makeTurnFooterEl(m);
+    if (m.role === 'notification') {
+      const level = ['info', 'warning', 'error'].includes(m.level) ? m.level : 'info';
+      const wrap = document.createElement('div');
+      wrap.className = `msg notification ${level}`;
+      wrap.setAttribute('role', 'status');
+      const glyph = document.createElement('span');
+      glyph.className = 'notification-glyph';
+      glyph.innerHTML = icon(level === 'error' ? 'x' : level === 'warning' ? 'clock' : 'message');
+      const text = document.createElement('span');
+      text.className = 'notification-text';
+      text.textContent = m.text || '';
+      wrap.append(glyph, text);
+      return wrap;
+    }
     if (m.role === 'user') {
       const wrap = document.createElement('div');
       wrap.className = `msg user${live ? ' in' : ''}`;
@@ -8488,8 +8448,7 @@
       // expanded, but its status must settle so two clocks never run at once.
       for (const other of t._turnBoxes) {
         if (other === box || !other.isConnected) continue;
-        const ms = other._elapsed || (other._start ? Date.now() - other._start : 0);
-        foldBox(other, turnLabel(ms), t._pinned.has(other));
+        foldBox(other, t._pinned.has(other));
       }
       // Never reopen a card the reader collapsed; only the live-follow default opens
       // it. A card with no rows yet stays folded: there is nothing to unfold until

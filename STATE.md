@@ -2,7 +2,77 @@
 
 File này ghi lại những gì **đã làm và đã đo**, để phiên sau không phải dò lại.
  Đọc kèm `AGENTS.md` (tinh thần dự án) và `VERSIONS.md` (version pin).
-  Cập nhật: 2027-01-01.
+  Cập nhật: 2027-01-02.
+
+## Chat timeline & đo thời gian work theo Paseo (2027-01-02, v0.8.34)
+
+- **Người dùng báo:** hiển thị sai, ví dụ đo thời gian work; và một đoạn chat
+  hiện quá nhiều event — cần soi lại chức năng + học Paseo cách xử lý timeline.
+- **Bằng chứng lỗi cũ trong omp-web:**
+  - Reload chỉ gắn `elapsedMs` lên row user; live tính `Date.now() - turnStart`
+    ở từng card, card bị fold giữa turn lấy `_start` riêng; turn chỉ có text
+    không có footer khi live nhưng reload lại chèn `.turn-status.done` dưới mỗi
+    user; turn lỗi/abort reload mất state đỏ; `Format.duration` làm tròn 1 đơn
+    vị (`90s → 1m`, `90m → 1h`, `86400s → 1d`); các card hiện lại giờ khác
+    nhau; không có timestamp kết thúc.
+  - Bridge đẩy `model_change`, `thinking_level_change`, `service_tier_change`,
+    `ttsr_injection`, `custom`, record lạ thành `.msg.event`; live JS cũng
+    `queueEvent` các event đó + model/effort diff từ `session` + unknown event
+    JSON; `custom_message` (kể cả `<system-notice>`) thành event bar. Fixture
+    `/events` tạo 10 event rows. Lazy history đếm cả row footer làm giảm số turn
+    nạp ban đầu (220 rows) nếu cộng thêm footer.
+- **Paseo v0.23.2 học được (`/tmp/paseo-reference`):**
+  - `packages/server/src/server/agent/providers/omp/{history.ts,event-mapper.ts}`:
+    bỏ control/unknown khỏi timeline; chỉ giữ `compaction` marker; `notice` →
+    notification; retry/fallback → status-line tool rows.
+  - `message-history.ts` / `system-notice.ts` / `custom-message.ts`: hidden
+    custom message bị bỏ; visible thường → synthetic tool_call row;
+    `<system-notice>` → notification `info|warning|error`, `<task-result
+    id status>` → `Background job <id> <status>`; compaction vẫn xem được.
+  - `utils/time.ts`, `turn-time.ts`, `turn-footer.tsx`, `message.tsx`: duration
+    user trigger → last item; footer `Worked for {duration}` dưới câu trả lời;
+    hover/press đổi sang end timestamp; `formatDuration`: `<60s` `Xs`, `<1h`
+    `Xm Ys` (bỏ `Ys=0`), còn lại `Xh Ym` (bỏ `Ym=0`).
+- **Đã sửa:**
+  - Rust `history_messages`: bỏ control/unknown; `custom_message` system-notice
+    → `role:"notification"` level info/warning/error + title parse
+    `<task-result>`; visible thường → `role:"tool"` done; hidden drop;
+    compaction giữ event marker. `mark_turn` ghi `elapsedMs/completedAt/state`
+    (stopReason `error`/`aborted`) lên user + chèn một `role:"turn_footer"` sau
+    row nội dung cuối của turn (trước goal/notice trailing); userless turn lấy
+    mốc đầu tiên. `plans_per_turn` giữ plan trước footer/goal trailing.
+  - JS: một `.turn-footer` mỗi turn (kể cả text-only), label `Đã làm việc`/
+    `Lỗi sau`/`Dừng sau`, dấu check/x, hover/focus/click/tap đổi sang
+    `Kết thúc lúc HH:MM`; card header chỉ còn work summary (không lặp clock);
+    xoá `.turn-status.done` standalone dưới user; `Format.duration` nhiều đơn
+    vị; lazy history bỏ footer khỏi đếm 220 rows để không giảm số turn nạp;
+    live bỏ queueEvent control/unknown, map `custom_message` cùng quy tắc,
+    `notification` banner nền nhạt có glyph; `session` không diff model/effort
+    thành event row; event label chỉ còn compaction + fallback.
+  - Docs/spec: `apps/omp-web/README.md`, design
+    `docs/superpowers/specs/2027-01-02-chat-timeline-timing-design.md`;
+    `fake-omp` thêm `/timing` (text-only 1.25s), `/errorload`, `/abortload` để
+    e2e kiểm live+reload; `tests/unit.js` format Paseo; `tests/live.js` đo cột
+    text của card bằng `.ts-summary` (clock đã về footer).
+- **Kiểm tra (sau edit cuối):** `node --check` app/format/i18n/e2e/fake/live
+  pass; `node tests/unit.js` pass; `cargo test` **40 passed**; release build
+  pass; `tests/e2e.js` **all e2e passed** (event reduced, notification, custom
+  tool rows, footer live/reload/error/abort/hover/tap, lazy history giữ 110
+  user ban đầu / load earlier 130); audit mới
+  `/tmp/omp-chat-timeline-audit-2027-01-02/audit.js` **13/13** (static 4 turn:
+  2m 25s text-only, 1m 5s tool/compaction/notice/custom, 9s error, 7s abort;
+  ảnh `after-*`, before chép từ audit v0.8.33 `c03/c04/c08`); audit Settings+chat
+  **70/70** (sửa selector error footer), PS **30/30**, edge **65/65**;
+  `tests/live.js` pass; spirit check pass; todo-progress pass; install-update
+  pass. Ghi chú: audit Settings+chat/PS/edge sửa kỳ vọng cũ
+  (`.turn-status.done.failed` → `.turn-footer.done.failed`) vì clock
+  chuyển sang footer, không nới tiêu chí.
+- **Còn lại/khác biệt có chủ ý:** Paseo hiển thị footer running riêng; omp-web
+  giữ live clock trên card mới nhất + footer khi xong. Lỗi chi tiết notice
+  (`stream closed`) chỉ live (engine không lưu); reload có state đỏ `Lỗi sau`/
+  `Dừng sau`. Goal lifecycle cards/plan cards giữ nguyên (tính năng riêng).
+  Các capability ngoài omp RPC/CLI (terminal, worktree, forge, schedules,
+  plugins, relay, voice, profiles, rewind) vẫn không khả thi — xem mục v0.8.33.
 
 ## Background Processes page (`omp ps`) + Paseo parity còn lại (2027-01-01, v0.8.33)
 
